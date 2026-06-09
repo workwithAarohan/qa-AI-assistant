@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createWorkspaceStore, pushHistory } from '../../scripts/workspaces/workspace-store.js';
+
+test('workspace store isolates state by application and restores sessions', () => {
+  const connection = {};
+  const store = createWorkspaceStore({
+    appsProvider: () => [{ id: 'one' }, { id: 'two' }],
+  });
+  const root = store.getState(connection);
+  const first = store.getWorkspace(root, 'one');
+  const second = store.getWorkspace(root, 'two');
+  first.currentPlan = { feature: 'one' };
+  assert.equal(second.currentPlan, null);
+
+  const restored = store.attachSession({}, 'session-1', root);
+  assert.equal(store.getWorkspace(restored, 'one').currentPlan.feature, 'one');
+});
+
+test('history remains bounded to ten messages', () => {
+  const workspace = { history: [] };
+  for (let index = 0; index < 12; index++) pushHistory(workspace, 'user', `message ${index}`);
+  assert.equal(workspace.history.length, 10);
+  assert.equal(workspace.history[0].text, 'message 2');
+});
+

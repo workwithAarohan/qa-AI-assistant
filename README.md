@@ -100,14 +100,14 @@ http://localhost:4001/validation
 
 ```bash
 npm start
+npm test
+npm run test:syntax
 npm run test:api
-node --check scripts/server.js
-node --check scripts/agent.js
-node --check scripts/executor.js
-node --check scripts/validator.js
 ```
 
 `npm run test:api` runs the API runner test script directly.
+`npm test` runs behavior-characterization tests for the extracted modules.
+`npm run test:syntax` checks every server, browser, shared, and test JavaScript module.
 
 ## Application Registry
 
@@ -204,13 +204,35 @@ Temporary scenarios can be run without saving. If a temporary scenario passes, t
 ## Architecture
 
 ```text
-index.html
-  Browser UI
-  Chat, dashboard, current plan, execution panel, report drawer, API console
-
 scripts/server.js
-  Express server, WebSocket event hub, app registry, workspace state,
-  run orchestration, auto-heal flow, memory integration
+  Thin server composition entrypoint
+
+scripts/server/
+  Main/DataApp Express construction, WebSocket runtime, event helpers
+
+scripts/applications/
+  Application registry and documentation-backed module catalog
+
+scripts/workspaces/
+  Session and application-scoped workspace state
+
+scripts/planning/
+  Deterministic plan refinement and scenario editing
+
+scripts/execution/
+  Execution waits, specialist suites, and healing helpers
+
+shared/protocol.js
+  Shared WebSocket command and event names
+
+public/index.html
+  Browser UI structure
+
+public/assets/styles/app.css
+  Browser UI styles
+
+public/assets/js/
+  Native browser modules, socket creation, state, DOM helpers, and UI behavior
 
 scripts/agent.js
   LLM prompts for intent reasoning, layered planning, step generation,
@@ -240,11 +262,15 @@ scripts/memory.js
 
 scripts/mock-api.js
   DataApp mock API endpoints
+
+tests/characterization/
+  Behavior-preserving tests for extracted application, workspace, planning,
+  execution, and frontend boundaries
 ```
 
 ## Runtime Flow
 
-1. The browser opens `index.html`.
+1. The browser opens `public/index.html`.
 2. The UI connects to `scripts/server.js` over WebSocket.
 3. The server loads apps from `apps.json`.
 4. The selected app's docs are parsed into dashboard modules and scenarios.
@@ -391,4 +417,3 @@ Make sure `npm start` is still running. The server starts DataApp on `DATAAPP_PO
 ### Saved preview steps do not appear
 
 Preview only appears for scenarios that have a saved memory plan. Run the scenario once successfully, then save it when prompted.
-

@@ -101,7 +101,7 @@
         "selector": "#welcome-msg"
       }
     ],
-    "savedAt": "2026-05-04T07:21:27.814Z"
+    "savedAt": "2026-06-08T07:37:20.413Z"
   },
   "dashboard__navigate_to_projects": {
     "module": "dashboard",
@@ -140,7 +140,7 @@
         "value": "http://localhost:4000/projects"
       }
     ],
-    "savedAt": "2026-05-04T07:20:48.791Z"
+    "savedAt": "2026-06-08T07:37:23.576Z"
   },
   "navigation__full_login_flow": {
     "id": "full_login_flow",
@@ -734,6 +734,6 @@
         "selector": "#error"
       }
     ],
-    "savedAt": "2026-05-04T09:28:25.341Z"
+    "savedAt": "2026-06-05T11:26:17.784Z"
   }
 }

@@ -1,10 +1,5 @@
 /**
- * context-v2.js
- * Drop-in replacement for context.js that supports per-app docsDir.
- * Replace import in server-v2.js:
- *   import { loadAllDocs } from './context.js'
- * with:
- *   import { loadAllDocs } from './context-v2.js'
+ * Documentation context loader with per-application docs directory support.
  */
 
 import fs from 'fs';

@@ -1,13 +1,8 @@
 /**
- * executor-patch.js
+ * Canonical Playwright step executor.
  *
- * Patch for scripts/executor.js — the runSteps() function.
- *
- * KEY CHANGE: When a step fails, call opts.onFail(page) BEFORE closing
- * the browser context. This gives server.js access to the live Playwright
- * page at the exact moment/state where the failure occurred.
- *
- * Replace the existing runSteps export in executor.js with this version.
+ * The failure callback receives the live page before its context closes so the
+ * healing service can inspect the exact failure state.
  */
 
 import { chromium } from 'playwright';

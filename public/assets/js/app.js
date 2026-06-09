@@ -1,0 +1,1273 @@
+import { getSessionId } from './state.js';
+import { createSocket } from './socket.js';
+import { now, esc, jsArg, toast } from './dom.js';
+import { previewStepsForScenario, humanStep, humanTarget } from './features/execution.js';
+import { normalizeApiConsoleStep, apiStatusText, formatJson } from './features/api-console.js';
+import { shouldShowRunNote, shouldShowTechnicalDetail, naturalizeLog, humanLayer } from './features/logs.js';
+import { reportSummaryText, isResultPassed, isResultFailed, isResultSkipped } from './features/reports.js';
+import { renderMarkdown } from './features/chat.js';
+import { classifyScenarioRunners } from './features/dashboard.js';
+import { planHasRunnableScenarios, resultToPlanState, scenarioKey } from './features/planning.js';
+import { applicationDisplay } from './features/applications.js';
+import { healingPresentation } from './features/healing.js';
+
+// ── State ─────────────────────────────────────────────────────────────────────
+const SESSION_ID = getSessionId();
+const ws = createSocket();
+let allScenarioData = [], currentTab = 'all', lastReportData = null, currentApp = null;
+let apps = [], modules = [], customScenarios = [], planOpen = true;
+let activeRunner = 'ui'; // currently selected test runner
+let activeExecutionRunner = null;
+let highlightedScenarios = [];
+let planCompleted = false;
+let apiConsole = { open:false, meta:null, steps:[], selected:0, summary:null, final:false, awaitingContinue:false };
+let previewedScenarioKey = null;
+let uiWorkspaces = {};
+let suppressNextWorkspaceChatReply = false;
+
+const DEFAULT_CHAT = `<div class="msg-wrap agent">
+  <div class="bubble agent">Hi! I'm your QA partner.<br><br>Ask me anything about testing:<br>• <em>"What can I test in the module?"</em><br>• <em>"Why did the last test fail?"</em><br>• <em>"Create a test that verifies the ..."</em><br><br>Run tests from the dashboard →</div>
+  <span class="msg-ts">now</span>
+</div>`;
+
+ws.onopen = () => {
+  ws.send(JSON.stringify({ type: 'session_init', data: { sessionId: SESSION_ID } }));
+};
+
+function setActiveRunner(r) {
+  activeRunner = r;
+  document.querySelectorAll('.runner-tab').forEach(t => t.classList.toggle('active', t.dataset.runner === r));
+  const labels = { ui:'Run All (UI)', data:'Run All (Data)', api:'Run All (API)', perf:'Run All (Perf)' };
+  const btn = document.getElementById('run-regression-btn');
+  if (btn) btn.textContent = labels[r] || 'Run All';
+  // Re-render dashboard to show only relevant scenarios for this runner
+  if (modules.length) renderModules(modules);
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+ws.onmessage = ({ data }) => {
+  const { type, data: d } = JSON.parse(data);
+  if (type === 'apps')              renderApps(d);
+  else if (type === 'modules')      renderModules(d);
+  else if (type === 'agent_state')  setAgentState(d);
+  else if (type === 'chat_reply')   renderChatReply(d);
+  else if (type === 'execution_start') onExecStart(d);
+  else if (type === 'scenario_start')  onScenarioStart(d);
+  else if (type === 'execution_plan')  renderPlan(d.steps);
+  else if (type === 'step')         updateStep(d.index, d.status, d.step);
+  else if (type === 'log')          addLog(d.text, d.level);
+  else if (type === 'plan_progress') updatePlanProgress(d);
+  else if (type === 'heal_prompt')  showHealCard(d);
+  else if (type === 'test_plan_proposal') showPlanProposal(d);
+  else if (type === 'heal_diff')    pendingDiff = d;
+  else if (type === 'heal_failed')  hideHealCard();
+  else if (type === 'report')       showReport(d);
+  else if (type === 'api_console_continue_required') promptApiConsoleContinue(d);
+  else if (type === 'execution_error') { addLog('Error: ' + d, 'error'); setAgentState('idle'); }
+  else if (type === 'new_custom_scenario') addCustomScenario(d);
+  else if (type === 'temp_scenario_save_prompt') showTemporaryScenarioSavePrompt(d);
+  else if (type === 'conversation_history') restoreConversation(d);
+  else if (type === 'workspace_state') restoreWorkspaceState(d);
+};
+
+function switchWorkspaceTab(tab) {
+  document.querySelectorAll('.workspace-tab').forEach(b => b.classList.toggle('active', b.dataset.workspaceTab === tab));
+  document.getElementById('dashboard-panel').classList.toggle('active', tab === 'dashboard');
+  document.getElementById('planning-workspace').classList.toggle('active', tab === 'plan');
+}
+
+function setDashboardHighlights(scenarios = []) {
+  highlightedScenarios = scenarios.map(s => `${s.module}:${s.id}`);
+  if (modules.length) renderModules(modules);
+}
+
+// ── App management ────────────────────────────────────────────────────────────
+function renderApps(list) {
+  apps = list;
+  if (!currentApp) currentApp = list[0];
+  document.getElementById('app-list').innerHTML = list.map(a => `
+    <div class="app-item ${currentApp?.id === a.id ? 'active' : ''}" onclick="selectApp('${a.id}')">
+      <div class="app-item-icon" style="background:#${a.color}">${a.icon}</div>
+      <div><div class="app-item-name">${esc(a.name)}</div><div class="app-item-desc">${esc(a.description)}</div></div>
+    </div>`).join('');
+  const display = applicationDisplay(currentApp);
+  document.getElementById('app-switcher-icon').textContent = display.icon;
+  document.getElementById('app-switcher-icon').style.background = '#' + display.color;
+  document.getElementById('app-switcher-name').textContent = display.name;
+  updateChatPlaceholder('idle');
+}
+
+function selectApp(id) {
+  const a = apps.find(x => x.id === id);
+  if (!a || a.id === currentApp?.id) { toggleAppOverlay(); return; }
+  saveCurrentUiWorkspace();
+  currentApp = a;
+  document.getElementById('app-switcher-icon').textContent = a.icon;
+  document.getElementById('app-switcher-icon').style.background = '#' + a.color;
+  document.getElementById('app-switcher-name').textContent = a.name;
+  document.querySelectorAll('.app-item').forEach(el => el.classList.toggle('active', el.querySelector('.app-item-name').textContent === a.name));
+  resetWorkspaceUi();
+  suppressNextWorkspaceChatReply = true;
+  ws.send(JSON.stringify({ type: 'set_app', data: id }));
+  toggleAppOverlay();
+  updateChatPlaceholder('app');
+}
+
+function toggleAppOverlay() { document.getElementById('app-overlay').classList.toggle('open'); }
+function handleOverlayClick(e) { if (e.target === document.getElementById('app-overlay')) toggleAppOverlay(); }
+
+function saveCurrentUiWorkspace() {
+  if (!currentApp?.id) return;
+  uiWorkspaces[currentApp.id] = {
+    activeRunner,
+    highlightedScenarios: [...highlightedScenarios],
+    previewedScenarioKey,
+    currentPlan,
+    planLayerStates: { ...planLayerStates },
+    planScenarioStates: { ...planScenarioStates },
+    skippedPlanLayers: [...skippedPlanLayers],
+    planCompleted,
+    pendingTemporarySavePrompt,
+    allScenarioData,
+    lastReportData,
+    currentTab,
+    chatHtml: document.getElementById('chat-msgs')?.innerHTML || '',
+    healHtml: document.getElementById('heal-card')?.innerHTML || '',
+    healVisible: document.getElementById('heal-card')?.style.display === 'block',
+    logHtml: document.getElementById('log-stream')?.innerHTML || '',
+  };
+}
+
+function resetWorkspaceUi() {
+  highlightedScenarios = [];
+  previewedScenarioKey = null;
+  currentPlan = null;
+  planLayerStates = {};
+  planScenarioStates = {};
+  skippedPlanLayers = new Set();
+  planCompleted = false;
+  pendingTemporarySavePrompt = null;
+  allScenarioData = [];
+  lastReportData = null;
+  currentTab = 'all';
+  resetApiConsole();
+  hideHealCard();
+  document.getElementById('quick-chips').style.display = 'none';
+  document.getElementById('log-stream').innerHTML = '';
+  document.getElementById('chat-msgs').innerHTML = DEFAULT_CHAT;
+  clearPlanningWorkspace();
+  document.getElementById('pw-run-all').style.display = 'none';
+  document.getElementById('stats-bar').style.display = 'none';
+  document.getElementById('exec-scenario-name').textContent = 'No test running';
+  document.getElementById('exec-state-badge').className = '';
+  document.getElementById('exec-state-badge').textContent = 'idle';
+  document.getElementById('exec-runner-badge').style.display = 'none';
+  document.getElementById('plan-section').style.display = 'none';
+  document.getElementById('drawer').classList.remove('open');
+}
+
+function restoreWorkspaceState(state = {}) {
+  if (!state.appId) return;
+  const a = apps.find(x => x.id === state.appId);
+  if (a) {
+    currentApp = a;
+    document.getElementById('app-switcher-icon').textContent = a.icon;
+    document.getElementById('app-switcher-icon').style.background = '#' + a.color;
+    document.getElementById('app-switcher-name').textContent = a.name;
+    document.querySelectorAll('.app-item').forEach(el => el.classList.toggle('active', el.querySelector('.app-item-name').textContent === a.name));
+  }
+
+  const local = uiWorkspaces[state.appId] || {};
+  activeRunner = local.activeRunner || 'ui';
+  setActiveRunner(activeRunner);
+  highlightedScenarios = local.highlightedScenarios || [];
+  previewedScenarioKey = local.previewedScenarioKey || null;
+  planLayerStates = local.planLayerStates || {};
+  planScenarioStates = local.planScenarioStates || {};
+  skippedPlanLayers = new Set(local.skippedPlanLayers || []);
+  planCompleted = !!local.planCompleted;
+  pendingTemporarySavePrompt = state.pendingScenarioSaves?.length
+    ? { scenarios: state.pendingScenarioSaves.map(p => p.scenario || p) }
+    : (local.pendingTemporarySavePrompt || null);
+  document.getElementById('log-stream').innerHTML = local.logHtml || '';
+  if (local.chatHtml) document.getElementById('chat-msgs').innerHTML = local.chatHtml;
+  if (local.healHtml) {
+    const healCard = document.getElementById('heal-card');
+    healCard.innerHTML = local.healHtml;
+    healCard.style.display = local.healVisible ? 'block' : 'none';
+  }
+
+  if (state.currentPlan) {
+    currentPlan = state.currentPlan;
+    renderPlanningWorkspace(currentPlan);
+    switchWorkspaceTab('plan');
+  } else {
+    currentPlan = null;
+    clearPlanningWorkspace();
+    switchWorkspaceTab('dashboard');
+  }
+
+  if (state.lastRun) {
+    renderReportState(state.lastRun, { silent: true });
+  } else {
+    allScenarioData = [];
+    lastReportData = null;
+    document.getElementById('stats-bar').style.display = 'none';
+  }
+
+  if (modules.length) renderModules(modules);
+  updateChatPlaceholder(currentPlan ? 'planning' : 'idle');
+}
+
+// ── Module rendering ──────────────────────────────────────────────────────────
+const MOD_COLORS = { login:'4F46E5', dashboard:'0891B2', projects:'059669', profile:'D97706', navigation:'7C3AED' };
+const MOD_ICONS  = { login:'🔐', dashboard:'📊', projects:'📁', profile:'👤', navigation:'🧭' };
+
+// Classify which runners apply to each scenario
+// UI = browser interaction; data = backend-driven tables; api = contract tests; perf = perf
+
+
+function renderModules(list) {
+  modules = list;
+  document.getElementById('dash-app-badge').textContent = currentApp?.name || '—';
+  const grid = document.getElementById('modules-grid');
+  grid.innerHTML = '';
+  let total = 0, totalCached = 0, totalVisible = 0;
+  list.forEach(mod => {
+    // Filter scenarios by active runner
+    const visibleScenarios = mod.scenarios.filter(s => {
+      const applicable = classifyScenarioRunners(s.id, mod.id);
+      return applicable.includes(activeRunner);
+    });
+
+    // Always show module card but dim if no scenarios for this runner
+    total += mod.scenarios.length;
+    totalVisible += visibleScenarios.length;
+    totalCached += mod.cachedCount;
+    const color = MOD_COLORS[mod.id] || '6366F1';
+    const icon  = MOD_ICONS[mod.id]  || '🧪';
+    const modHighlighted = visibleScenarios.some(s => highlightedScenarios.includes(`${mod.id}:${s.id}`));
+    const card = document.createElement('div');
+    card.className = `mod-card ${modHighlighted ? 'highlight' : ''}`;
+    card.innerHTML = `
+      <div class="mod-card-header">
+        <div class="mod-icon" style="background:rgba(${hexToRgb(color)},0.15)">${icon}</div>
+        <div class="mod-meta">
+          <div class="mod-name">${esc(mod.name)}</div>
+          <div class="mod-desc">${esc(mod.description || mod.url || '')}</div>
+        </div>
+        ${visibleScenarios.length ? `<button class="mod-run-all" onclick="runModule('${mod.id}')">Run all</button>` : ''}
+      </div>
+      <div class="mod-scenarios">
+        ${visibleScenarios.map(s => `
+          <div class="scen-row ${highlightedScenarios.includes(`${mod.id}:${s.id}`) || previewedScenarioKey === `${mod.id}:${s.id}` ? 'highlight' : ''}" onclick="previewScenario(${jsArg(mod.id)},${jsArg(s.id)},${jsArg(s.name)},${jsArg(s.description)})">
+            <div class="scen-dot ${s.cached ? 'cached' : ''}"></div>
+            <span class="scen-name">${esc(s.name)}</span>
+            <span class="scen-desc">${esc(s.description)}</span>
+            <button class="scen-run-btn" onclick="event.stopPropagation();runScenario('${mod.id}','${s.id}','${esc(s.name)}','${esc(s.description)}')">▶ Run</button>
+          </div>`).join('')}
+        ${visibleScenarios.length === 0 ? `<div style="font-size:11px;color:var(--t3);padding:6px 8px">No ${activeRunner.toUpperCase()} scenarios in this module.</div>` : ''}
+      </div>`;
+    grid.appendChild(card);
+  });
+  document.getElementById('reg-total').textContent = total;
+  document.getElementById('reg-cached').textContent = totalCached;
+  document.getElementById('run-regression-btn').style.display = totalVisible ? '' : 'none';
+}
+
+function hexToRgb(hex) {
+  const r = parseInt(hex.slice(0,2),16), g = parseInt(hex.slice(2,4),16), b = parseInt(hex.slice(4,6),16);
+  return `${r},${g},${b}`;
+}
+
+// ── Custom scenarios ──────────────────────────────────────────────────────────
+function addCustomScenario(s) {
+  customScenarios.push(s);
+  const sec = document.getElementById('custom-section');
+  const list = document.getElementById('custom-list');
+  sec.style.display = 'block';
+  const card = document.createElement('div');
+  card.className = 'custom-card';
+  card.innerHTML = `<div class="custom-badge">custom</div><div class="custom-info"><div class="custom-name">${esc(s.name)}</div><div class="custom-desc">${esc(s.description)}</div></div><button class="custom-run" onclick="runScenario('${s.module}','${s.id}','${esc(s.name)}','${esc(s.description)}')">▶ Run</button>`;
+  list.appendChild(card);
+}
+
+// ── Run triggers ──────────────────────────────────────────────────────────────
+function previewScenario(module, scenarioId, scenarioName, scenarioDesc, runner = activeRunner) {
+  const savedSteps = getSavedPreviewSteps({ module, id: scenarioId });
+  if (!savedSteps.length) {
+    previewedScenarioKey = null;
+    if (modules.length) renderModules(modules);
+    document.getElementById('plan-section').style.display = 'none';
+    document.getElementById('exec-scenario-name').textContent = 'No saved preview';
+    document.getElementById('exec-state-badge').className = '';
+    document.getElementById('exec-state-badge').textContent = 'idle';
+    toast('No saved preview steps for this scenario yet. Run it once to create memory.');
+    return;
+  }
+  previewedScenarioKey = `${module}:${scenarioId}`;
+  if (modules.length) renderModules(modules);
+  const scenario = findModuleScenario(module, scenarioId) || { id: scenarioId, name: scenarioName || scenarioId.replace(/_/g,' '), module, description: scenarioDesc || '' };
+  showExecutionPreview(scenario, runner, savedSteps);
+}
+
+function previewScenarioFromPlan(layerType, runner, module, scenarioId, scenarioName, scenarioDesc) {
+  const scenario = findScenarioInCurrentPlan(layerType, module, scenarioId) || { id: scenarioId, name: scenarioName || scenarioId.replace(/_/g,' '), module, description: scenarioDesc || '' };
+  const savedSteps = getSavedPreviewSteps(scenario);
+  if (!savedSteps.length) {
+    document.getElementById('plan-section').style.display = 'none';
+    document.getElementById('exec-scenario-name').textContent = 'No saved preview';
+    document.getElementById('exec-state-badge').className = '';
+    document.getElementById('exec-state-badge').textContent = 'idle';
+    toast('No saved preview steps for this scenario yet. Run it once to create memory.');
+    return;
+  }
+  showExecutionPreview(scenario, runner || runnerForLayer(layerType), savedSteps);
+}
+
+function findModuleScenario(module, scenarioId) {
+  return modules
+    .find(m => String(m.id) === String(module))
+    ?.scenarios
+    ?.find(s => String(s.id) === String(scenarioId)) || null;
+}
+
+function getSavedPreviewSteps(scenario = {}) {
+  if (scenario.cached && Array.isArray(scenario.memorySteps)) return scenario.memorySteps;
+  const stored = findModuleScenario(scenario.module, scenario.id || scenario.name);
+  return stored?.cached && Array.isArray(stored.memorySteps) ? stored.memorySteps : [];
+}
+
+function runnerForLayer(layerType) {
+  return ({ API:'api', DATA_VALIDATION:'data', UI:'ui', PERFORMANCE:'perf' })[layerType] || activeRunner;
+}
+
+function runScenario(module, scenarioId, scenarioName, scenarioDesc, forceRunner) {
+  resetExec();
+  addLog(`Executing ${scenarioName || scenarioId} in ${module}.`, 'phase');
+  const runner = forceRunner || activeRunner;
+  if (runner === 'ui') {
+    // Standard Playwright scenario execution
+    ws.send(JSON.stringify({ type: 'run_scenario', data: { module, scenarioId, scenarioName, scenarioDesc, appId: currentApp?.id } }));
+  } else {
+    // Runner-specific execution (data / api / perf)
+    ws.send(JSON.stringify({ type: 'run_with_runner', data: {
+      runnerId: runner,
+      appId: currentApp?.id,
+      scenario: { id: scenarioId, name: scenarioName || scenarioId.replace(/_/g,' '), module, description: scenarioDesc || '' },
+    }}));
+  }
+}
+function runModule(modId) {
+  resetExec();
+  addLog(`Executing all ${activeRunner.toUpperCase()} checks in ${modId}.`, 'phase');
+  ws.send(JSON.stringify({ type: 'run_module', data: { module: modId, runnerId: activeRunner, appId: currentApp?.id } }));
+}
+function runRegression() {
+  resetExec();
+  addLog(`Executing the full ${activeRunner.toUpperCase()} suite.`, 'phase');
+  ws.send(JSON.stringify({ type: 'run_regression', data: { runnerId: activeRunner, appId: currentApp?.id } }));
+}
+
+// ── Chat ──────────────────────────────────────────────────────────────────────
+const ta = document.getElementById('chat-input');
+ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 80) + 'px'; });
+ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
+
+function sendChat() {
+  const val = ta.value.trim(); if (!val) return;
+  ta.value = ''; ta.style.height = 'auto';
+  addChatMsg(val, 'user');
+  showTyping();
+  updateChatPlaceholder('thinking');
+  ws.send(JSON.stringify({ type: 'chat', data: val }));
+}
+
+function addChatMsg(text, who, intent) {
+  removeTyping();
+  const msgs = document.getElementById('chat-msgs');
+  const w = document.createElement('div'); w.className = `msg-wrap ${who}`;
+  if (intent && intent !== 'system' && intent !== 'error') {
+    const b = document.createElement('div');
+    b.className = `intent-badge intent-${intent.toLowerCase()}`;
+    b.textContent = intent.toLowerCase().replace('_',' ');
+    w.appendChild(b);
+  }
+  const b = document.createElement('div'); b.className = `bubble ${who}`;
+  b.innerHTML = renderMarkdown(text);
+  const ts = document.createElement('span'); ts.className = 'msg-ts'; ts.textContent = now();
+  w.appendChild(b); w.appendChild(ts);
+  msgs.appendChild(w); msgs.scrollTop = msgs.scrollHeight;
+}
+
+function restoreConversation(history = []) {
+  const msgs = document.getElementById('chat-msgs');
+  msgs.innerHTML = '';
+  if (!history.length) {
+    msgs.innerHTML = DEFAULT_CHAT;
+    return;
+  }
+  history.slice(-12).forEach(turn => addChatMsg(turn.text, turn.role === 'user' ? 'user' : 'agent', turn.role === 'agent' ? 'memory' : null));
+}
+
+function renderChatReply({ text, intent, scenarios }) {
+  removeTyping();
+  const suppress = suppressNextWorkspaceChatReply && intent === 'system' && /^Switched to/i.test(text || '');
+  suppressNextWorkspaceChatReply = false;
+  if (suppress) {
+    // The workspace chrome already confirms the switch; avoid duplicating it in chat.
+  } else {
+    addChatMsg(text, 'agent', intent);
+  }
+  if (intent === 'TEMP_SAVE' && pendingTemporarySavePrompt?.scenarios?.length) {
+    addTemporarySaveActions();
+  }
+  const badge = document.getElementById('chat-intent-badge');
+  badge.textContent = intent || 'ready';
+  if (intent === 'PLAN' || intent === 'DESIGN') switchWorkspaceTab('plan');
+  if (intent === 'EXECUTE' && scenarios?.length) {
+    setDashboardHighlights(scenarios);
+    switchWorkspaceTab('dashboard');
+  }
+  updateChatPlaceholder(intent === 'PLAN' ? 'planning' : 'idle');
+}
+
+function showTemporaryScenarioSavePrompt(data) {
+  pendingTemporarySavePrompt = data || null;
+}
+
+function addTemporarySaveActions() {
+  const msgs = document.getElementById('chat-msgs');
+  const w = document.createElement('div');
+  w.className = 'msg-wrap agent';
+  const box = document.createElement('div');
+  box.className = 'bubble agent';
+  box.innerHTML = `<div class="temp-save-actions">
+    <button onclick="answerTemporaryScenarioSave('save')">Save scenario</button>
+    <button onclick="answerTemporaryScenarioSave('discard')">Keep runtime only</button>
+  </div>`;
+  w.appendChild(box);
+  msgs.appendChild(w);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function answerTemporaryScenarioSave(decision) {
+  ws.send(JSON.stringify({ type: 'save_temp_scenario', data: { decision } }));
+  pendingTemporarySavePrompt = null;
+}
+
+function showTyping() {
+  removeTyping();
+  const msgs = document.getElementById('chat-msgs');
+  const w = document.createElement('div'); w.className = 'msg-wrap agent'; w.id = 'typing-wrap';
+  const t = document.createElement('div'); t.id = 'typing';
+  t.innerHTML = '<div class="td"></div><div class="td"></div><div class="td"></div>';
+  w.appendChild(t); msgs.appendChild(w); msgs.scrollTop = msgs.scrollHeight;
+}
+function removeTyping() { document.getElementById('typing-wrap')?.remove(); }
+
+
+
+// ── Execution panel ───────────────────────────────────────────────────────────
+function onExecStart({ module, scenario, app, runner }) {
+  activeExecutionRunner = runner || null;
+  document.getElementById('exec-scenario-name').textContent = `${module} / ${scenario}`;
+  document.getElementById('plan-title').textContent = runner === 'api' ? 'API checks' : runner === 'data' ? 'Data checks' : runner === 'perf' ? 'Performance checks' : 'Browser steps';
+  document.getElementById('exec-state-badge').className = 'running'; document.getElementById('exec-state-badge').textContent = 'running';
+  const rb = document.getElementById('exec-runner-badge');
+  if (runner && runner !== 'ui') {
+    rb.textContent = runner.toUpperCase(); rb.style.display = 'inline-block';
+    const clr = { data:'#059669', api:'#0284C7', perf:'#D97706' };
+    rb.style.background = (clr[runner]||'#4F46E5') + '18';
+    rb.style.color = clr[runner]||'#4F46E5';
+    rb.style.borderColor = (clr[runner]||'#4F46E5') + '40';
+  } else { rb.style.display = 'none'; }
+  document.getElementById('plan-section').style.display = 'block';
+  document.getElementById('plan-spin').style.display = 'inline-block';
+  document.getElementById('plan-inner').innerHTML = `<div style="font-size:10px;color:var(--accent-h);padding:5px 0;font-family:var(--mono)">Loading plan...</div>`;
+  updateChatPlaceholder('running');
+  addLog(`Starting ${scenario === 'layer-plan' ? 'the planned run' : scenario} for ${module}.`, 'phase');
+  if (runner === 'api') openApiConsole({ module, scenario, app });
+}
+
+function onScenarioStart(scenario = {}) {
+  const isApiScenario = scenario.runner === 'api' || activeExecutionRunner === 'api';
+  if (!isApiScenario) return;
+  openApiConsole({
+    module: scenario.module || 'API',
+    scenario: scenario.id || scenario.name || 'scenario',
+    app: currentApp?.name || 'Application',
+  });
+}
+
+let planOpen2 = true;
+function renderPlan(steps) {
+  if (!steps?.length) return;
+  document.getElementById('plan-spin').style.display = 'none';
+  document.getElementById('plan-title').textContent = 'Browser steps';
+  const inner = document.getElementById('plan-inner'); inner.innerHTML = '';
+  steps.forEach((s, i) => {
+    const row = document.createElement('div'); row.className = 'prow'; row.id = `pr-${i}`;
+    const h = humanStep(s);
+    row.innerHTML = `<div class="pdot" id="pd-${i}"></div><span class="pact">${esc(h.action)}</span><span class="ptgt">${esc(h.target)}</span><span class="pst" id="ps-${i}">—</span>`;
+    inner.appendChild(row);
+  });
+  document.getElementById('plan-cnt').textContent = `${steps.length} steps`;
+  document.getElementById('plan-chev').classList.add('open');
+}
+
+function showExecutionPreview(scenario, runner = activeRunner, savedSteps = []) {
+  document.getElementById('exec-scenario-name').textContent = `${scenario.module} / ${scenario.name}`;
+  document.getElementById('exec-state-badge').className = ''; document.getElementById('exec-state-badge').textContent = 'preview';
+  const rb = document.getElementById('exec-runner-badge');
+  if (runner && runner !== 'ui') {
+    rb.textContent = runner.toUpperCase(); rb.style.display = 'inline-block';
+    const clr = { data:'#059669', api:'#0284C7', perf:'#D97706' };
+    rb.style.background = (clr[runner]||'#4F46E5') + '18';
+    rb.style.color = clr[runner]||'#4F46E5';
+    rb.style.borderColor = (clr[runner]||'#4F46E5') + '40';
+  } else { rb.style.display = 'none'; }
+  const steps = previewStepsForScenario(savedSteps);
+  if (!steps.length) return;
+  document.getElementById('plan-section').style.display = 'block';
+  document.getElementById('plan-spin').style.display = 'none';
+  document.getElementById('plan-title').textContent = 'Saved memory steps';
+  const inner = document.getElementById('plan-inner');
+  inner.innerHTML = `<div class="plan-preview-note">${esc(scenario.description || 'Review the checklist, then use the Run button when you are ready.')}</div>`;
+  steps.forEach((s, i) => {
+    const row = document.createElement('div'); row.className = 'prow'; row.id = `preview-pr-${i}`;
+    const h = humanStep(s);
+    row.innerHTML = `<div class="pdot"></div><span class="pact">${esc(h.action)}</span><span class="ptgt">${esc(h.target)}</span><span class="pst">planned</span>`;
+    inner.appendChild(row);
+  });
+  document.getElementById('plan-cnt').textContent = `${steps.length} planned`;
+  document.getElementById('plan-chev').classList.add('open');
+}
+
+
+
+
+
+
+
+function ensureStepRow(idx, step = {}) {
+  if (document.getElementById(`pr-${idx}`)) return;
+  document.getElementById('plan-section').style.display = 'block';
+  document.getElementById('plan-spin').style.display = 'none';
+  const inner = document.getElementById('plan-inner');
+  if (!inner.querySelector('.prow')) inner.innerHTML = '';
+  const row = document.createElement('div');
+  row.className = 'prow';
+  row.id = `pr-${idx}`;
+  const h = humanStep(step);
+  row.innerHTML = `<div class="pdot" id="pd-${idx}"></div><span class="pact">${esc(h.action)}</span><span class="ptgt">${esc(h.target)}</span><span class="pst" id="ps-${idx}">—</span>`;
+  inner.appendChild(row);
+  document.getElementById('plan-cnt').textContent = `${inner.querySelectorAll('.prow').length} steps`;
+  document.getElementById('plan-chev').classList.add('open');
+}
+
+function updateStep(idx, status, step) {
+  ensureStepRow(idx, step);
+  if (step?.action === 'api_test' || step?.action === 'api_check') updateApiConsoleStep(idx, status, step);
+  const dot = document.getElementById(`pd-${idx}`), lbl = document.getElementById(`ps-${idx}`);
+  if (!dot || !lbl) return;
+  dot.className = `pdot ${status}`;
+  const m = { running:'—', success:'pass', pass:'pass', failed:'fail', fail:'fail', healed:'heal' };
+  const c = { success:'pass', pass:'pass', failed:'fail', fail:'fail', healed:'heal' };
+  lbl.textContent = m[status] || '—'; lbl.className = `pst ${c[status]||''}`;
+  document.getElementById(`pr-${idx}`)?.scrollIntoView({ block:'nearest' });
+}
+
+function togglePlan() { planOpen2=!planOpen2; document.getElementById('plan-body').style.maxHeight=planOpen2?'180px':'0'; document.getElementById('plan-chev').classList.toggle('open',planOpen2); }
+
+// ── API run console ───────────────────────────────────────────────────────────
+function openApiConsole(meta = {}) {
+  apiConsole = { open:true, meta, steps:[], selected:0, summary:null, final:false, awaitingContinue:false };
+  document.getElementById('api-console').classList.add('open');
+  document.getElementById('api-console-title').textContent = `${meta.module || 'API'} / ${meta.scenario || 'run'}`;
+  document.getElementById('api-console-sub').textContent = `${meta.app || currentApp?.name || 'Application'} · Live API execution`;
+  setApiConsoleStatus('running');
+  renderApiConsole();
+}
+
+function closeApiConsole() {
+  const shouldContinue = apiConsole.awaitingContinue;
+  apiConsole.open = false;
+  apiConsole.awaitingContinue = false;
+  document.getElementById('api-console').classList.remove('open');
+  if (shouldContinue && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'api_console_closed', data: { appId: currentApp?.id || null } }));
+  }
+}
+
+function resetApiConsole() {
+  apiConsole = { open:false, meta:null, steps:[], selected:0, summary:null, final:false, awaitingContinue:false };
+  document.getElementById('api-console').classList.remove('open');
+  renderApiConsole();
+}
+
+function setApiConsoleStatus(status) {
+  const el = document.getElementById('api-console-status');
+  if (!el) return;
+  const normalized = status === 'success' || status === 'pass' ? 'passed' : status === 'failed' || status === 'fail' ? 'failed' : status || 'idle';
+  el.className = normalized;
+  el.textContent = normalized;
+}
+
+function updateApiConsoleStep(index, status, step = {}) {
+  if (!apiConsole.open) openApiConsole(apiConsole.meta || { module:'API', scenario:'run', app:currentApp?.name });
+  const existing = apiConsole.steps[index] || {};
+  apiConsole.steps[index] = normalizeApiConsoleStep(index, { ...existing, ...step, status });
+  apiConsole.selected = index;
+  apiConsole.final = false;
+  setApiConsoleStatus('running');
+  renderApiConsole();
+}
+
+function finishApiConsoleFromReport(data) {
+  const isApi = data?.runnerId === 'api' || (data?.scenarios || []).some(r => r.result?.runnerId === 'api');
+  if (!isApi) return;
+  const scenarioRows = data.scenarios || [];
+  let offset = 0;
+  scenarioRows.forEach(r => {
+    (r.result?.steps || []).forEach(s => {
+      const index = offset++;
+      apiConsole.steps[index] = normalizeApiConsoleStep(index, s);
+    });
+  });
+  apiConsole.summary = {
+    duration: scenarioRows.reduce((n, r) => n + (Number(r.result?.summary?.duration) || 0), 0),
+  };
+  apiConsole.final = true;
+  apiConsole.awaitingContinue = false;
+  setApiConsoleStatus(data.status);
+  renderApiConsole();
+}
+
+function promptApiConsoleContinue(data = {}) {
+  if (!apiConsole.open) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'api_console_closed', data: { appId: currentApp?.id || null, alreadyClosed: true } }));
+    }
+    return;
+  }
+  apiConsole.awaitingContinue = true;
+  apiConsole.final = true;
+  setApiConsoleStatus('waiting');
+  renderApiConsole();
+}
+
+function openReportFromApiConsole() {
+  closeApiConsole();
+  openDrawer('all');
+}
+
+
+
+function renderApiConsole() {
+  const timeline = document.getElementById('api-timeline');
+  const detail = document.getElementById('api-detail');
+  if (!timeline || !detail) return;
+  const steps = apiConsole.steps.filter(Boolean);
+  const passed = steps.filter(s => s.status === 'pass').length;
+  const failed = steps.filter(s => s.status === 'fail').length;
+  const assertions = steps.reduce((n, s) => n + (s.assertions?.total || 0), 0);
+  const duration = apiConsole.summary?.duration ?? steps.reduce((n, s) => n + (Number(s.duration) || 0), 0);
+
+  document.getElementById('api-total').textContent = steps.length;
+  document.getElementById('api-passed').textContent = passed;
+  document.getElementById('api-failed').textContent = failed;
+  document.getElementById('api-assertions').textContent = assertions;
+  document.getElementById('api-duration').textContent = duration ? `${duration}ms` : '—';
+  const reportBtn = document.getElementById('api-report-btn');
+  if (reportBtn) reportBtn.disabled = !apiConsole.final || apiConsole.awaitingContinue || !allScenarioData.length;
+  document.getElementById('api-console-note').textContent = apiConsole.awaitingContinue
+    ? 'Close this console to continue the remaining API scenarios.'
+    : apiConsole.final
+      ? (failed ? 'API run finished with failures. Select a failed check for assertion details.' : 'API run passed. The console remains open for inspection.')
+      : 'API requests are running live. Select any check to inspect its details.';
+
+  timeline.innerHTML = steps.length ? steps.map(s => `
+    <button class="api-step ${s.status} ${s.index === apiConsole.selected ? 'active' : ''}" onclick="selectApiStep(${s.index})">
+      <span class="api-step-dot"></span>
+      <span>
+        <div class="api-step-title">${esc(s.title)}</div>
+        <div class="api-step-route"><span class="api-method">${esc(s.method)}</span> ${esc(s.endpoint || 'local check')}</div>
+      </span>
+      <span class="api-code">${esc(apiStatusText(s))}</span>
+    </button>`).join('') : '<div class="api-detail-empty">Waiting for the first API request...</div>';
+
+  const selected = steps.find(s => s.index === apiConsole.selected) || steps.at(-1);
+  detail.innerHTML = selected ? renderApiDetail(selected) : '<div class="api-detail-empty">API request details will appear here as checks run.</div>';
+}
+
+function selectApiStep(index) {
+  apiConsole.selected = index;
+  renderApiConsole();
+}
+
+
+
+function renderApiDetail(step) {
+  const failedChecks = (step.checks || []).filter(c => c.pass === false).length;
+  return `
+    <div class="api-detail-card">
+      <div class="api-detail-h">
+        <span class="api-method">${esc(step.method)}</span>
+        <div class="api-detail-title">${esc(step.title)}</div>
+        <span class="api-detail-pill">${esc(step.status)}</span>
+      </div>
+      <div class="api-detail-grid">
+        <div class="api-kv"><div class="api-k">Endpoint</div><div class="api-v">${esc(step.endpoint || 'local check')}</div></div>
+        <div class="api-kv"><div class="api-k">Expected</div><div class="api-v">${esc(step.expectedStatus)}</div></div>
+        <div class="api-kv"><div class="api-k">Actual</div><div class="api-v">${esc(apiStatusText(step))}</div></div>
+        <div class="api-kv"><div class="api-k">Latency</div><div class="api-v">${step.duration ? `${esc(step.duration)}ms` : '—'}</div></div>
+      </div>
+      <div class="api-assertions">
+        ${(step.checks || []).length ? step.checks.map(c => `
+          <div class="api-assert ${c.pass ? 'pass' : 'fail'}">
+            <span>${c.pass ? 'PASS' : 'FAIL'}</span>
+            <span>${esc(c.label)}</span>
+            <span>${esc(c.actual ?? '')}</span>
+          </div>`).join('') : `<div class="api-assert ${step.status === 'fail' ? 'fail' : 'pass'}"><span>${step.status === 'running' ? 'RUN' : step.status.toUpperCase()}</span><span>${esc(step.message || 'Waiting for assertions')}</span><span></span></div>`}
+        ${failedChecks && step.message ? `<div class="scre" style="margin-top:4px">${esc(step.message)}</div>` : ''}
+      </div>
+      <div class="api-json-wrap">
+        <div class="api-json">
+          <div class="api-json-title">Request</div>
+          <pre>${esc(formatJson(step.request))}</pre>
+        </div>
+        <div class="api-json">
+          <div class="api-json-title">Response</div>
+          <pre>${esc(formatJson(step.response))}</pre>
+        </div>
+      </div>
+    </div>`;
+}
+
+
+
+// ── Heal card ─────────────────────────────────────────────────────────────────
+let pendingDiff = null;
+function showHealCard(d) {
+  const card = document.getElementById('heal-card');
+  card.style.display = 'none';
+  card.innerHTML = '';
+  const clf = d.classification || {};
+  const canHeal = d.canHeal !== false;
+  const C = healingPresentation(clf.type);
+  const preview = d.healPreview;
+  document.getElementById('heal-chat-card')?.closest('.msg-wrap')?.remove();
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-wrap agent';
+  wrap.innerHTML = `
+    <div class="bubble agent heal-chat-bubble" id="heal-chat-card">
+	    <div class="heal-section" style="background:${C.bg};border:1px solid ${C.border};border-radius:var(--rl)">
+	      <div class="heal-header">
+	        <div class="heal-dot" style="background:${C.text}"></div>
+        <span class="heal-title" style="color:${C.text}">${C.label}</span>
+      </div>
+      <div class="heal-error" style="background:rgba(0,0,0,0.2);color:var(--t2);border:1px solid rgba(255,255,255,0.05)">${esc(d.error)}</div>
+      ${d.failedStep ? `<div class="heal-step-ctx">Step ${(d.failedIndex||0)+1}: <strong style="color:var(--t2)">${esc(d.failedStep.action)}</strong> ${esc(d.failedStep.selector||d.failedStep.value||'')} &nbsp;·&nbsp; ${d.passedCount||0}/${d.totalSteps||0} steps passed</div>` : ''}
+      <div class="heal-reason" style="background:rgba(0,0,0,0.15);color:${C.text};border:1px solid ${C.border}">${esc(clf.reason||'')}</div>
+      ${canHeal && preview?.candidates?.length ? `
+        <div class="heal-preview-title">⊕ What the system found at the failure page</div>
+        <div class="heal-preview-list">${preview.candidates.map(c=>`<div>${esc(c)}</div>`).join('')}
+          <div class="heal-preview-note">From: ${esc(preview.liveUrl||'')} · ${preview.domElementCount||0} elements</div>
+        </div>` : ''}
+      ${!canHeal ? `<div class="heal-bug-note">${clf.type === 'UNKNOWN' ? 'The system could not confidently classify this failure. Please review it manually before changing the test plan.' : 'Auto-heal cannot fix application behaviour issues. This needs developer investigation.'}</div>` : ''}
+	      <div class="heal-buttons">
+	        ${canHeal ? `<button class="hbtn heal" onclick="sendHealAnswer('heal')">⊕ Auto-heal selector</button>` : ''}
+	        <button class="hbtn ${canHeal?'stop':'bug'}" onclick="sendHealAnswer('stop')">${canHeal ? 'Stop' : clf.type === 'UNKNOWN' ? 'Mark for manual review' : 'Stop & Report Bug'}</button>
+	      </div>
+	    </div>
+    </div>
+    <span class="msg-ts">${now()}</span>`;
+  const msgs = document.getElementById('chat-msgs');
+  msgs.appendChild(wrap);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+function hideHealCard() {
+  document.getElementById('heal-card').style.display='none';
+  document.getElementById('heal-card').innerHTML='';
+  document.getElementById('heal-chat-card')?.closest('.msg-wrap')?.remove();
+}
+function sendHealAnswer(val) {
+  const card = document.getElementById('heal-chat-card') || document.getElementById('heal-card');
+  card.querySelectorAll('button').forEach(btn => { btn.disabled = true; btn.style.opacity = '0.55'; btn.style.cursor = 'default'; });
+  const section = card.querySelector('.heal-section');
+  if (section && !card.querySelector('.heal-choice-note')) {
+    const note = document.createElement('div');
+    note.className = 'heal-choice-note';
+    note.style.cssText = 'padding:8px 10px;color:var(--t2);font-size:11px;border-top:1px solid var(--border)';
+    note.textContent = val === 'heal' ? 'Auto-heal selected. The system is retrying with live page context.' : 'Manual review selected. The run will stop without changing the plan.';
+    section.appendChild(note);
+  }
+  ws.send(JSON.stringify({ type: 'heal_answer', data: val }));
+}
+
+// ── Log ───────────────────────────────────────────────────────────────────────
+function addLog(text, level='info') {
+  if (!text?.trim()) return;
+  if (!shouldShowRunNote(text, level)) return;
+  const s = document.getElementById('log-stream');
+  const el = document.createElement('div');
+  const narrative = naturalizeLog(text, level);
+  const showDetail = shouldShowTechnicalDetail(text, level);
+  el.className = `nlog ${level}`;
+  el.innerHTML = `
+    <div class="nlog-h">
+      <span class="nlog-dot"></span>
+      <div style="flex:1">
+        <div class="nlog-main"><div class="nlog-text">${esc(narrative)}</div><span class="nlog-time">${now()}</span></div>
+        ${showDetail ? `<details>
+          <summary>Technical detail</summary>
+          <div class="nlog-raw">${esc(text)}</div>
+        </details>` : ''}
+      </div>
+    </div>`;
+  s.appendChild(el);
+  while (s.children.length > 80) s.removeChild(s.firstElementChild);
+  s.scrollTop = s.scrollHeight;
+}
+
+
+
+
+
+
+
+
+
+// ── Report ────────────────────────────────────────────────────────────────────
+function showQuickChips(data) {
+  const chips = document.getElementById('quick-chips');
+  chips.innerHTML = '';
+  const s = data.summary || {};
+  const items = [];
+
+  if (s.failed > 0)  items.push({ label:'Why did it fail?',          cls:'red',   q:`Why did the last test fail?` });
+  if (s.healed > 0)  items.push({ label:'What did the heal change?', cls:'amber', q:`What did the auto-heal change?` });
+  if (s.total > 0)   items.push({ label:'Summarise results',         cls:'',      q:`Summarise the last test run results` });
+
+  // Module-specific chip
+  const mods = [...new Set((data.scenarios||[]).map(r=>r.scenario?.module).filter(Boolean))];
+  if (mods.length === 1) items.push({ label:`About ${mods[0]}`, cls:'', q:`Tell me about the ${mods[0]} module` });
+
+  if (!items.length) { chips.style.display='none'; return; }
+  items.forEach(item => {
+    const btn = document.createElement('button');
+    btn.className = `chip ${item.cls}`;
+    btn.textContent = item.label;
+    btn.onclick = () => { fireChip(item.q); chips.style.display='none'; };
+    chips.appendChild(btn);
+  });
+  chips.style.display = 'flex';
+}
+
+function fireChip(question) {
+  addChatMsg(question, 'user');
+  showTyping();
+  ws.send(JSON.stringify({ type: 'chat', data: question }));
+}
+
+function showReport(data) {
+  renderReportState(data);
+}
+
+function renderReportState(data, { silent = false } = {}) {
+  lastReportData = data; const s = data.summary || {};
+  allScenarioData = data.scenarios || [];
+  if (!silent) finishApiConsoleFromReport(data);
+  document.getElementById('m-total').textContent  = s.total  ?? 0;
+  document.getElementById('m-pass').textContent   = s.passed ?? 0;
+  document.getElementById('m-fail').textContent   = s.failed ?? 0;
+  document.getElementById('m-skip').textContent   = s.skipped ?? 0;
+  document.getElementById('m-heal').textContent   = s.healed ?? 0;
+  document.getElementById('stats-bar').style.display = 'block';
+  const badge = document.getElementById('exec-state-badge');
+  const passedRun = data.status === 'success' || data.status === 'pass';
+  badge.textContent = passedRun ? 'passed' : 'failed';
+  badge.className = passedRun ? (s.healed ? 'healed' : 'passed') : 'failed';
+  buildDrawer(data);
+  if (!silent) showQuickChips(data);
+  updatePlanningFromReport(data);
+  if (!silent) {
+    addChatMsg(reportSummaryText(data), 'agent', data.status === 'success' || data.status === 'pass' ? 'SUCCESS' : 'FAILED');
+    addLog(reportSummaryText(data), data.status === 'success' || data.status === 'pass' ? 'success' : 'error');
+  }
+  updateChatPlaceholder(s.failed > 0 ? 'failed' : 'postrun');
+}
+
+
+
+
+
+
+
+function buildDrawer(data) {
+  const s = data.summary || {};
+  const passedClean = s.passed ?? 0, healed = s.healed ?? 0;
+  const pct = s.total > 0 ? Math.round(((passedClean+healed)/s.total)*100) : 0;
+  document.getElementById('dsdot').style.background = s.failed===0 ? 'var(--green)' : 'var(--red)';
+  document.getElementById('dtitle').textContent = data.type==='regression' ? 'Regression Report' : 'Test Report';
+  document.getElementById('dpct').textContent = s.total>1 ? `${pct}% passed` : '';
+  const counts = { all:allScenarioData.length, passed:allScenarioData.filter(r=>isResultPassed(r.result?.status)&&!r.healCount).length, failed:allScenarioData.filter(r=>isResultFailed(r.result?.status)).length, skipped:allScenarioData.filter(r=>isResultSkipped(r.result?.status)).length, healed:allScenarioData.filter(r=>r.healCount>0).length };
+  document.querySelectorAll('.dtab').forEach(b => { const t=b.dataset.tab; const n=counts[t]??0; b.textContent=t.charAt(0).toUpperCase()+t.slice(1)+(n>0?` (${n})`:''); });
+  renderDrawerTab('all');
+}
+
+function renderDrawerTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.dtab').forEach(b => b.classList.toggle('active', b.dataset.tab===tab));
+  const content = document.getElementById('dcontent'); content.innerHTML = '';
+  let items = allScenarioData;
+  if (tab==='passed')  items = allScenarioData.filter(r=>isResultPassed(r.result?.status)&&!r.healCount);
+  if (tab==='failed')  items = allScenarioData.filter(r=>isResultFailed(r.result?.status));
+  if (tab==='skipped') items = allScenarioData.filter(r=>isResultSkipped(r.result?.status));
+  if (tab==='healed')  items = allScenarioData.filter(r=>r.healCount>0);
+  if (!items.length) { content.innerHTML=`<p style="color:var(--t3);font-size:12px;text-align:center;padding:32px 0">No ${tab==='all'?'':tab+' '}scenarios</p>`; return; }
+  // Group by module if multi-module
+  const multi = new Set(items.map(r=>r.scenario?.module)).size>1;
+  if (multi) {
+    const bm={};items.forEach(r=>{const m=r.scenario?.module||'general';(bm[m]=bm[m]||[]).push(r);});
+    Object.entries(bm).forEach(([mod,arr])=>{const h=document.createElement('div');h.className='mod-hdr-row';h.textContent=mod;content.appendChild(h);arr.forEach(r=>content.appendChild(buildBlock(r)));});
+  } else { items.forEach(r=>content.appendChild(buildBlock(r))); }
+}
+
+function buildBlock({ scenario, result, healCount=0, healMeta=null }) {
+  const status=result?.status, skipped=isResultSkipped(status), steps=result?.results||result?.steps||[];
+  const statusOk = isResultPassed(status);
+  const dotC=statusOk?'var(--green)':skipped?'var(--t3)':'var(--red)';
+  const badC=statusOk?'pass':skipped?'skip':'fail', badT=statusOk?'PASS':skipped?'SKIP':'FAIL';
+  const block=document.createElement('div'); block.className='scb';
+  const hdr=document.createElement('div'); hdr.className='sch';
+  const dot=document.createElement('div'); dot.className='scdot'; dot.style.background=dotC;
+  const name=document.createElement('span'); name.className='scname'; name.textContent=scenario?.name||'Scenario';
+  const badge=document.createElement('span'); badge.className=`scbadge ${badC}`; badge.textContent=badT;
+  hdr.appendChild(dot); hdr.appendChild(name);
+  if(healCount>0){const hb=document.createElement('span');hb.className='scheal';hb.textContent=`${healCount} healed`;hdr.appendChild(hb);}
+  hdr.appendChild(badge);
+  if (steps.length>0) {
+    const chev=document.createElement('span');chev.style.cssText='color:var(--t3);font-size:14px;transition:transform 0.2s;margin-left:4px';chev.textContent='›';chev.id=`ch-${scenario?.id}`;hdr.appendChild(chev);
+    block.appendChild(hdr);
+    const table=document.createElement('div'); table.className='sctable';
+    steps.forEach((r,i)=>{
+      const ok = r.status==='success' || r.status==='pass';
+      const row=document.createElement('div');row.className='scrow';
+      const action = r.step?.action || r.action || '';
+      const target = r.step?.selector || r.step?.value || r.target || r.detail?.name || '';
+      row.innerHTML=`<span class="scrn">${i+1}</span><div class="scrd" style="background:${ok?'var(--green)':'var(--red)'}"></div><span class="scra">${esc(action)}</span><span class="scrt">${esc(target)}</span><span class="scrs" style="color:${ok?'var(--green)':'var(--red)'}">${ok?'pass':'fail'}</span>`;
+      table.appendChild(row);
+      if(!ok&&r.error){const er=document.createElement('div');er.className='scre';er.textContent=r.error;table.appendChild(er);}
+      if(r.detail?.message){const detail=document.createElement('div');detail.className='scre';detail.style.color=ok?'var(--t3)':'var(--red)';detail.textContent=r.detail.message;table.appendChild(detail);}
+    });
+    block.appendChild(table);
+    // Heal diff
+    if (healCount>0) {
+      const diff=healMeta?.diff||pendingDiff;
+      if(diff?.changes?.length){
+        const hd=document.createElement('div');hd.className='hdiff';
+        hd.innerHTML=`<div class="hdiff-title">Auto-heal diff &middot; ${diff.changes.length} change${diff.changes.length!==1?'s':''}</div>`;
+        diff.changes.forEach(ch=>{const r=document.createElement('div');r.className=`dr ${ch.type}`;const m=document.createElement('span');m.className=`dm ${ch.type}`;m.textContent=ch.type==='added'?'+':ch.type==='removed'?'−':'~';const c=document.createElement('div');c.style.cssText='flex:1;font-size:10px';if(ch.type==='changed')c.innerHTML=`<div class="dbefore">${esc(ch.original.action)} ${esc(ch.original.selector||ch.original.value||'')}</div><div class="dafter">${esc(ch.healed.action)} ${esc(ch.healed.selector||ch.healed.value||'')}</div>`;else if(ch.type==='added')c.innerHTML=`<div class="dafter">+ ${esc(ch.step.action)} ${esc(ch.step.selector||ch.step.value||'')}</div>`;else c.innerHTML=`<div class="dbefore">- ${esc(ch.step.action)} ${esc(ch.step.selector||ch.step.value||'')}</div>`;r.appendChild(m);r.appendChild(c);hd.appendChild(r);});
+        block.appendChild(hd);
+      }
+    }
+    let expanded=true;
+    hdr.addEventListener('click',()=>{expanded=!expanded;table.style.display=expanded?'':'none';const hd=block.querySelector('.hdiff');if(hd)hd.style.display=expanded?'':'none';const cv=block.querySelector('[id^="ch-"]');if(cv)cv.style.transform=expanded?'':'rotate(-90deg)';});
+  } else { block.appendChild(hdr); }
+  return block;
+}
+
+function switchTab(tab) { renderDrawerTab(tab); }
+function openDrawer(tab='all') { if(!allScenarioData.length)return; renderDrawerTab(tab); document.getElementById('dbackdrop').style.display='block'; document.getElementById('drawer').classList.add('open'); }
+function closeDrawer() { document.getElementById('drawer').classList.remove('open'); document.getElementById('dbackdrop').style.display='none'; }
+
+function exportReport() {
+  if(!lastReportData)return;
+  const ts=new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+  const blob=new Blob([JSON.stringify(lastReportData,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`qa-sentinel-${ts}.json`;a.click();URL.revokeObjectURL(url);toast('Exported');
+}
+function copyReport() {
+  if(!lastReportData)return;
+  const s=lastReportData.summary||{};
+  const lines=[`QA Assistant — ${new Date().toLocaleString()}`,`${s.passed}/${s.total} passed (${s.healed} healed, ${s.failed} failed)`,'',...(lastReportData.scenarios||[]).map(r=>`${isResultPassed(r.result?.status)?'✓':isResultSkipped(r.result?.status)?'○':'✗'} ${r.scenario?.name} [${r.scenario?.module}]${r.healCount?` (healed×${r.healCount})`:''}`).join('\n')];
+  navigator.clipboard.writeText(lines.join('\n'));toast('Copied');
+}
+
+// ── State & utils ─────────────────────────────────────────────────────────────
+// ── Plan Proposal ─────────────────────────────────────────────────────────────
+let currentPlan = null;
+let planLayerStates = {};
+let planScenarioStates = {};
+let skippedPlanLayers = new Set();
+let pendingTemporarySavePrompt = null;
+
+const LAYER_META = {
+  API:             { icon:'⚡', color:'0284C7', label:'API Contract' },
+  DATA_VALIDATION: { icon:'🔍', color:'059669', label:'Data Validation' },
+  UI:              { icon:'🖥',  color:'4F46E5', label:'UI Tests' },
+  PERFORMANCE:     { icon:'📊', color:'D97706', label:'Performance' },
+};
+
+function showPlanProposal(plan) {
+  currentPlan = plan;
+  planCompleted = false;
+  planLayerStates = {};
+  planScenarioStates = {};
+  skippedPlanLayers = new Set();
+  document.getElementById('pw-run-all').disabled = !planHasRunnableScenarios(plan);
+  document.getElementById('pw-run-all').style.display = planHasRunnableScenarios(plan) ? '' : 'none';
+  document.getElementById('pw-run-all').textContent = 'Run plan';
+  renderPlanningWorkspace(plan);
+  switchWorkspaceTab('plan');
+  updateChatPlaceholder('planning');
+}
+
+function renderPlanningWorkspace(plan) {
+  const wsEl = document.getElementById('planning-workspace');
+  const title = document.getElementById('pw-title');
+  const sub = document.getElementById('pw-sub');
+  const flow = document.getElementById('pw-flow');
+  const mods = document.getElementById('pw-modules');
+  const layers = plan.layers || [];
+  const scenarioCount = layers.reduce((n, l) => n + (l.scenarios?.length || 0), 0);
+  const moduleCount = new Set(layers.flatMap(l => (l.scenarios || []).map(s => s.module || 'general'))).size || 1;
+
+  title.textContent = plan.feature || 'Test plan';
+  sub.textContent = `${moduleCount} module${moduleCount === 1 ? '' : 's'} · ${layers.length} test layer${layers.length === 1 ? '' : 's'} · ${scenarioCount} scenario${scenarioCount === 1 ? '' : 's'}. ${plan.risk_reason || 'Review the order, then run the plan when ready.'}`;
+  const runAll = document.getElementById('pw-run-all');
+  runAll.style.display = scenarioCount ? '' : 'none';
+  runAll.disabled = !scenarioCount;
+  runAll.textContent = planCompleted ? 'Run again' : 'Run plan';
+
+  const order = plan.recommended_order?.length ? plan.recommended_order : layers.map(l => l.type);
+  flow.innerHTML = order.map((type, i) => {
+    const meta = LAYER_META[type] || LAYER_META.UI;
+    const state = planLayerStates[type] || 'pending';
+    return `<span class="pw-flow-node ${state}" data-flow-layer="${type}">${meta.icon} ${meta.label}</span>${i < order.length - 1 ? '<span class="pw-flow-arrow">→</span>' : ''}`;
+  }).join('');
+
+  const grouped = {};
+  layers.forEach((layer, layerIndex) => {
+    const scenarios = layer.scenarios?.length ? layer.scenarios : [{ id:`${layer.type}-${layerIndex}`, name: layer.type, module:'general', description:'Layer-level check' }];
+    scenarios.forEach(s => {
+      const mod = s.module || 'general';
+      grouped[mod] = grouped[mod] || [];
+      grouped[mod].push({ layer, layerIndex, scenario: s });
+    });
+  });
+
+  mods.innerHTML = '';
+  Object.entries(grouped).forEach(([mod, rows]) => {
+    const modEl = document.createElement('div');
+    modEl.className = 'pw-mod';
+    modEl.innerHTML = `
+      <div class="pw-mod-h">
+        <span class="pw-mod-dot"></span>
+        <span class="pw-mod-name">${esc(mod)}</span>
+        <span class="pw-mod-count">${rows.length} planned check${rows.length === 1 ? '' : 's'}</span>
+      </div>`;
+    const byLayer = {};
+    rows.forEach(r => {
+      const key = `${r.layer.type}:${r.layerIndex}`;
+      byLayer[key] = byLayer[key] || { layer:r.layer, layerIndex:r.layerIndex, scenarios:[] };
+      byLayer[key].scenarios.push(r.scenario);
+    });
+    Object.values(byLayer).forEach(({ layer, layerIndex, scenarios }) => {
+      const meta = LAYER_META[layer.type] || LAYER_META.UI;
+      const layerState = planLayerStates[layer.type] || 'pending';
+      const hideLayerActions = planCompleted || !scenarios.length;
+      const layerEl = document.createElement('div');
+      layerEl.className = 'pw-layer';
+      layerEl.dataset.layer = layer.type;
+      layerEl.innerHTML = `
+        <div class="pw-layer-h">
+          <div class="pw-layer-icon" style="background:rgba(${hexToRgb(meta.color)},0.15);color:#${meta.color}">${meta.icon}</div>
+          <div class="pw-layer-main">
+            <div class="pw-layer-title">${meta.label} <span class="runner-badge ${layer.runner||'ui'}">${(layer.runner||'ui').toUpperCase()}</span></div>
+            <div class="pw-layer-reason">${esc(layer.reason || 'Planned coverage for this module.')}${layer.depends_on ? ` · Depends on ${esc(layer.depends_on)}` : ''}</div>
+          </div>
+          <span class="pw-status ${layerState}" data-layer-status="${layer.type}">${layerState}</span>
+          <div class="pw-layer-actions" style="${hideLayerActions ? 'display:none' : ''}">
+            <button class="pw-layer-btn" onclick="addScenarioToPlan(${jsArg(layer.type)},${jsArg(layer.runner || 'ui')},${jsArg(mod)})">Add scenario</button>
+            <button class="pw-layer-btn" onclick="runPlan(${layerIndex})">Run layer</button>
+            ${planCompleted ? '' : `<button class="pw-layer-btn" onclick="markLayerSkipped('${layer.type}')">Skip</button>`}
+          </div>
+        </div>
+        <div class="pw-scenarios">
+	          ${scenarios.map(s => {
+	            const key = scenarioKey(layer.type, s);
+	            const state = planScenarioStates[key] || 'pending';
+	            const canPreview = getSavedPreviewSteps(s).length > 0;
+	            return `<div class="pw-scen ${state === 'running' ? 'active' : ''}" data-scenario-key="${esc(key)}">
+	              <span class="pw-scen-main">${esc(s.name || s.id)}${s.temporary ? '<span class="pw-scen-temp">temporary</span>' : ''}${s.description ? ` · ${esc(s.description)}` : ''}</span>
+	              <span class="pw-scen-actions">
+	                ${canPreview ? `<button class="pw-scen-btn" onclick='previewScenarioFromPlan(${jsArg(layer.type)},${jsArg(layer.runner || 'ui')},${jsArg(s.module || 'general')},${jsArg(s.id || s.name || 'scenario')},${jsArg(s.name || s.id || 'Scenario')},${jsArg(s.description || layer.reason || '')})'>Preview</button>` : ''}
+	                ${planCompleted ? '' : `<button class="pw-scen-btn danger" onclick='removeScenarioFromPlan(${jsArg(layer.type)},${jsArg(s.module || 'general')},${jsArg(s.id || s.name || 'scenario')})'>Remove</button>`}
+	              </span>
+              <span class="pw-status ${state}">${state}</span>
+            </div>`;
+          }).join('')}
+        </div>`;
+      modEl.appendChild(layerEl);
+    });
+    mods.appendChild(modEl);
+  });
+
+  if (!mods.innerHTML) mods.innerHTML = '<div class="pw-empty">No runnable scenarios were mapped yet.</div>';
+  wsEl.classList.remove('is-hidden');
+}
+
+function updatePlanProgress(evt) {
+  if (!evt) return;
+  if (evt.layer) planLayerStates[evt.layer] = evt.status || 'running';
+  if (evt.scenario) planScenarioStates[scenarioKey(evt.layer, evt.scenario)] = evt.status || 'running';
+  if (currentPlan) renderPlanningWorkspace(currentPlan);
+}
+
+function updatePlanningFromReport(data) {
+  if (!currentPlan || data?.type !== 'plan') return;
+  planCompleted = true;
+  (data.scenarios || []).forEach(r => {
+    const status = resultToPlanState(r.result?.status, r.healCount);
+    if (r.layer) planLayerStates[r.layer] = planLayerStates[r.layer] === 'failed' ? 'failed' : status;
+    if (r.scenario) planScenarioStates[scenarioKey(r.layer, r.scenario)] = status;
+  });
+  document.getElementById('pw-run-all').textContent = 'Run again';
+  renderPlanningWorkspace(currentPlan);
+}
+
+
+
+
+
+
+
+function findScenarioInCurrentPlan(layerType, module, scenarioId) {
+  for (const layer of currentPlan?.layers || []) {
+    if (layer.type !== layerType) continue;
+    const found = (layer.scenarios || []).find(s =>
+      String(s.module || 'general') === String(module || 'general') &&
+      String(s.id || s.name || 'scenario') === String(scenarioId || '')
+    );
+    if (found) return found;
+  }
+  return null;
+}
+
+function removeScenarioFromPlan(layerType, module, scenarioId) {
+  if (!currentPlan) return;
+  if (planCompleted) {
+    toast('Completed plans are read-only. Use Run again or Preview.');
+    return;
+  }
+  ws.send(JSON.stringify({
+    type: 'edit_plan',
+    data: { action: 'remove_scenario', layerType, module, scenarioId },
+  }));
+}
+
+function addScenarioToPlan(layerType, runner, module) {
+  if (!currentPlan) return;
+  if (planCompleted) {
+    toast('Completed plans are read-only. Use Run again or Preview.');
+    return;
+  }
+  const label = window.prompt('Scenario to add');
+  if (!label?.trim()) return;
+  ws.send(JSON.stringify({
+    type: 'edit_plan',
+    data: { action: 'add_scenario', layerType, runner, module, label: label.trim() },
+  }));
+}
+
+function markLayerSkipped(layerType) {
+  if (planCompleted) {
+    toast('Completed plans are read-only. Use Run again or Preview.');
+    return;
+  }
+  skippedPlanLayers.add(layerType);
+  planLayerStates[layerType] = 'skipped';
+  if (currentPlan) renderPlanningWorkspace(currentPlan);
+}
+
+function clearPlanningWorkspace() {
+  document.getElementById('planning-workspace').classList.add('is-hidden');
+}
+
+function closePlanProposal() {
+  document.getElementById('plan-proposal').classList.remove('open');
+}
+
+function handlePlanOverlayClick(e) {
+  if (e.target === document.getElementById('plan-proposal')) closePlanProposal();
+}
+
+function runPlan(layerIndex) {
+  if (!currentPlan) return;
+  if (layerIndex != null && skippedPlanLayers.has(currentPlan.layers?.[layerIndex]?.type)) {
+    toast('That layer is skipped');
+    return;
+  }
+  const runnablePlan = layerIndex == null && skippedPlanLayers.size
+    ? {
+        ...currentPlan,
+        layers: (currentPlan.layers || []).filter(l => !skippedPlanLayers.has(l.type)),
+        recommended_order: (currentPlan.recommended_order || []).filter(t => !skippedPlanLayers.has(t)),
+      }
+    : currentPlan;
+  if (!(runnablePlan.layers || []).length) {
+    toast('No layers left to run');
+    return;
+  }
+  closePlanProposal();
+  resetExec();
+  planCompleted = false;
+  document.getElementById('pw-run-all').textContent = 'Run plan';
+  renderPlanningWorkspace(currentPlan);
+  addLog(`Executing ${layerIndex == null ? 'the full visual plan' : 'one layer from the visual plan'}.`, 'phase');
+  ws.send(JSON.stringify({ type: 'run_plan', data: { plan: runnablePlan, layerIndex } }));
+}
+
+function setAgentState(state) {
+  const dot=document.getElementById('status-dot'), lbl=document.getElementById('status-label');
+  const map={idle:{c:'var(--green)',l:'idle',cls:''},thinking:{c:'var(--amber)',l:'thinking',cls:'busy'},running:{c:'var(--sky)',l:'running',cls:'running'}};
+  const s=map[state]||map.idle;
+  dot.style.background=s.c; dot.className='status-dot '+s.cls; lbl.textContent=s.l;
+  if (state === 'running') updateChatPlaceholder('running');
+  else if (state === 'thinking') updateChatPlaceholder('thinking');
+  else if (currentPlan && !document.getElementById('planning-workspace')?.classList.contains('is-hidden')) updateChatPlaceholder('planning');
+  else updateChatPlaceholder(lastReportData?.summary?.failed > 0 ? 'failed' : 'idle');
+}
+function resetExec() {
+  resetApiConsole();
+  previewedScenarioKey = null;
+  document.getElementById('plan-section').style.display='none';
+  document.getElementById('plan-title').textContent='What will run';
+  document.getElementById('quick-chips').style.display='none';
+  document.getElementById('plan-inner').innerHTML='';
+  document.getElementById('plan-cnt').textContent='0 steps';
+  document.getElementById('stats-bar').style.display='none';
+  document.getElementById('exec-scenario-name').textContent='Running...';
+  document.getElementById('exec-state-badge').className='running'; document.getElementById('exec-state-badge').textContent='running';
+  hideHealCard(); pendingDiff=null;
+  if(document.getElementById('drawer').classList.contains('open'))closeDrawer();
+}
+function updateChatPlaceholder(mode='idle') {
+  const input = document.getElementById('chat-input');
+  const appName = currentApp?.name || 'this app';
+  const examples = {
+    idle: `Ask what to test, plan coverage, or design a scenario for ${appName}...`,
+    app: `Ask about testing ${appName} flows, data, UI, or performance...`,
+    thinking: 'I’m reading that. You can add context if there is a specific module in mind...',
+    planning: 'Refine the plan, remove a layer, or ask what each part covers...',
+    running: 'Ask about progress or what this test is checking...',
+    failed: 'Ask why it failed, retry, or design a stronger check...',
+    postrun: 'Ask for a summary, failure details, or the next test to run...',
+  };
+  input.placeholder = examples[mode] || examples.idle;
+}
+
+Object.assign(globalThis, { setActiveRunner, switchWorkspaceTab, setDashboardHighlights, renderApps, selectApp, toggleAppOverlay, handleOverlayClick, saveCurrentUiWorkspace, resetWorkspaceUi, restoreWorkspaceState, renderModules, hexToRgb, addCustomScenario, previewScenario, previewScenarioFromPlan, findModuleScenario, getSavedPreviewSteps, runnerForLayer, runScenario, runModule, runRegression, sendChat, addChatMsg, restoreConversation, renderChatReply, showTemporaryScenarioSavePrompt, addTemporarySaveActions, answerTemporaryScenarioSave, showTyping, removeTyping, onExecStart, onScenarioStart, renderPlan, showExecutionPreview, ensureStepRow, updateStep, togglePlan, openApiConsole, closeApiConsole, resetApiConsole, setApiConsoleStatus, updateApiConsoleStep, finishApiConsoleFromReport, promptApiConsoleContinue, openReportFromApiConsole, renderApiConsole, selectApiStep, renderApiDetail, showHealCard, hideHealCard, sendHealAnswer, addLog, showQuickChips, fireChip, showReport, renderReportState, buildDrawer, renderDrawerTab, buildBlock, switchTab, openDrawer, closeDrawer, exportReport, copyReport, showPlanProposal, renderPlanningWorkspace, updatePlanProgress, updatePlanningFromReport, findScenarioInCurrentPlan, removeScenarioFromPlan, addScenarioToPlan, markLayerSkipped, clearPlanningWorkspace, closePlanProposal, handlePlanOverlayClick, runPlan, setAgentState, resetExec, updateChatPlaceholder, previewStepsForScenario, humanStep, humanTarget, normalizeApiConsoleStep, apiStatusText, formatJson, shouldShowRunNote, shouldShowTechnicalDetail, naturalizeLog, humanLayer, reportSummaryText, isResultPassed, isResultFailed, isResultSkipped, renderMarkdown, classifyScenarioRunners, planHasRunnableScenarios, resultToPlanState, scenarioKey });

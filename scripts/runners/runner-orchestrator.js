@@ -4,7 +4,7 @@
  * Single entry point for all test runners.
  * Runners are isolated but share the same RunResult contract.
  *
- * Usage (from server-v2.js):
+ * Usage (from the execution service):
  *   import { runScenario, getRunners } from './runners/runner-orchestrator.js';
  *   const result = await runScenario('data', scenario, config);
  *
