@@ -8,8 +8,11 @@
   },
   "scripts": {
     "start": "node scripts/server.js",
+    "test": "node --test tests/**/*.test.js",
     "test:api": "node scripts/test-api-runner.js",
-    "test-login": "node scripts/test-login.js"
+    "test:smoke": "node tests/smoke/browser-smoke.js",
+    "test:websocket": "node tests/integration/websocket-smoke.js",
+    "test:syntax": "find scripts shared public/assets/js tests -name '*.js' -print0 | xargs -0 -n1 node --check"
   },
   "devDependencies": {
     "playwright": "^1.40.0"

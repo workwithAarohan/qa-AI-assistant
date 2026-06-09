@@ -1,0 +1,914 @@
+import { WebSocketServer } from 'ws';
+import { createServer } from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { chromium } from 'playwright';
+import dotenv from 'dotenv';
+import fs from 'fs';
+dotenv.config();
+
+import { think, planFeature, generateAllScenarioSteps, fixSteps, recordOutcome, recordHeal, recordFailure } from '../agent.js';
+import { runSteps } from '../executor.js';
+import { validatePlan } from '../validator.js';
+import { saveToMemory, findSimilarPlan, repairMemory } from '../memory.js';
+import { loadAllDocs } from '../context.js';
+import { captureBrowserContext } from '../browser-context.js';
+import { classifyFailure, DECISION_META } from '../failure-classifier.js';
+import { guardCheck, IDENTITY_ANCHOR } from '../guard.js';
+import { generate as llm } from '../llm.js';
+import { runScenario as runWithRunner } from '../runners/runner-orchestrator.js';
+import { decideConversation } from '../conversation-decision.js';
+import {
+  speakClarification,
+  speakPlanReady,
+  speakExecutionProposal,
+  speakExploreFallback,
+  speakDesignPrompt,
+  speakResultQuestion,
+} from '../conversation-speaker.js';
+import { loadApps, getApp } from '../applications/registry.js';
+import { loadModulesForApp, parseScenariosFromDoc } from '../applications/module-catalog.js';
+import { createWorkspaceStore, pushHistory } from '../workspaces/workspace-store.js';
+import { sendWorkspaceState as emitWorkspaceState } from '../workspaces/workspace-service.js';
+import { createMainApp } from './create-main-app.js';
+import { createDataApp } from './create-data-app.js';
+import { send, log, phase, planProgress } from './websocket-events.js';
+import {
+  buildPlanInput,
+  speakExploreDecision,
+  enforcePlanScope,
+  scenarioKeyId,
+  isPlanRemoveRequest,
+  isPlanOnlyRequest,
+  isPlanAddRequest,
+  isPlanRefinementRequest,
+  requestedScenarioDescriptors,
+  findDocumentedScenario,
+  inferPlanModule,
+  createTemporaryScenario,
+  addScenarioToPlan,
+  removeScenarioFromPlan,
+  applyOnlyScenarioScope,
+  refineCurrentPlan,
+  speakPlanRefined,
+} from '../planning/plan-refinement.js';
+import { waitForHealAnswer, waitForApiConsoleClosed } from '../execution/execution-waits.js';
+import {
+  captureLiveDom,
+  buildHealContext as buildHealCtx,
+  splicePlan,
+  computeDiff,
+} from '../execution/healing-service.js';
+import {
+  createSpecialistSuite,
+  runnerAppliesToScenario,
+  reportFromRunnerResults,
+} from '../execution/specialist-suite.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(__dirname, '../..');
+
+// ── Per-connection state ──────────────────────────────────────────────────────
+const workspaceStore = createWorkspaceStore();
+const { getState, getWorkspace, getActiveContext } = workspaceStore;
+
+function sendWorkspaceState(ws, st, app = getCurrentApp(st)) {
+  emitWorkspaceState(send, ws, st, app, getWorkspace);
+}
+
+function getCurrentApp(st) {
+  return getApp(st.currentAppId || loadApps()[0]?.id);
+}
+
+// ── Express ───────────────────────────────────────────────────────────────────
+const app = createMainApp({ root: ROOT });
+const server = createServer(app);
+const wss = new WebSocketServer({ server });
+
+function layerLabel(type) {
+  return ({
+    API: 'API checks',
+    DATA_VALIDATION: 'data validation',
+    UI: 'UI testing',
+    PERFORMANCE: 'performance testing',
+  })[type] || String(type || 'testing').replace(/_/g, ' ').toLowerCase();
+}
+
+function summarizePlanForChat(plan) {
+  return speakPlanReady(plan);
+}
+
+function appendScenarioToDocs(docsDir, scenario) {
+  const file = path.join(process.cwd(), docsDir || './docs', `${scenario.module}.md`);
+  if (!fs.existsSync(file)) throw new Error(`No docs file found for module "${scenario.module}".`);
+  let content = fs.readFileSync(file, 'utf8');
+  const line = `- ${scenario.id}: ${scenario.description || scenario.name || scenario.id}`;
+  const section = content.match(/##\s*Test Scenarios\s*\n([\s\S]*?)(?=\n##|$)/i);
+  if (section) {
+    if (new RegExp(`[-*]\\s*${scenario.id}\\s*:`, 'i').test(section[1])) return false;
+    const insertAt = section.index + section[0].length;
+    const needsNewline = content[insertAt - 1] === '\n' ? '' : '\n';
+    content = content.slice(0, insertAt) + needsNewline + line + '\n' + content.slice(insertAt);
+  } else {
+    content = content.replace(/\s*$/, '') + `\n\n## Test Scenarios\n${line}\n`;
+  }
+  fs.writeFileSync(file, content);
+  return true;
+}
+
+function buildPlanFromTemporaryScenario(scenario, app) {
+  const steps = Array.isArray(scenario.steps) && scenario.steps.length
+    ? scenario.steps
+    : [
+        { action: 'navigate', value: '/testapp' },
+        { action: 'click', selector: '#login-btn' },
+        { action: 'expect', selector: '#error' },
+      ];
+  return {
+    module: scenario.module,
+    scenario: scenario.id,
+    name: scenario.name,
+    description: scenario.description,
+    steps: injectUrl({ steps }, app.baseUrl).steps,
+  };
+}
+
+function maybePromptTemporaryScenarioSave(ws, st, rpt) {
+  const passed = (rpt.scenarios || []).filter(r =>
+    r.scenario?.temporary &&
+    (r.result?.status === 'success' || r.result?.status === 'pass')
+  );
+  if (!passed.length) return;
+
+  st.pendingScenarioSaves = passed.map(r => {
+    const key = scenarioKeyId(r.layer || 'UI', r.scenario);
+    return {
+      scenario: r.scenario,
+      plan: st.temporaryScenarioPlans?.[key] || buildPlanFromTemporaryScenario(r.scenario, st.currentApp),
+    };
+  });
+
+  const names = st.pendingScenarioSaves.map(p => p.scenario.name || p.scenario.id).join(', ');
+  send(ws, 'temp_scenario_save_prompt', { scenarios: st.pendingScenarioSaves.map(p => p.scenario) });
+  send(ws, 'chat_reply', {
+    text: `The temporary scenario **${names}** passed. Save it to the module docs and reusable memory, or keep it only for this session?`,
+    intent: 'TEMP_SAVE',
+  });
+}
+
+async function requestApiConsoleCloseBeforeContinue(ws, scenario, remaining) {
+  send(ws, 'api_console_continue_required', {
+    scenario,
+    remaining,
+    text: `Close the API console to continue ${remaining} remaining API scenario${remaining === 1 ? '' : 's'}.`,
+  });
+  log(ws, `Waiting for API console to close before continuing ${remaining} remaining scenario${remaining === 1 ? '' : 's'}.`, 'info');
+  try {
+    await waitForApiConsoleClosed(ws);
+  } catch {
+    log(ws, 'API console close wait timed out. Continuing the run.', 'warn');
+  }
+}
+
+const runSpecialistSuite = createSpecialistSuite({
+  runWithRunner,
+  send,
+  log,
+  phase,
+  requestApiConsoleCloseBeforeContinue,
+});
+
+function injectUrl(plan, baseUrl) {
+  if (!baseUrl || !plan?.steps) return plan;
+  let origin = baseUrl;
+  try { origin = new URL(baseUrl).origin; } catch {}
+  const navActions = new Set(['navigate', 'goto', 'navigateto']);
+  return {
+    ...plan,
+    steps: plan.steps.map(s => {
+      const action = String(s.action || '').toLowerCase().replace(/[_\s-]/g, '');
+      const value = s.value || s.url || s.target || s.href;
+      if (!navActions.has(action) || !value || String(value).startsWith('http')) return s;
+      const path = String(value).startsWith('/') ? String(value) : '/' + String(value);
+      return { ...s, action: 'navigate', value: origin + path };
+    }),
+  };
+}
+
+function moduleUrlFromDoc(docContent, fallbackUrl) {
+  const urlM = String(docContent || '').match(/##\s*URL\s*\n(https?:\/\/[^\s]+)/i);
+  return urlM?.[1] || fallbackUrl;
+}
+
+// ── Get or generate plan ──────────────────────────────────────────────────────
+// ws is optional — when provided, logs generation progress to the execution panel
+async function getPlan(scenario, app, ws = null, options = {}) {
+  const allowMemorySave = options.allowMemorySave !== false && !scenario?.temporary;
+  const logGen = (text, level = 'info') => {
+    console.log(`[getPlan] ${text}`);
+    if (ws) send(ws, 'log', { text, level });
+  };
+
+  if (scenario?.temporary && Array.isArray(scenario.steps) && scenario.steps.length) {
+    const plan = buildPlanFromTemporaryScenario(scenario, app);
+    validatePlan(plan);
+    logGen(`Prepared temporary plan: ${plan.module}/${plan.scenario} (${plan.steps.length} steps)`, 'info');
+    return plan;
+  }
+
+  // 1. Memory cache — fast path
+  const cached = allowMemorySave ? findSimilarPlan(app.id, scenario.module, scenario.id) : null;
+  if (cached) {
+    logGen(`Cache hit: ${scenario.module}/${scenario.id} (${cached.steps?.length} steps)`, 'success');
+    return cached;
+  }
+
+  // 2. Not cached — generate via LLM
+  logGen(`No cached plan for "${scenario.name}" — generating via LLM...`, 'warn');
+  if (ws) send(ws, 'log', { text: 'Loading documentation context...', level: 'info' });
+
+  const docs    = loadAllDocs(app.docsDir);
+  const docCtx  = docs.find(d => d.name === scenario.module)?.content || '';
+  const scenarioBaseUrl = moduleUrlFromDoc(docCtx, app.baseUrl);
+
+  if (ws) send(ws, 'log', { text: 'Capturing live browser DOM...', level: 'info' });
+  const browserCtx = await captureBrowserContext(app.baseUrl).catch(() => '');
+
+  if (ws) send(ws, 'log', { text: 'Asking LLM to generate test steps...', level: 'info' });
+
+  const batch = await generateAllScenarioSteps([scenario], docCtx, browserCtx, scenarioBaseUrl);
+  const plan  = batch[0];
+
+  if (!plan || !plan.steps?.length) {
+    throw new Error(`LLM returned empty plan for "${scenario.name}". Check your docs or try again.`);
+  }
+
+  plan.module = scenario.module || plan.module;
+  plan.scenario = scenario.id || plan.scenario || plan.id;
+  plan.id = scenario.id || plan.id || plan.scenario;
+
+  validatePlan(plan);
+  if (allowMemorySave) {
+    saveToMemory(app.id, plan);
+    logGen(`Generated & cached: ${plan.module}/${plan.scenario} (${plan.steps.length} steps)`, 'success');
+  } else {
+    logGen(`Generated temporary plan: ${plan.module}/${plan.scenario} (${plan.steps.length} steps)`, 'info');
+  }
+  return plan;
+}
+
+// ── Execute one scenario ──────────────────────────────────────────────────────
+async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'default', options = {}) {
+  const allowMemorySave = options.allowMemorySave !== false && !scenario?.temporary;
+  const finalPlan = injectUrl(plan, baseUrl);
+  send(ws, 'execution_plan', { ...finalPlan, scenarioId: scenario.id });
+  let liveDom = null, liveUrl = null;
+
+  let result = await runSteps(finalPlan.steps, {
+    browser, baseUrl,
+    onStep:  (i, s, st) => send(ws, 'step', { index: i, step: s, status: st }),
+    onLog:   (t, l) => log(ws, t, l),
+    onFail:  async (page) => { try { liveUrl = page.url(); liveDom = await captureLiveDom(page); log(ws, `DOM captured: ${liveUrl}`, 'info'); } catch {} },
+  });
+
+  let healCount = 0, healMeta = null;
+
+  if (result.status === 'failed') {
+    phase(ws, '── Analysing failure ──');
+    const failedSR = (result.results||[]).find(r => r.status === 'failed') || null;
+    const fi = failedSR ? result.results.indexOf(failedSR) : -1;
+    const clf = classifyFailure(failedSR?.step, result.error, result.results);
+    log(ws, `Failure: ${clf.type} — ${clf.reason}`, 'warn');
+
+    if (!liveDom && DECISION_META[clf.decision].canHeal) {
+      try { liveDom = await captureBrowserContext(liveUrl || baseUrl); } catch {}
+    }
+    const candidates = (liveDom || '').split('\n')
+      .filter(l => /^\s+(button|input|\[type=submit\]|\[role=button\])/.test(l))
+      .map(l => l.trim()).slice(0, 6);
+
+    send(ws, 'heal_prompt', {
+      error: result.error, classification: clf,
+      canHeal: DECISION_META[clf.decision].canHeal,
+      failedStep: failedSR?.step ?? null, failedIndex: fi,
+      passedCount: (result.results||[]).filter(r=>r.status==='success').length,
+      totalSteps: finalPlan.steps.length,
+      healPreview: { failedSelector: failedSR?.step?.selector||'', liveUrl: liveUrl||baseUrl, candidates, domElementCount: (liveDom||'').split('\n').filter(l=>l.startsWith('  ')).length },
+    });
+
+    const choice = await waitForHealAnswer(ws);
+
+    if (/yes|heal|fix/i.test(choice) && DECISION_META[clf.decision].canHeal) {
+      phase(ws, '── Auto-healing ──');
+      log(ws, 'Sending live DOM to LLM...', 'info');
+      const healCtx  = buildHealCtx(finalPlan, result, failedSR, liveDom);
+      const fixedRaw = await fixSteps(finalPlan, result.error, '', healCtx);
+      const fixedPlan = splicePlan(finalPlan, fixedRaw, fi);
+      validatePlan(fixedPlan);
+      const fixedU = injectUrl(fixedPlan, baseUrl);
+      const diff = computeDiff(finalPlan.steps, fixedU.steps);
+      send(ws, 'heal_diff', diff);
+      send(ws, 'execution_plan', { ...fixedU, scenarioId: scenario.id });
+      phase(ws, '── Retrying healed plan ──');
+      liveDom = null; liveUrl = null;
+      result = await runSteps(fixedU.steps, {
+        browser, baseUrl,
+        onStep: (i,s,st) => send(ws,'step',{index:i,step:s,status:st}),
+        onLog:  (t,l) => log(ws,t,l),
+        onFail: async (page) => { try { liveUrl=page.url(); liveDom=await captureLiveDom(page); } catch {} },
+      });
+      healCount++;
+      if (result.status === 'success') {
+        log(ws, 'Heal succeeded ✓', 'success');
+        if (allowMemorySave) saveToMemory(appId, fixedPlan);
+        healMeta = { failedStep: failedSR?.step??null, failedIndex: fi, fixedStep: fixedPlan.steps[fi]??null, diff, classification: clf };
+        // Record heal outcome in learning memory
+        if (failedSR?.step?.selector && fixedPlan.steps[fi]?.selector) {
+          recordHeal(appId, failedSR.step.selector, fixedPlan.steps[fi].selector, scenario.module);
+        }
+      } else {
+        log(ws, 'Heal also failed.', 'error');
+        send(ws, 'heal_failed', { error: result.error, classification: clf });
+      }
+    } else {
+      log(ws, 'Stopped by user.', 'warn');
+    }
+    result._classification = clf;
+  } else {
+    if (allowMemorySave) {
+      saveToMemory(appId, finalPlan);
+      log(ws, `Cached: "${finalPlan.module}__${finalPlan.scenario}"`, 'success');
+    } else {
+      log(ws, `Temporary scenario kept in this session: "${finalPlan.module}__${finalPlan.scenario}"`, 'info');
+    }
+  }
+
+  return { result, healCount, healMeta };
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+wss.on('connection', ws => {
+  const rootState = getState(ws);
+  const { app: initialApp } = getActiveContext(rootState);
+  console.log('Client connected');
+  try {
+    send(ws, 'apps', loadApps());
+    send(ws, 'modules', loadModulesForApp(initialApp));
+    sendWorkspaceState(ws, rootState, initialApp);
+    send(ws, 'agent_state', 'idle');
+  } catch {}
+
+  ws.on('message', async raw => {
+    let msg; try { msg = JSON.parse(raw); } catch { return; }
+    const { type, data } = msg;
+    const rootState = getState(ws);
+    let { app: currentApp, workspace: st } = getActiveContext(rootState);
+
+    if (type === 'session_init') {
+      const sessionId = String(data?.sessionId || '').slice(0, 80);
+      if (sessionId) {
+        const existing = workspaceStore.attachSession(ws, sessionId, rootState);
+        const { app, workspace } = getActiveContext(existing);
+        send(ws, 'apps', loadApps());
+        send(ws, 'modules', loadModulesForApp(app));
+        send(ws, 'conversation_history', workspace.history || []);
+        sendWorkspaceState(ws, existing, app);
+      }
+      return;
+    }
+
+    // Switch app
+    if (type === 'set_app') {
+      const newApp = getApp(data);
+      if (newApp) {
+        rootState.currentAppId = newApp.id;
+        st = getWorkspace(rootState, newApp.id);
+        st.currentApp = newApp;
+        send(ws, 'modules', loadModulesForApp(newApp));
+        send(ws, 'conversation_history', st.history || []);
+        sendWorkspaceState(ws, rootState, newApp);
+        send(ws, 'chat_reply', { text:`Switched to **${newApp.name}** workspace. This app has its own chat, plan, report, and memory.`, intent:'system' });
+      }
+      return;
+    }
+
+    if (type === 'edit_plan') {
+      if (!st.currentPlan) {
+        send(ws, 'chat_reply', { text: 'There is no active plan to edit yet. Ask me to create a test plan first.', intent: 'CLARIFY' });
+        return;
+      }
+      const docs = loadAllDocs(st.currentApp.docsDir);
+      const action = data?.action;
+      let refinement = { plan: st.currentPlan, removed: [], added: [], changed: false };
+
+      if (action === 'remove_scenario') {
+        refinement = removeScenarioFromPlan(st.currentPlan, (scenario, layer) =>
+          (!data.layerType || layer.type === data.layerType) &&
+          String(scenario.module || '') === String(data.module || scenario.module || '') &&
+          String(scenario.id || scenario.name || '') === String(data.scenarioId || '')
+        );
+      } else if (action === 'add_scenario') {
+        const label = String(data.label || '').trim();
+        const descriptor = requestedScenarioDescriptors(label)[0] || {
+          id: slugify(label),
+          name: titleCase(label),
+          aliases: [label.toLowerCase()],
+          description: data.description || `Temporary scenario for ${label}.`,
+        };
+        const documented = findDocumentedScenario(docs, descriptor, data.module || inferPlanModule(st.currentPlan));
+        const scenario = documented || createTemporaryScenario(descriptor, data.module || inferPlanModule(st.currentPlan));
+        const addResult = addScenarioToPlan(st.currentPlan, scenario, data.layerType || 'UI', data.runner || 'ui');
+        refinement = { plan: addResult.plan, removed: [], added: addResult.changed ? [scenario] : [], changed: addResult.changed };
+      }
+
+      if (refinement.changed) {
+        st.currentPlan = refinement.plan;
+        const reply = speakPlanRefined(refinement);
+        pushHistory(st, 'agent', reply);
+        send(ws, 'test_plan_proposal', refinement.plan);
+        send(ws, 'chat_reply', { text: reply, intent: 'PLAN' });
+      }
+      return;
+    }
+
+    if (type === 'save_temp_scenario') {
+      const decision = String(data?.decision || '').toLowerCase();
+      if (!st.pendingScenarioSaves?.length) {
+        send(ws, 'chat_reply', { text: 'There is no passed temporary scenario waiting to be saved.', intent: 'TEMP_SAVE' });
+        return;
+      }
+      if (decision === 'save') {
+        const saved = [];
+        for (const pending of st.pendingScenarioSaves) {
+          appendScenarioToDocs(st.currentApp.docsDir, pending.scenario);
+          saveToMemory(st.currentApp.id, {
+            ...pending.plan,
+            module: pending.scenario.module,
+            scenario: pending.scenario.id,
+          });
+          saved.push(pending.scenario.name || pending.scenario.id);
+        }
+        st.pendingScenarioSaves = [];
+        send(ws, 'modules', loadModulesForApp(st.currentApp));
+        send(ws, 'chat_reply', { text: `Saved **${saved.join(', ')}** to the docs and reusable memory.`, intent: 'TEMP_SAVE' });
+      } else {
+        const kept = st.pendingScenarioSaves.map(p => p.scenario.name || p.scenario.id).join(', ');
+        st.pendingScenarioSaves = [];
+        send(ws, 'chat_reply', { text: `Kept **${kept}** as session-only. Docs and memory were not changed.`, intent: 'TEMP_SAVE' });
+      }
+      return;
+    }
+
+    // ── Chat — powered by think() ─────────────────────────────────────────────
+    if (type === 'chat') {
+      const text = (data||'').trim(); if (!text) return;
+      const g = guardCheck(text);
+      if (!g.safe) { send(ws, 'chat_reply', { text: g.reason, intent: 'error' }); return; }
+
+      send(ws, 'agent_state', 'thinking');
+      pushHistory(st, 'user', text);
+      log(ws, `Understanding request: "${text}"`, 'info');
+
+      const docs       = loadAllDocs(st.currentApp.docsDir);
+      const appContext = { ...st.currentApp, docs };
+      const sessionCtx = { lastRun: st.lastRun, history: st.history.slice(-10), appId: st.currentApp.id };
+
+      if (st.currentPlan && isPlanRefinementRequest(text)) {
+        let refinement;
+        if (isPlanOnlyRequest(text)) {
+          refinement = applyOnlyScenarioScope(st.currentPlan, text, docs);
+        } else if (isPlanAddRequest(text) && !isPlanRemoveRequest(text)) {
+          const descriptor = requestedScenarioDescriptors(text)[0];
+          if (!descriptor) {
+            const reply = 'Which scenario should I add to the current plan?';
+            pushHistory(st, 'agent', reply);
+            send(ws, 'chat_reply', { text: reply, intent: 'CLARIFY' });
+            send(ws, 'agent_state', 'idle');
+            return;
+          }
+          const moduleId = inferPlanModule(st.currentPlan);
+          const documented = findDocumentedScenario(docs, descriptor, moduleId);
+          const scenario = documented || createTemporaryScenario(descriptor, moduleId);
+          const added = addScenarioToPlan(st.currentPlan, scenario, 'UI', 'ui');
+          refinement = { plan: added.plan, removed: [], added: added.changed ? [scenario] : [], changed: added.changed };
+        } else {
+          refinement = refineCurrentPlan(st.currentPlan, text);
+        }
+        if (refinement.changed) {
+          st.currentPlan = refinement.plan;
+          const reply = speakPlanRefined(refinement);
+          pushHistory(st, 'agent', reply);
+          send(ws, 'test_plan_proposal', refinement.plan);
+          send(ws, 'chat_reply', { text: reply, intent: 'PLAN' });
+          send(ws, 'agent_state', 'idle');
+          return;
+        }
+      }
+
+      log(ws, 'Checking conversation mode and readiness.', 'info');
+      const conversationDecision = decideConversation(text, appContext, sessionCtx);
+      log(ws, `Decision: ${conversationDecision.mode} -> ${conversationDecision.nextAction.type}`, 'info');
+
+      if (conversationDecision.mode === 'RESULT') {
+        const reply = speakResultQuestion(text, st.lastRun);
+        pushHistory(st, 'agent', reply);
+        send(ws, 'chat_reply', { text: reply, intent: 'RESULT' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      if (conversationDecision.nextAction.type === 'ask_question') {
+        const reply = speakClarification(conversationDecision, st.currentApp.name);
+        pushHistory(st, 'agent', reply);
+        send(ws, 'chat_reply', { text: reply, intent: 'CLARIFY' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      if (conversationDecision.mode === 'PLAN') {
+        const planInput = buildPlanInput(text, conversationDecision);
+        log(ws, `Generating visual plan from: "${planInput}"`, 'info');
+        let planResult = await planFeature(planInput, { ...st.currentApp, docs }, { lastRun: st.lastRun, appId: st.currentApp.id });
+        planResult = enforcePlanScope(planResult, conversationDecision.intent?.scope?.module?.id, docs);
+        if (isPlanOnlyRequest(text)) planResult = applyOnlyScenarioScope(planResult, text, docs).plan;
+        const reply = speakPlanReady(planResult);
+        st.currentPlan = planResult;
+        pushHistory(st, 'agent', reply);
+        send(ws, 'test_plan_proposal', planResult);
+        send(ws, 'chat_reply', { text: reply, intent: 'PLAN' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      if (conversationDecision.mode === 'EXECUTE') {
+        const scenarios = conversationDecision.scenarios || [];
+        log(ws, `Resolved ${scenarios.length} runnable scenario${scenarios.length === 1 ? '' : 's'} for dashboard selection.`, 'success');
+        const reply = speakExecutionProposal(scenarios);
+        pushHistory(st, 'agent', reply);
+        send(ws, 'chat_reply', { text: reply, intent: 'EXECUTE', scenarios });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      if (conversationDecision.mode === 'EXPLORE') {
+        const reply = speakExploreDecision(conversationDecision, st.currentApp.name);
+        pushHistory(st, 'agent', reply);
+        send(ws, 'chat_reply', { text: reply, intent: 'EXPLORE' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      if (conversationDecision.mode === 'DESIGN' && !/create|build|generate|make|add|custom/i.test(text)) {
+        const reply = speakDesignPrompt(conversationDecision);
+        pushHistory(st, 'agent', reply);
+        send(ws, 'chat_reply', { text: reply, intent: 'DESIGN' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      let decision;
+      try {
+        decision = await think(text, appContext, sessionCtx);
+      } catch (err) {
+        log(ws, `think() error: ${err.message}`, 'error');
+        send(ws, 'chat_reply', { text: "Something went wrong reasoning about that. Try again or rephrase.", intent: 'error' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      const { intent, confidence, response, scenarios, needs_clarification, clarifying_question } = decision;
+
+      // ── Clarification needed ───────────────────────────────────────────────
+      if (needs_clarification && clarifying_question) {
+        pushHistory(st, 'agent', clarifying_question);
+        send(ws, 'chat_reply', { text: clarifying_question, intent: 'CLARIFY' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      // ── PLAN — QA analyst layer analysis before execution ────────────────────
+      if (intent === 'PLAN') {
+        send(ws, 'agent_state', 'thinking');
+        let planResult = await planFeature(text, { ...st.currentApp, docs }, { lastRun: st.lastRun, appId: st.currentApp.id });
+        if (isPlanOnlyRequest(text)) planResult = applyOnlyScenarioScope(planResult, text, docs).plan;
+        st.currentPlan = planResult;
+        pushHistory(st, 'agent', `Plan: ${planResult.feature}`);
+        // Send structured plan to UI for confirmation
+        send(ws, 'test_plan_proposal', planResult);
+        // Also send a chat summary
+        const reply = summarizePlanForChat(planResult);
+        send(ws, 'chat_reply', { text: reply, intent: 'PLAN' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      // ── EXECUTE — agent identified runnable scenarios ──────────────────────
+      if (intent === 'EXECUTE' && scenarios?.length) {
+        if (scenarios.length === 1) {
+          const s = scenarios[0];
+          const replyText = `I found **${s.name}** in the ${s.module} module. I won’t run it from chat automatically — use the visible Run button for that scenario when you’re ready.`;
+          pushHistory(st, 'agent', replyText);
+          send(ws, 'chat_reply', { text: replyText, intent: 'EXECUTE', scenarios });
+          send(ws, 'agent_state', 'idle');
+        } else {
+          // Multiple scenarios — show them, let user pick or run all from dashboard
+          const list = scenarios.map((s,i) => `${i+1}. **${s.name}** (${s.module}) — ${s.description||''}`).join('\n');
+          const replyText = `I found ${scenarios.length} matching scenarios. I’ll keep chat light and let the dashboard handle execution:\n\n${list}\n\nUse a scenario Run button, module Run all, or the regression control when you’re ready.`;
+          pushHistory(st, 'agent', replyText);
+          send(ws, 'chat_reply', { text: replyText, intent: 'EXECUTE', scenarios });
+
+          // Emit each scenario so the dashboard can highlight them
+          scenarios.forEach(s => {
+            if (s.module === 'custom') {
+              send(ws, 'new_custom_scenario', { id: s.id, name: s.name, description: s.description||'', module: s.module });
+            }
+          });
+          send(ws, 'agent_state', 'idle');
+        }
+        return;
+      }
+
+      // ── DISCUSS — build a custom scenario ─────────────────────────────────
+      if (intent === 'DISCUSS' && /create|build|generate|make|add|custom/i.test(text)) {
+        const docCtx = docs.map(d=>`### ${d.name}\n${d.content}`).join('\n\n').slice(0,3000);
+        const buildPrompt = `${IDENTITY_ANCHOR}
+User wants a custom test: "${text}"
+App: ${appContext.name} (${appContext.baseUrl})
+Docs:
+${docCtx}
+Return ONLY valid JSON:
+{"name":"short name","description":"one sentence","module":"module_name","id":"snake_case_id","steps":[{"action":"navigate","value":"http://..."},{"action":"type","selector":"#id","value":"text"},{"action":"click","selector":"#id"},{"action":"expect","selector":"#id"}]}`;
+        try {
+          const r   = await llm(buildPrompt, { maxAttempts: 1 });
+          const txt = r.response.text().replace(/\`\`\`json|\`\`\`/g,'').trim();
+          const match = txt.match(/\{[\s\S]*\}/);
+          if (match) {
+            const plan = JSON.parse(match[0]);
+            plan.module   = plan.module   || 'custom';
+            plan.scenario = plan.id       || plan.name.toLowerCase().replace(/\s+/g,'_');
+            validatePlan(plan);
+            const scenario = {
+              id: plan.scenario,
+              name: plan.name,
+              module: plan.module,
+              description: plan.description || 'Custom temporary test',
+              temporary: true,
+              source: 'temporary',
+              steps: plan.steps,
+            };
+            const active = st.currentPlan || { feature: `${titleCase(plan.module)} Temporary Scenario`, risk: 'medium', risk_reason: 'User-created scenario pending validation.', ui_only: true, layers: [], recommended_order: [] };
+            const added = addScenarioToPlan(active, scenario, 'UI', 'ui');
+            st.currentPlan = added.plan;
+            const msg = `Created temporary scenario **${plan.name}** with ${plan.steps.length} steps. Review it in Current Plan, run it, then save it only if it passes and you want it for future use.`;
+            pushHistory(st, 'agent', msg);
+            send(ws, 'chat_reply', { text: msg, intent: 'DISCUSS' });
+            send(ws, 'test_plan_proposal', st.currentPlan);
+            send(ws, 'agent_state', 'idle');
+            return;
+          }
+        } catch (e) { console.error('Custom scenario build failed:', e.message); }
+        const fallback = response || "Couldn't generate that scenario. Try: *'Create a test that logs in and checks the dashboard title'*";
+        pushHistory(st, 'agent', fallback);
+        send(ws, 'chat_reply', { text: fallback, intent: 'DISCUSS' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+
+      // ── EXPLORE / DISCUSS / POST_RUN_Q / OUT_OF_SCOPE — return response ───
+      const reply = response || "I can help you explore modules, analyse test failures, or build custom scenarios.";
+      pushHistory(st, 'agent', reply);
+      send(ws, 'chat_reply', { text: reply, intent });
+      send(ws, 'agent_state', 'idle');
+      return;
+    }
+
+    // ── Run a full layer plan (from planFeature) ──────────────────────────────
+    if (type === 'run_plan') {
+      const { plan, layerIndex } = data; // layerIndex = null means run all layers
+      const runApp = st.currentApp;
+      const layers = layerIndex != null ? [plan.layers[layerIndex]] : plan.layers;
+
+      send(ws, 'agent_state', 'running');
+      send(ws, 'execution_start', { module: plan.feature, scenario: 'layer-plan', app: runApp.name });
+      phase(ws, `── Plan: ${plan.feature} ──`);
+      (plan.layers || []).forEach(l => planProgress(ws, { layer: l.type, status: 'pending' }));
+
+      const allResults = [];
+      let totalHealed = 0;
+      const totalPlannedScenarios = layers.reduce((n, l) => n + ((l.scenarios || []).length), 0);
+      let completedPlannedScenarios = 0;
+
+      for (const layer of layers) {
+        planProgress(ws, { layer: layer.type, status: 'running' });
+        phase(ws, `── Layer: ${layer.type} (${layer.runner}) ──`);
+        log(ws, `${layer.reason}`, 'info');
+        let layerFailed = false;
+        let layerHealed = false;
+
+        for (let scenarioIndex = 0; scenarioIndex < layer.scenarios.length; scenarioIndex++) {
+          const scenario = layer.scenarios[scenarioIndex];
+          // Tag scenario with its runner
+          const scenarioWithRunner = { ...scenario, runner: layer.runner };
+          const allowMemorySave = !scenarioWithRunner.temporary;
+          send(ws, 'scenario_start', scenarioWithRunner);
+          planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: 'running' });
+
+          if (layer.runner === 'ui') {
+            // Standard Playwright execution
+            let browser = null;
+            try {
+              const p = await getPlan(scenarioWithRunner, runApp, ws, { allowMemorySave });
+              if (scenarioWithRunner.temporary) {
+                st.temporaryScenarioPlans[scenarioKeyId(layer.type, scenarioWithRunner)] = p;
+              }
+              browser = await chromium.launch({ headless: false });
+              const { result, healCount, healMeta } = await executeScenario(ws, p, scenarioWithRunner, runApp.baseUrl, browser, runApp.id, { allowMemorySave });
+              allResults.push({ scenario: scenarioWithRunner, result, healCount, healMeta, layer: layer.type });
+              totalHealed += healCount;
+              if (result.status === 'failed') layerFailed = true;
+              if (healCount > 0) layerHealed = true;
+              planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: healCount > 0 ? 'healed' : (result.status === 'success' ? 'passed' : result.status) });
+            } catch(e) {
+              log(ws, `${scenario.name}: ${e.message}`, 'error');
+              allResults.push({ scenario: scenarioWithRunner, result: { status:'failed', results:[], error: e.message }, healCount:0, healMeta:null, layer: layer.type });
+              layerFailed = true;
+              planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: 'failed' });
+            } finally {
+              if (browser) await browser.close();
+            }
+          } else {
+            // Specialist runner (api / data / perf)
+            try {
+              const stepOffset = allResults.reduce((n, r) => n + (r.result?.steps?.length || 0), 0);
+              const result = await runWithRunner(layer.runner, scenarioWithRunner, {
+                baseUrl: runApp.baseUrl, headless: false,
+                onStep: (i, s, st2) => send(ws, 'step', { index: stepOffset + i, step: s, status: st2 }),
+                onLog:  (t, l) => log(ws, t, l),
+              });
+              allResults.push({ scenario: scenarioWithRunner, result, healCount: 0, healMeta: null, layer: layer.type });
+              if (result.status === 'failed' || result.status === 'fail') layerFailed = true;
+              planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: (result.status === 'success' || result.status === 'pass') ? 'passed' : result.status });
+            } catch(e) {
+              log(ws, `${scenario.name}: ${e.message}`, 'error');
+              allResults.push({ scenario: scenarioWithRunner, result: { status:'failed', results:[], error: e.message }, healCount:0, healMeta:null, layer: layer.type });
+              layerFailed = true;
+              planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: 'failed' });
+            }
+          }
+          completedPlannedScenarios++;
+          if (layer.runner === 'api' && completedPlannedScenarios < totalPlannedScenarios) {
+            await requestApiConsoleCloseBeforeContinue(ws, scenarioWithRunner, totalPlannedScenarios - completedPlannedScenarios);
+          }
+          await new Promise(r => setTimeout(r, 300));
+        }
+        planProgress(ws, { layer: layer.type, status: layerFailed ? 'failed' : layerHealed ? 'healed' : 'passed' });
+      }
+
+      const passed  = allResults.filter(r => r.result?.status === 'success' || r.result?.status === 'pass').length;
+      const failed  = allResults.filter(r => r.result?.status === 'failed' || r.result?.status === 'fail').length;
+      const skipped = allResults.filter(r => r.result?.status === 'skipped' || r.result?.status === 'skip').length;
+      const rpt = {
+        type: 'plan', status: failed === 0 ? 'success' : 'failed',
+        healCount: totalHealed, scenarios: allResults,
+        summary: { total: allResults.length, passed: passed - totalHealed, failed, skipped, healed: totalHealed },
+      };
+      send(ws, 'report', rpt);
+      st.lastRun = rpt;
+      maybePromptTemporaryScenarioSave(ws, st, rpt);
+      send(ws, 'modules', loadModulesForApp(runApp));
+      send(ws, 'agent_state', 'idle');
+      return;
+    }
+
+    // ── Run with specific runner (UI / data / API / perf) ───────────────────────
+    if (type === 'run_with_runner') {
+      const { runnerId, scenario, appId } = data;
+      const runApp = appId ? getApp(appId) : st.currentApp;
+      send(ws, 'agent_state', 'running');
+      send(ws, 'execution_start', { module: scenario.module, scenario: scenario.id, app: runApp.name, runner: runnerId });
+      phase(ws, `── [${runnerId.toUpperCase()}] ${scenario.module} / ${scenario.name} ──`);
+      try {
+        const result = await runWithRunner(runnerId, scenario, {
+          baseUrl:  runApp.baseUrl,
+          headless: false,
+          onStep:   (i, s, st2) => send(ws, 'step', { index: i, step: s, status: st2 }),
+          onLog:    (t, l) => log(ws, t, l),
+        });
+        const rpt = {
+          runnerId,
+          status:    result.status,
+          healCount: 0,
+          scenarios: [{ scenario, result, healCount: 0, healMeta: null }],
+          summary:   { total: 1, passed: result.status === 'pass' ? 1 : 0, failed: result.status === 'fail' ? 1 : 0, skipped: 0, healed: 0 },
+        };
+        send(ws, 'report', rpt);
+        st.lastRun = rpt;
+      } catch (e) {
+        log(ws, e.message, 'error');
+        send(ws, 'execution_error', e.message);
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    // Run single scenario
+    if (type === 'run_scenario') {
+      const { module: modId, scenarioId, scenarioName, scenarioDesc } = data;
+      const runApp = st.currentApp;
+      send(ws,'agent_state','running'); send(ws,'execution_start',{module:modId,scenario:scenarioId,app:runApp.name});
+      phase(ws,`── ${modId} / ${scenarioName||scenarioId} ──`);
+      const scenario = { id:scenarioId, name:scenarioName||scenarioId.replace(/_/g,' '), description:scenarioDesc||'', module:modId };
+      let browser = null;
+      try {
+        const plan = await getPlan(scenario, runApp, ws);
+        browser = await chromium.launch({ headless: false });
+        const { result, healCount, healMeta } = await executeScenario(ws, plan, scenario, runApp.baseUrl, browser, runApp.id);
+        const rpt = { status:result.status, healCount, scenarios:[{scenario,result,healCount,healMeta}], summary:{total:1,passed:(result.status==='success'&&!healCount)?1:0,failed:result.status==='failed'?1:0,skipped:0,healed:healCount} };
+        send(ws,'report',rpt); st.lastRun = rpt; send(ws, 'modules', loadModulesForApp(runApp));
+        recordOutcome(runApp.id, scenarioName||scenarioId, 'EXECUTE', [scenario]);
+      } catch(e) { log(ws,e.message,'error'); send(ws,'execution_error',e.message); }
+      finally { if(browser) await browser.close(); send(ws,'agent_state','idle'); }
+      return;
+    }
+
+    // Run full module
+    if (type === 'run_module') {
+      const { module: modId, runnerId = 'ui', appId } = data;
+      const runApp = appId ? getApp(appId) : st.currentApp;
+      send(ws,'agent_state','running'); send(ws,'execution_start',{module:modId,scenario:'all',app:runApp.name,runner:runnerId});
+      const docs = loadAllDocs(runApp.docsDir);
+      const doc = docs.find(d=>d.name===modId);
+      const scenarios = parseScenariosFromDoc(doc);
+      if(!scenarios.length){send(ws,'chat_reply',{text:`No scenarios for "${modId}".`,intent:'warn'});send(ws,'agent_state','idle');return;}
+      if (runnerId !== 'ui') {
+        const rpt = await runSpecialistSuite(ws, runnerId, scenarios, runApp, 'module');
+        if (rpt) st.lastRun = rpt;
+        send(ws,'agent_state','idle');
+        return;
+      }
+      const results=[]; let healed=0, browser=null;
+      try {
+        browser = await chromium.launch({headless:false});
+        for(const s of scenarios){
+          phase(ws,`── ${s.name} ──`); send(ws,'scenario_start',s);
+          try { const plan=await getPlan(s,runApp,ws); const {result,healCount,healMeta}=await executeScenario(ws,plan,s,runApp.baseUrl,browser,runApp.id); results.push({scenario:s,result,healCount,healMeta}); healed+=healCount; }
+          catch(e){ log(ws,`Failed to get plan for ${s.name}: ${e.message}`,'error'); results.push({scenario:s,result:{status:'failed',results:[],error:e.message},healCount:0,healMeta:null}); }
+          await new Promise(r=>setTimeout(r,300));
+        }
+      } finally { if(browser) await browser.close(); }
+      const passed=results.filter(r=>r.result.status==='success'&&!r.healCount).length, failed=results.filter(r=>r.result.status==='failed').length, skipped=results.filter(r=>r.result.status==='skipped').length;
+      const rpt={status:failed===0?'success':'failed',healCount:healed,scenarios:results,summary:{total:results.length,passed,failed,skipped,healed}};
+      send(ws,'report',rpt); st.lastRun=rpt; send(ws, 'modules', loadModulesForApp(runApp)); send(ws,'agent_state','idle'); return;
+    }
+
+    // Run regression
+    if (type === 'run_regression') {
+      const { runnerId = 'ui', appId } = data || {};
+      const runApp = appId ? getApp(appId) : st.currentApp;
+      send(ws,'agent_state','running'); send(ws,'execution_start',{module:'all',scenario:'regression',app:runApp.name,runner:runnerId});
+      const docs = loadAllDocs(runApp.docsDir);
+      const all = [];
+      docs.forEach(d=>all.push(...parseScenariosFromDoc(d)));
+      if (runnerId !== 'ui') {
+        const rpt = await runSpecialistSuite(ws, runnerId, all, runApp, 'regression');
+        if (rpt) st.lastRun = rpt;
+        send(ws,'agent_state','idle');
+        return;
+      }
+      const results=[]; let healed=0, browser=null;
+      try {
+        browser=await chromium.launch({headless:false});
+        for(const s of all){
+          phase(ws,`── ${s.module}/${s.name} ──`); send(ws,'scenario_start',s);
+          try{const plan=await getPlan(s,runApp,ws);const {result,healCount,healMeta}=await executeScenario(ws,plan,s,runApp.baseUrl,browser,runApp.id);results.push({scenario:s,result,healCount,healMeta});healed+=healCount;}
+          catch(e){log(ws,`Failed to get plan for ${s.name}: ${e.message}`,'error');results.push({scenario:s,result:{status:'failed',results:[],error:e.message},healCount:0,healMeta:null});}
+          await new Promise(r=>setTimeout(r,300));
+        }
+      } finally{if(browser)await browser.close();}
+      const passed=results.filter(r=>r.result.status==='success'&&!r.healCount).length,failed=results.filter(r=>r.result.status==='failed').length,skipped=results.filter(r=>r.result.status==='skipped').length;
+      const rpt={type:'regression',status:failed===0?'success':'failed',healCount:healed,scenarios:results,summary:{total:results.length,passed,failed,skipped,healed}};
+      send(ws,'report',rpt); st.lastRun=rpt; send(ws, 'modules', loadModulesForApp(runApp)); send(ws,'agent_state','idle'); return;
+    }
+  });
+
+  ws.on('close', () => { workspaceStore.disconnect(ws); console.log('Client disconnected'); });
+});
+
+const PORT = process.env.PORT || 4000;
+server.listen(PORT, () => {
+  console.log(`QA Assistant:    http://localhost:${PORT}`);
+  console.log(`TestApp:         http://localhost:${PORT}/testapp`);
+  try { const r=repairMemory(); console.log(`[Memory] ${r.total} plans, ${r.changed} repaired.`); } catch {}
+});
+
+// ── DataApp standalone server on port 4001 ────────────────────────────────────
+// Serves the DataApp HTML pages + proxies /api/dataapp/* to the same mock router.
+// This way DataApp feels like a real separate application at localhost:4001.
+const dataApp    = createDataApp({ root: ROOT });
+const dataServer = createServer(dataApp);
+
+const DATAAPP_PORT = process.env.DATAAPP_PORT || 4001;
+dataServer.listen(DATAAPP_PORT, () => {
+  console.log(`DataApp:         http://localhost:${DATAAPP_PORT}`);
+});
