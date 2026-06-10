@@ -10,8 +10,22 @@ export function esc(value) {
     .replace(/>/g, '&gt;');
 }
 
-export function jsArg(value) {
-  return JSON.stringify(String(value ?? ''));
+export function actionAttrs(action, args = [], { event = false, stop = false } = {}) {
+  const encodedArgs = encodeURIComponent(JSON.stringify(args));
+  return `data-action="${action}" data-args="${encodedArgs}"${event ? ' data-pass-event="true"' : ''}${stop ? ' data-stop-propagation="true"' : ''}`;
+}
+
+export function bindActions(actions) {
+  document.addEventListener('click', event => {
+    const target = event.target.closest('[data-action]');
+    if (!target) return;
+    if (target.dataset.stopPropagation === 'true') event.stopPropagation();
+    const action = actions[target.dataset.action];
+    if (!action) return;
+    const args = JSON.parse(decodeURIComponent(target.dataset.args || '%5B%5D'));
+    if (target.dataset.passEvent === 'true') args.unshift(event);
+    action(...args);
+  });
 }
 
 export function toast(message) {
@@ -21,4 +35,3 @@ export function toast(message) {
   document.body.appendChild(element);
   setTimeout(() => element.remove(), 2200);
 }
-

@@ -17,7 +17,7 @@
       <span class="logo-name">Assistant</span>
       <span class="logo-ver">v2</span>
     </div>
-    <div id="app-switcher" onclick="toggleAppOverlay()">
+    <div id="app-switcher" data-action="toggleAppOverlay">
       <div id="app-switcher-icon" style="background:#4F46E5">T</div>
       <span id="app-switcher-name">TestApp</span>
       <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style="color:var(--t3);margin-left:2px"><path d="M2.5 4L5 6.5L7.5 4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
@@ -46,7 +46,7 @@
     <div id="heal-card"></div>
     <div id="chat-bar">
       <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
-      <button id="send-btn" onclick="sendChat()">
+      <button id="send-btn" data-action="sendChat">
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1L11 6L6 11M1 6H11" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
     </div>
@@ -58,8 +58,8 @@
       <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="1" y="1" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/><rect x="6.5" y="1" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/><rect x="1" y="6.5" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/><rect x="6.5" y="6.5" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/></svg>
       <span class="col-title">Workspace</span>
       <div class="workspace-tabs">
-        <button class="workspace-tab active" data-workspace-tab="dashboard" onclick="switchWorkspaceTab('dashboard')">Dashboard</button>
-        <button class="workspace-tab" data-workspace-tab="plan" onclick="switchWorkspaceTab('plan')">Current Plan</button>
+        <button class="workspace-tab active" data-workspace-tab="dashboard" data-action="switchWorkspaceTab" data-args="%5B%22dashboard%22%5D">Dashboard</button>
+        <button class="workspace-tab" data-workspace-tab="plan" data-action="switchWorkspaceTab" data-args="%5B%22plan%22%5D">Current Plan</button>
       </div>
       <span class="col-badge" id="dash-app-badge">—</span>
     </div>
@@ -75,17 +75,17 @@
           <div class="reg-stat"><div class="reg-stat-n" id="reg-total">0</div><div class="reg-stat-l">scenarios</div></div>
           <div class="reg-stat"><div class="reg-stat-n" id="reg-cached">0</div><div class="reg-stat-l">cached</div></div>
         </div>
-        <button class="btn primary" id="run-regression-btn" onclick="runRegression()" style="margin-left:16px">
+        <button class="btn primary" id="run-regression-btn" data-action="runRegression" style="margin-left:16px">
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2.5 2l6 3-6 3V2z" fill="white"/></svg>
           Run All
         </button>
       </div>
       <!-- Runner selector -->
       <div class="runner-tabs" id="runner-tabs">
-        <button class="runner-tab active" data-runner="ui"   onclick="setActiveRunner('ui')"  >🖥 UI Tests</button>
-        <button class="runner-tab"        data-runner="data" onclick="setActiveRunner('data')" >🔍 Data Validation</button>
-        <button class="runner-tab"        data-runner="api"  onclick="setActiveRunner('api')"  >⚡ API Tests</button>
-        <button class="runner-tab"        data-runner="perf" onclick="setActiveRunner('perf')" >📊 Performance</button>
+        <button class="runner-tab active" data-runner="ui" data-action="setActiveRunner" data-args="%5B%22ui%22%5D">🖥 UI Tests</button>
+        <button class="runner-tab" data-runner="data" data-action="setActiveRunner" data-args="%5B%22data%22%5D">🔍 Data Validation</button>
+        <button class="runner-tab" data-runner="api" data-action="setActiveRunner" data-args="%5B%22api%22%5D">⚡ API Tests</button>
+        <button class="runner-tab" data-runner="perf" data-action="setActiveRunner" data-args="%5B%22perf%22%5D">📊 Performance</button>
       </div>
       <!-- Module cards -->
       <div id="modules-grid"></div>
@@ -102,7 +102,7 @@
             <div class="pw-sub" id="pw-sub">The assistant will map modules, test layers, and execution order here.</div>
           </div>
           <div class="pw-actions">
-            <button class="btn primary" id="pw-run-all" onclick="runPlan(null)" disabled style="display:none">Run plan</button>
+            <button class="btn primary" id="pw-run-all" data-action="runPlan" data-args="%5Bnull%5D" disabled style="display:none">Run plan</button>
           </div>
         </div>
         <div class="pw-body">
@@ -122,7 +122,7 @@
       <span id="exec-state-badge">idle</span>
     </div>
     <div id="plan-section">
-      <button id="plan-toggle" onclick="togglePlan()">
+      <button id="plan-toggle" data-action="togglePlan">
         <span id="plan-chev">›</span>
         <span id="plan-title">What will run</span>
         <span id="plan-spin" class="spin" style="width:9px;height:9px;border:1.5px solid rgba(99,102,241,0.2);border-top-color:var(--accent);border-radius:50%;display:none;flex-shrink:0"></span>
@@ -140,13 +140,13 @@
     <!-- Stats bar -->
     <div id="stats-bar">
       <div id="stats-grid">
-        <div class="scard total"  onclick="openDrawer('all')"><div class="sval" id="m-total">0</div><div class="slbl">total</div></div>
-        <div class="scard passed" onclick="openDrawer('passed')"><div class="sval" id="m-pass">0</div><div class="slbl">passed</div></div>
-        <div class="scard failed" onclick="openDrawer('failed')"><div class="sval" id="m-fail">0</div><div class="slbl">failed</div></div>
-        <div class="scard skipped" onclick="openDrawer('skipped')"><div class="sval" id="m-skip">0</div><div class="slbl">skipped</div></div>
-        <div class="scard healed" onclick="openDrawer('healed')"><div class="sval" id="m-heal">0</div><div class="slbl">healed</div></div>
+        <div class="scard total" data-action="openDrawer" data-args="%5B%22all%22%5D"><div class="sval" id="m-total">0</div><div class="slbl">total</div></div>
+        <div class="scard passed" data-action="openDrawer" data-args="%5B%22passed%22%5D"><div class="sval" id="m-pass">0</div><div class="slbl">passed</div></div>
+        <div class="scard failed" data-action="openDrawer" data-args="%5B%22failed%22%5D"><div class="sval" id="m-fail">0</div><div class="slbl">failed</div></div>
+        <div class="scard skipped" data-action="openDrawer" data-args="%5B%22skipped%22%5D"><div class="sval" id="m-skip">0</div><div class="slbl">skipped</div></div>
+        <div class="scard healed" data-action="openDrawer" data-args="%5B%22healed%22%5D"><div class="sval" id="m-heal">0</div><div class="slbl">healed</div></div>
       </div>
-      <button id="view-rep" onclick="openDrawer('all')">View full report ↓</button>
+      <button id="view-rep" data-action="openDrawer" data-args="%5B%22all%22%5D">View full report ↓</button>
     </div>
   </div>
 </div>
@@ -161,7 +161,7 @@
         <div class="api-console-sub" id="api-console-sub">Waiting for API execution</div>
       </div>
       <span id="api-console-status">idle</span>
-      <button id="api-console-close" onclick="closeApiConsole()">×</button>
+      <button id="api-console-close" data-action="closeApiConsole">×</button>
     </div>
     <div id="api-console-summary">
       <div class="api-metric"><div class="api-metric-v" id="api-total">0</div><div class="api-metric-l">checks</div></div>
@@ -176,14 +176,14 @@
     </div>
     <div id="api-console-footer">
       <div id="api-console-note">Request and response payloads stay collapsed until you select an API check.</div>
-      <button class="btn ghost" id="api-report-btn" onclick="openReportFromApiConsole()" disabled>Open report</button>
-      <button class="btn primary" onclick="closeApiConsole()">Close console</button>
+      <button class="btn ghost" id="api-report-btn" data-action="openReportFromApiConsole" disabled>Open report</button>
+      <button class="btn primary" data-action="closeApiConsole">Close console</button>
     </div>
   </div>
 </div>
 
 <!-- Plan Proposal Overlay -->
-<div id="plan-proposal" onclick="handlePlanOverlayClick(event)">
+<div id="plan-proposal" data-action="handlePlanOverlayClick" data-pass-event="true">
   <div id="plan-panel">
     <div id="plan-panel-hdr">
       <div style="flex:1">
@@ -191,22 +191,22 @@
         <div class="plan-risk-reason" id="pp-risk-reason"></div>
       </div>
       <span class="plan-risk-badge" id="pp-risk-badge">medium</span>
-      <button onclick="closePlanProposal()" style="background:none;border:none;color:var(--t3);cursor:pointer;font-size:18px;margin-left:8px;padding:0 4px">✕</button>
+      <button data-action="closePlanProposal" style="background:none;border:none;color:var(--t3);cursor:pointer;font-size:18px;margin-left:8px;padding:0 4px">✕</button>
     </div>
     <div id="plan-panel-body"></div>
     <div class="plan-order" id="pp-order"></div>
     <div id="plan-panel-footer">
-      <button class="pp-btn primary" id="pp-run-all" onclick="runPlan(null)">
+      <button class="pp-btn primary" id="pp-run-all" data-action="runPlan" data-args="%5Bnull%5D">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style="margin-right:4px"><path d="M2.5 2l6 3-6 3V2z" fill="white"/></svg>
         Run all layers
       </button>
-      <button class="pp-btn ghost" onclick="closePlanProposal()">Maybe later</button>
+      <button class="pp-btn ghost" data-action="closePlanProposal">Maybe later</button>
     </div>
   </div>
 </div>
 
 <!-- App Overlay -->
-<div id="app-overlay" onclick="handleOverlayClick(event)">
+<div id="app-overlay" data-action="handleOverlayClick" data-pass-event="true">
   <div id="app-panel">
     <div class="app-panel-title">Switch Application</div>
     <div id="app-list"></div>
@@ -214,24 +214,24 @@
 </div>
 
 <!-- Report Drawer -->
-<div id="dbackdrop" onclick="closeDrawer()"></div>
+<div id="dbackdrop" data-action="closeDrawer"></div>
 <div id="drawer">
   <div id="dhdr">
     <div id="dsdot" style="background:var(--t3)"></div>
     <span id="dtitle">Test Report</span>
     <span id="dpct"></span>
     <div class="dacts">
-      <button class="dbtn" onclick="exportReport()">↓ Export</button>
-      <button class="dbtn" onclick="copyReport()">⎘ Copy</button>
-      <button id="dclose" onclick="closeDrawer()">✕</button>
+      <button class="dbtn" data-action="exportReport">↓ Export</button>
+      <button class="dbtn" data-action="copyReport">⎘ Copy</button>
+      <button id="dclose" data-action="closeDrawer">✕</button>
     </div>
   </div>
   <div id="dtabs">
-    <button class="dtab active" data-tab="all"     onclick="switchTab('all')">All</button>
-    <button class="dtab"        data-tab="passed"  onclick="switchTab('passed')">Passed</button>
-    <button class="dtab"        data-tab="failed"  onclick="switchTab('failed')">Failed</button>
-    <button class="dtab"        data-tab="skipped" onclick="switchTab('skipped')">Skipped</button>
-    <button class="dtab"        data-tab="healed"  onclick="switchTab('healed')">Healed</button>
+    <button class="dtab active" data-tab="all" data-action="switchTab" data-args="%5B%22all%22%5D">All</button>
+    <button class="dtab" data-tab="passed" data-action="switchTab" data-args="%5B%22passed%22%5D">Passed</button>
+    <button class="dtab" data-tab="failed" data-action="switchTab" data-args="%5B%22failed%22%5D">Failed</button>
+    <button class="dtab" data-tab="skipped" data-action="switchTab" data-args="%5B%22skipped%22%5D">Skipped</button>
+    <button class="dtab" data-tab="healed" data-action="switchTab" data-args="%5B%22healed%22%5D">Healed</button>
   </div>
   <div id="dcontent"></div>
 </div>

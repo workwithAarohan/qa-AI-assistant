@@ -6,7 +6,7 @@
  *
  * Both tiers return the identical shape:
  *   { response: { text: () => string } }
- * so every caller in agent.js / classifier.js / context-gatherer.js
+ * so every caller in the planning and execution pipeline
  * works without any changes.
  *
  * Setup for fallback:

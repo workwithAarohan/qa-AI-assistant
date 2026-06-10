@@ -16,6 +16,9 @@ try {
   const moduleCount = await page.locator('#modules-grid .mod-card').count();
   if (!moduleCount) throw new Error('Dashboard rendered no modules');
 
+  await page.locator('.runner-tab[data-runner="api"]').click();
+  await page.waitForFunction(() => document.querySelector('.runner-tab[data-runner="api"]')?.classList.contains('active'));
+
   await page.click('#app-switcher');
   await page.locator('.app-item').nth(1).click();
   await page.waitForFunction(() => document.querySelector('#app-switcher-name')?.textContent === 'DataApp');
@@ -25,4 +28,3 @@ try {
 } finally {
   await browser.close();
 }
-

@@ -8,6 +8,7 @@ test('frontend shell loads extracted native modules and stylesheet', () => {
   assert.match(html, /type="module" src="\/assets\/js\/app\.js"/);
   assert.doesNotMatch(html, /<style>/);
   assert.doesNotMatch(html, /<script>\s/);
+  assert.doesNotMatch(html, /onclick=/);
 });
 
 test('root prototype entrypoint no longer owns frontend logic', () => {
@@ -16,3 +17,8 @@ test('root prototype entrypoint no longer owns frontend logic', () => {
   assert.ok(fs.statSync('public/assets/js/app.js').size > 1_000);
 });
 
+test('frontend modules do not generate inline click handlers or global exports', () => {
+  const app = fs.readFileSync('public/assets/js/app.js', 'utf8');
+  assert.doesNotMatch(app, /onclick=/);
+  assert.doesNotMatch(app, /Object\.assign\(globalThis/);
+});

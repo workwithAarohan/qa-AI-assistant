@@ -4,6 +4,17 @@ QA Assistant is an in-app assistant for planning, running, healing, and reviewin
 
 The app is built as a local Node/Express application with a WebSocket-driven frontend.
 
+## Engineering Focus
+
+This project is designed as a portfolio-quality modular monolith. The architecture
+keeps the demo simple to run while separating application discovery, workspace
+state, planning, execution, WebSocket handlers, runners, and browser features.
+
+The current design deliberately avoids adding a frontend framework, database,
+queue, or microservices before those capabilities are required. The extracted
+service boundaries and shared protocol provide clear migration points for those
+production concerns later.
+
 ## What It Does
 
 - Lets a user ask testing questions in chat, for example:
@@ -55,6 +66,7 @@ Supported environment variables:
 ```bash
 GEMINI_API_KEY=your_google_gemini_key
 BASE_URL=http://localhost:4000/testapp
+PORT=4000
 DATAAPP_PORT=4001
 OLLAMA_HOST=http://localhost:11434
 OLLAMA_MODEL=qwen2.5-coder:3b
@@ -102,12 +114,15 @@ http://localhost:4001/validation
 npm start
 npm test
 npm run test:syntax
+npm run test:websocket
+npm run test:smoke
 npm run test:api
 ```
 
 `npm run test:api` runs the API runner test script directly.
 `npm test` runs behavior-characterization tests for the extracted modules.
 `npm run test:syntax` checks every server, browser, shared, and test JavaScript module.
+The WebSocket and browser smoke tests require the application to be running.
 
 ## Application Registry
 
@@ -210,6 +225,9 @@ scripts/server.js
 scripts/server/
   Main/DataApp Express construction, WebSocket runtime, event helpers
 
+scripts/websocket-handlers/
+  Focused command handlers for session, workspace, and plan operations
+
 scripts/applications/
   Application registry and documentation-backed module catalog
 
@@ -266,7 +284,20 @@ scripts/mock-api.js
 tests/characterization/
   Behavior-preserving tests for extracted application, workspace, planning,
   execution, and frontend boundaries
+
+tests/integration/ and tests/smoke/
+  WebSocket initialization and Playwright browser workflow checks
 ```
+
+### Architecture Decisions
+
+- Keep `scripts/server.js` as a thin composition entrypoint.
+- Keep chat and execution orchestration cohesive until their contracts can be
+  extracted without creating wrapper-only modules.
+- Use native browser ES modules to demonstrate clear frontend boundaries without
+  introducing build tooling.
+- Preserve WebSocket payload compatibility through `shared/protocol.js`.
+- Protect refactoring with behavior-characterization and smoke tests.
 
 ## Runtime Flow
 

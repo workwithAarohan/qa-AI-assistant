@@ -4,6 +4,7 @@ const baseUrl = process.env.TEST_BASE_URL || 'http://localhost:4000';
 const socketUrl = baseUrl.replace(/^http/, 'ws');
 const socket = new WebSocket(socketUrl);
 const received = new Set();
+let finished = false;
 
 const timeout = setTimeout(() => {
   console.error(`Timed out waiting for WebSocket initialization. Received: ${[...received].join(', ')}`);
@@ -18,7 +19,8 @@ socket.on('open', () => {
 socket.on('message', raw => {
   const message = JSON.parse(raw);
   received.add(message.type);
-  if (received.has('apps') && received.has('modules') && received.has('workspace_state') && received.has('agent_state')) {
+  if (!finished && received.has('apps') && received.has('modules') && received.has('workspace_state') && received.has('agent_state')) {
+    finished = true;
     clearTimeout(timeout);
     console.log(`WebSocket initialization passed: ${[...received].join(', ')}`);
     socket.close();
@@ -30,4 +32,3 @@ socket.on('error', error => {
   console.error(error.message);
   process.exitCode = 1;
 });
-
