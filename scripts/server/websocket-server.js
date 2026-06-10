@@ -43,6 +43,8 @@ import {
   isPlanAddRequest,
   isPlanRefinementRequest,
   requestedScenarioDescriptors,
+  slugify,
+  titleCase,
   findDocumentedScenario,
   inferPlanModule,
   createTemporaryScenario,
@@ -64,6 +66,9 @@ import {
   runnerAppliesToScenario,
   reportFromRunnerResults,
 } from '../execution/specialist-suite.js';
+import { createSessionHandler } from '../websocket-handlers/session-handler.js';
+import { createWorkspaceHandler } from '../websocket-handlers/workspace-handler.js';
+import { createPlanHandlers } from '../websocket-handlers/plan-handler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '../..');
@@ -79,6 +84,50 @@ function sendWorkspaceState(ws, st, app = getCurrentApp(st)) {
 function getCurrentApp(st) {
   return getApp(st.currentAppId || loadApps()[0]?.id);
 }
+
+const sessionHandler = createSessionHandler({
+  workspaceStore,
+  getActiveContext,
+  loadApps,
+  loadModulesForApp,
+  sendWorkspaceState,
+  send,
+});
+
+const workspaceHandler = createWorkspaceHandler({
+  getApp,
+  getWorkspace,
+  loadModulesForApp,
+  sendWorkspaceState,
+  send,
+});
+
+const planHandlers = createPlanHandlers({
+  loadAllDocs,
+  loadModulesForApp,
+  appendScenarioToDocs: (...args) => appendScenarioToDocs(...args),
+  saveToMemory,
+  pushHistory,
+  send,
+  planRefinement: {
+    addScenarioToPlan,
+    createTemporaryScenario,
+    findDocumentedScenario,
+    inferPlanModule,
+    removeScenarioFromPlan,
+    requestedScenarioDescriptors,
+    slugify,
+    speakPlanRefined,
+    titleCase,
+  },
+});
+
+const commandHandlers = new Map([
+  ['session_init', sessionHandler],
+  ['set_app', workspaceHandler],
+  ['edit_plan', planHandlers.editPlan],
+  ['save_temp_scenario', planHandlers.saveTemporaryScenario],
+]);
 
 // ── Express ───────────────────────────────────────────────────────────────────
 const app = createMainApp({ root: ROOT });
@@ -364,98 +413,9 @@ wss.on('connection', ws => {
     const rootState = getState(ws);
     let { app: currentApp, workspace: st } = getActiveContext(rootState);
 
-    if (type === 'session_init') {
-      const sessionId = String(data?.sessionId || '').slice(0, 80);
-      if (sessionId) {
-        const existing = workspaceStore.attachSession(ws, sessionId, rootState);
-        const { app, workspace } = getActiveContext(existing);
-        send(ws, 'apps', loadApps());
-        send(ws, 'modules', loadModulesForApp(app));
-        send(ws, 'conversation_history', workspace.history || []);
-        sendWorkspaceState(ws, existing, app);
-      }
-      return;
-    }
-
-    // Switch app
-    if (type === 'set_app') {
-      const newApp = getApp(data);
-      if (newApp) {
-        rootState.currentAppId = newApp.id;
-        st = getWorkspace(rootState, newApp.id);
-        st.currentApp = newApp;
-        send(ws, 'modules', loadModulesForApp(newApp));
-        send(ws, 'conversation_history', st.history || []);
-        sendWorkspaceState(ws, rootState, newApp);
-        send(ws, 'chat_reply', { text:`Switched to **${newApp.name}** workspace. This app has its own chat, plan, report, and memory.`, intent:'system' });
-      }
-      return;
-    }
-
-    if (type === 'edit_plan') {
-      if (!st.currentPlan) {
-        send(ws, 'chat_reply', { text: 'There is no active plan to edit yet. Ask me to create a test plan first.', intent: 'CLARIFY' });
-        return;
-      }
-      const docs = loadAllDocs(st.currentApp.docsDir);
-      const action = data?.action;
-      let refinement = { plan: st.currentPlan, removed: [], added: [], changed: false };
-
-      if (action === 'remove_scenario') {
-        refinement = removeScenarioFromPlan(st.currentPlan, (scenario, layer) =>
-          (!data.layerType || layer.type === data.layerType) &&
-          String(scenario.module || '') === String(data.module || scenario.module || '') &&
-          String(scenario.id || scenario.name || '') === String(data.scenarioId || '')
-        );
-      } else if (action === 'add_scenario') {
-        const label = String(data.label || '').trim();
-        const descriptor = requestedScenarioDescriptors(label)[0] || {
-          id: slugify(label),
-          name: titleCase(label),
-          aliases: [label.toLowerCase()],
-          description: data.description || `Temporary scenario for ${label}.`,
-        };
-        const documented = findDocumentedScenario(docs, descriptor, data.module || inferPlanModule(st.currentPlan));
-        const scenario = documented || createTemporaryScenario(descriptor, data.module || inferPlanModule(st.currentPlan));
-        const addResult = addScenarioToPlan(st.currentPlan, scenario, data.layerType || 'UI', data.runner || 'ui');
-        refinement = { plan: addResult.plan, removed: [], added: addResult.changed ? [scenario] : [], changed: addResult.changed };
-      }
-
-      if (refinement.changed) {
-        st.currentPlan = refinement.plan;
-        const reply = speakPlanRefined(refinement);
-        pushHistory(st, 'agent', reply);
-        send(ws, 'test_plan_proposal', refinement.plan);
-        send(ws, 'chat_reply', { text: reply, intent: 'PLAN' });
-      }
-      return;
-    }
-
-    if (type === 'save_temp_scenario') {
-      const decision = String(data?.decision || '').toLowerCase();
-      if (!st.pendingScenarioSaves?.length) {
-        send(ws, 'chat_reply', { text: 'There is no passed temporary scenario waiting to be saved.', intent: 'TEMP_SAVE' });
-        return;
-      }
-      if (decision === 'save') {
-        const saved = [];
-        for (const pending of st.pendingScenarioSaves) {
-          appendScenarioToDocs(st.currentApp.docsDir, pending.scenario);
-          saveToMemory(st.currentApp.id, {
-            ...pending.plan,
-            module: pending.scenario.module,
-            scenario: pending.scenario.id,
-          });
-          saved.push(pending.scenario.name || pending.scenario.id);
-        }
-        st.pendingScenarioSaves = [];
-        send(ws, 'modules', loadModulesForApp(st.currentApp));
-        send(ws, 'chat_reply', { text: `Saved **${saved.join(', ')}** to the docs and reusable memory.`, intent: 'TEMP_SAVE' });
-      } else {
-        const kept = st.pendingScenarioSaves.map(p => p.scenario.name || p.scenario.id).join(', ');
-        st.pendingScenarioSaves = [];
-        send(ws, 'chat_reply', { text: `Kept **${kept}** as session-only. Docs and memory were not changed.`, intent: 'TEMP_SAVE' });
-      }
+    const commandHandler = commandHandlers.get(type);
+    if (commandHandler) {
+      await commandHandler({ ws, data, rootState, workspace: st, app: currentApp });
       return;
     }
 

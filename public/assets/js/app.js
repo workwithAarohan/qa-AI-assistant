@@ -1,6 +1,6 @@
 import { getSessionId } from './state.js';
 import { createSocket } from './socket.js';
-import { now, esc, jsArg, toast } from './dom.js';
+import { now, esc, toast, actionAttrs, bindActions } from './dom.js';
 import { previewStepsForScenario, humanStep, humanTarget } from './features/execution.js';
 import { normalizeApiConsoleStep, apiStatusText, formatJson } from './features/api-console.js';
 import { shouldShowRunNote, shouldShowTechnicalDetail, naturalizeLog, humanLayer } from './features/logs.js';
@@ -86,7 +86,7 @@ function renderApps(list) {
   apps = list;
   if (!currentApp) currentApp = list[0];
   document.getElementById('app-list').innerHTML = list.map(a => `
-    <div class="app-item ${currentApp?.id === a.id ? 'active' : ''}" onclick="selectApp('${a.id}')">
+    <div class="app-item ${currentApp?.id === a.id ? 'active' : ''}" ${actionAttrs('selectApp', [a.id])}>
       <div class="app-item-icon" style="background:#${a.color}">${a.icon}</div>
       <div><div class="app-item-name">${esc(a.name)}</div><div class="app-item-desc">${esc(a.description)}</div></div>
     </div>`).join('');
@@ -256,15 +256,15 @@ function renderModules(list) {
           <div class="mod-name">${esc(mod.name)}</div>
           <div class="mod-desc">${esc(mod.description || mod.url || '')}</div>
         </div>
-        ${visibleScenarios.length ? `<button class="mod-run-all" onclick="runModule('${mod.id}')">Run all</button>` : ''}
+        ${visibleScenarios.length ? `<button class="mod-run-all" ${actionAttrs('runModule', [mod.id])}>Run all</button>` : ''}
       </div>
       <div class="mod-scenarios">
         ${visibleScenarios.map(s => `
-          <div class="scen-row ${highlightedScenarios.includes(`${mod.id}:${s.id}`) || previewedScenarioKey === `${mod.id}:${s.id}` ? 'highlight' : ''}" onclick="previewScenario(${jsArg(mod.id)},${jsArg(s.id)},${jsArg(s.name)},${jsArg(s.description)})">
+          <div class="scen-row ${highlightedScenarios.includes(`${mod.id}:${s.id}`) || previewedScenarioKey === `${mod.id}:${s.id}` ? 'highlight' : ''}" ${actionAttrs('previewScenario', [mod.id, s.id, s.name, s.description])}>
             <div class="scen-dot ${s.cached ? 'cached' : ''}"></div>
             <span class="scen-name">${esc(s.name)}</span>
             <span class="scen-desc">${esc(s.description)}</span>
-            <button class="scen-run-btn" onclick="event.stopPropagation();runScenario('${mod.id}','${s.id}','${esc(s.name)}','${esc(s.description)}')">▶ Run</button>
+            <button class="scen-run-btn" ${actionAttrs('runScenario', [mod.id, s.id, s.name, s.description], { stop:true })}>▶ Run</button>
           </div>`).join('')}
         ${visibleScenarios.length === 0 ? `<div style="font-size:11px;color:var(--t3);padding:6px 8px">No ${activeRunner.toUpperCase()} scenarios in this module.</div>` : ''}
       </div>`;
@@ -288,7 +288,7 @@ function addCustomScenario(s) {
   sec.style.display = 'block';
   const card = document.createElement('div');
   card.className = 'custom-card';
-  card.innerHTML = `<div class="custom-badge">custom</div><div class="custom-info"><div class="custom-name">${esc(s.name)}</div><div class="custom-desc">${esc(s.description)}</div></div><button class="custom-run" onclick="runScenario('${s.module}','${s.id}','${esc(s.name)}','${esc(s.description)}')">▶ Run</button>`;
+  card.innerHTML = `<div class="custom-badge">custom</div><div class="custom-info"><div class="custom-name">${esc(s.name)}</div><div class="custom-desc">${esc(s.description)}</div></div><button class="custom-run" ${actionAttrs('runScenario', [s.module, s.id, s.name, s.description])}>▶ Run</button>`;
   list.appendChild(card);
 }
 
@@ -443,8 +443,8 @@ function addTemporarySaveActions() {
   const box = document.createElement('div');
   box.className = 'bubble agent';
   box.innerHTML = `<div class="temp-save-actions">
-    <button onclick="answerTemporaryScenarioSave('save')">Save scenario</button>
-    <button onclick="answerTemporaryScenarioSave('discard')">Keep runtime only</button>
+    <button ${actionAttrs('answerTemporaryScenarioSave', ['save'])}>Save scenario</button>
+    <button ${actionAttrs('answerTemporaryScenarioSave', ['discard'])}>Keep runtime only</button>
   </div>`;
   w.appendChild(box);
   msgs.appendChild(w);
@@ -688,7 +688,7 @@ function renderApiConsole() {
       : 'API requests are running live. Select any check to inspect its details.';
 
   timeline.innerHTML = steps.length ? steps.map(s => `
-    <button class="api-step ${s.status} ${s.index === apiConsole.selected ? 'active' : ''}" onclick="selectApiStep(${s.index})">
+    <button class="api-step ${s.status} ${s.index === apiConsole.selected ? 'active' : ''}" ${actionAttrs('selectApiStep', [s.index])}>
       <span class="api-step-dot"></span>
       <span>
         <div class="api-step-title">${esc(s.title)}</div>
@@ -777,8 +777,8 @@ function showHealCard(d) {
         </div>` : ''}
       ${!canHeal ? `<div class="heal-bug-note">${clf.type === 'UNKNOWN' ? 'The system could not confidently classify this failure. Please review it manually before changing the test plan.' : 'Auto-heal cannot fix application behaviour issues. This needs developer investigation.'}</div>` : ''}
 	      <div class="heal-buttons">
-	        ${canHeal ? `<button class="hbtn heal" onclick="sendHealAnswer('heal')">⊕ Auto-heal selector</button>` : ''}
-	        <button class="hbtn ${canHeal?'stop':'bug'}" onclick="sendHealAnswer('stop')">${canHeal ? 'Stop' : clf.type === 'UNKNOWN' ? 'Mark for manual review' : 'Stop & Report Bug'}</button>
+	        ${canHeal ? `<button class="hbtn heal" ${actionAttrs('sendHealAnswer', ['heal'])}>⊕ Auto-heal selector</button>` : ''}
+	        <button class="hbtn ${canHeal?'stop':'bug'}" ${actionAttrs('sendHealAnswer', ['stop'])}>${canHeal ? 'Stop' : clf.type === 'UNKNOWN' ? 'Mark for manual review' : 'Stop & Report Bug'}</button>
 	      </div>
 	    </div>
     </div>
@@ -1091,9 +1091,9 @@ function renderPlanningWorkspace(plan) {
           </div>
           <span class="pw-status ${layerState}" data-layer-status="${layer.type}">${layerState}</span>
           <div class="pw-layer-actions" style="${hideLayerActions ? 'display:none' : ''}">
-            <button class="pw-layer-btn" onclick="addScenarioToPlan(${jsArg(layer.type)},${jsArg(layer.runner || 'ui')},${jsArg(mod)})">Add scenario</button>
-            <button class="pw-layer-btn" onclick="runPlan(${layerIndex})">Run layer</button>
-            ${planCompleted ? '' : `<button class="pw-layer-btn" onclick="markLayerSkipped('${layer.type}')">Skip</button>`}
+            <button class="pw-layer-btn" ${actionAttrs('addScenarioToPlan', [layer.type, layer.runner || 'ui', mod])}>Add scenario</button>
+            <button class="pw-layer-btn" ${actionAttrs('runPlan', [layerIndex])}>Run layer</button>
+            ${planCompleted ? '' : `<button class="pw-layer-btn" ${actionAttrs('markLayerSkipped', [layer.type])}>Skip</button>`}
           </div>
         </div>
         <div class="pw-scenarios">
@@ -1104,8 +1104,8 @@ function renderPlanningWorkspace(plan) {
 	            return `<div class="pw-scen ${state === 'running' ? 'active' : ''}" data-scenario-key="${esc(key)}">
 	              <span class="pw-scen-main">${esc(s.name || s.id)}${s.temporary ? '<span class="pw-scen-temp">temporary</span>' : ''}${s.description ? ` · ${esc(s.description)}` : ''}</span>
 	              <span class="pw-scen-actions">
-	                ${canPreview ? `<button class="pw-scen-btn" onclick='previewScenarioFromPlan(${jsArg(layer.type)},${jsArg(layer.runner || 'ui')},${jsArg(s.module || 'general')},${jsArg(s.id || s.name || 'scenario')},${jsArg(s.name || s.id || 'Scenario')},${jsArg(s.description || layer.reason || '')})'>Preview</button>` : ''}
-	                ${planCompleted ? '' : `<button class="pw-scen-btn danger" onclick='removeScenarioFromPlan(${jsArg(layer.type)},${jsArg(s.module || 'general')},${jsArg(s.id || s.name || 'scenario')})'>Remove</button>`}
+	                ${canPreview ? `<button class="pw-scen-btn" ${actionAttrs('previewScenarioFromPlan', [layer.type, layer.runner || 'ui', s.module || 'general', s.id || s.name || 'scenario', s.name || s.id || 'Scenario', s.description || layer.reason || ''])}>Preview</button>` : ''}
+	                ${planCompleted ? '' : `<button class="pw-scen-btn danger" ${actionAttrs('removeScenarioFromPlan', [layer.type, s.module || 'general', s.id || s.name || 'scenario'])}>Remove</button>`}
 	              </span>
               <span class="pw-status ${state}">${state}</span>
             </div>`;
@@ -1270,4 +1270,33 @@ function updateChatPlaceholder(mode='idle') {
   input.placeholder = examples[mode] || examples.idle;
 }
 
-Object.assign(globalThis, { setActiveRunner, switchWorkspaceTab, setDashboardHighlights, renderApps, selectApp, toggleAppOverlay, handleOverlayClick, saveCurrentUiWorkspace, resetWorkspaceUi, restoreWorkspaceState, renderModules, hexToRgb, addCustomScenario, previewScenario, previewScenarioFromPlan, findModuleScenario, getSavedPreviewSteps, runnerForLayer, runScenario, runModule, runRegression, sendChat, addChatMsg, restoreConversation, renderChatReply, showTemporaryScenarioSavePrompt, addTemporarySaveActions, answerTemporaryScenarioSave, showTyping, removeTyping, onExecStart, onScenarioStart, renderPlan, showExecutionPreview, ensureStepRow, updateStep, togglePlan, openApiConsole, closeApiConsole, resetApiConsole, setApiConsoleStatus, updateApiConsoleStep, finishApiConsoleFromReport, promptApiConsoleContinue, openReportFromApiConsole, renderApiConsole, selectApiStep, renderApiDetail, showHealCard, hideHealCard, sendHealAnswer, addLog, showQuickChips, fireChip, showReport, renderReportState, buildDrawer, renderDrawerTab, buildBlock, switchTab, openDrawer, closeDrawer, exportReport, copyReport, showPlanProposal, renderPlanningWorkspace, updatePlanProgress, updatePlanningFromReport, findScenarioInCurrentPlan, removeScenarioFromPlan, addScenarioToPlan, markLayerSkipped, clearPlanningWorkspace, closePlanProposal, handlePlanOverlayClick, runPlan, setAgentState, resetExec, updateChatPlaceholder, previewStepsForScenario, humanStep, humanTarget, normalizeApiConsoleStep, apiStatusText, formatJson, shouldShowRunNote, shouldShowTechnicalDetail, naturalizeLog, humanLayer, reportSummaryText, isResultPassed, isResultFailed, isResultSkipped, renderMarkdown, classifyScenarioRunners, planHasRunnableScenarios, resultToPlanState, scenarioKey });
+bindActions({
+  addScenarioToPlan,
+  answerTemporaryScenarioSave,
+  closeApiConsole,
+  closeDrawer,
+  closePlanProposal,
+  copyReport,
+  exportReport,
+  handleOverlayClick,
+  handlePlanOverlayClick,
+  markLayerSkipped,
+  openDrawer,
+  openReportFromApiConsole,
+  previewScenario,
+  previewScenarioFromPlan,
+  removeScenarioFromPlan,
+  runModule,
+  runPlan,
+  runRegression,
+  runScenario,
+  selectApiStep,
+  selectApp,
+  sendChat,
+  sendHealAnswer,
+  setActiveRunner,
+  switchTab,
+  switchWorkspaceTab,
+  toggleAppOverlay,
+  togglePlan,
+});
