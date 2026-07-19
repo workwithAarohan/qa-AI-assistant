@@ -21,7 +21,7 @@
         "value": "50 employees"
       }
     ],
-    "savedAt": "2026-05-04T09:15:38.476Z"
+    "savedAt": "2026-07-19T12:52:43.700Z"
   },
   "dataapp-tables__filter_by_text": {
     "id": "filter_by_text",
@@ -43,7 +43,7 @@
         "value": "1 employee"
       }
     ],
-    "savedAt": "2026-05-04T08:49:48.989Z"
+    "savedAt": "2026-07-19T12:52:46.234Z"
   },
   "dataapp-tables__sort_column": {
     "id": "sort_column",
@@ -63,6 +63,224 @@
         "selector": "#row-count"
       }
     ],
-    "savedAt": "2026-05-04T09:15:59.777Z"
+    "savedAt": "2026-07-19T12:52:48.309Z"
+  },
+  "dataapp-tables__pagination": {
+    "id": "pagination",
+    "module": "dataapp-tables",
+    "scenario": "pagination",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "http://localhost:4001/tables"
+      },
+      {
+        "action": "click",
+        "selector": "#page-next"
+      },
+      {
+        "action": "assertText",
+        "selector": "#page-info",
+        "value": "Page 2"
+      }
+    ],
+    "savedAt": "2026-07-19T12:52:57.230Z"
+  },
+  "dataapp-tables__export_csv": {
+    "id": "export_csv",
+    "module": "dataapp-tables",
+    "scenario": "export_csv",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "http://localhost:4001/tables"
+      },
+      {
+        "action": "click",
+        "selector": "#export-btn"
+      },
+      {
+        "action": "wait",
+        "value": 1000
+      }
+    ],
+    "savedAt": "2026-07-19T12:53:03.804Z"
+  },
+  "dataapp-validation__valid_submit": {
+    "id": "valid_submit",
+    "module": "dataapp-validation",
+    "scenario": "valid_submit",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "http://localhost:4001/validation"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-name",
+        "value": "Jane Doe"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-email",
+        "value": "jane.doe@example.com"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-phone",
+        "value": "555-123-4567"
+      },
+      {
+        "action": "select",
+        "selector": "#field-dept",
+        "value": "QA"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-start",
+        "value": "2025-01-01"
+      },
+      {
+        "action": "click",
+        "selector": "#form-submit"
+      },
+      {
+        "action": "expect",
+        "selector": "#error-summary"
+      }
+    ],
+    "savedAt": "2026-07-19T12:54:45.999Z"
+  },
+  "dataapp-validation__empty_submit": {
+    "id": "empty_submit",
+    "module": "dataapp-validation",
+    "scenario": "empty_submit",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "http://localhost:4001/validation"
+      },
+      {
+        "action": "click",
+        "selector": "#form-submit"
+      },
+      {
+        "action": "expect",
+        "selector": "#error-summary"
+      }
+    ],
+    "savedAt": "2026-07-19T12:54:53.786Z"
+  },
+  "dataapp-validation__invalid_email": {
+    "id": "invalid_email",
+    "module": "dataapp-validation",
+    "scenario": "invalid_email",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "http://localhost:4001/validation"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-email",
+        "value": "invalid-email"
+      },
+      {
+        "action": "click",
+        "selector": "#field-name"
+      },
+      {
+        "action": "expect",
+        "selector": "#field-email + .field-error"
+      }
+    ],
+    "savedAt": "2026-07-19T12:55:00.037Z"
+  },
+  "dataapp-validation__invalid_phone_format": {
+    "id": "invalid_phone_format",
+    "module": "dataapp-validation",
+    "scenario": "invalid_phone_format",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "/validation"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-name",
+        "value": "Jane Doe"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-email",
+        "value": "jane.doe@example.com"
+      },
+      {
+        "action": "select",
+        "selector": "#field-dept",
+        "value": "QA"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-start",
+        "value": "2025-01-01"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-phone",
+        "value": "1234567890"
+      },
+      {
+        "action": "click",
+        "selector": "#form-submit"
+      },
+      {
+        "action": "expect",
+        "selector": "div:has(label[for=\"field-phone\"]) .field-error",
+        "value": "visible"
+      }
+    ],
+    "savedAt": "2026-07-19T12:55:14.500Z"
+  },
+  "dataapp-validation__past_date": {
+    "id": "past_date",
+    "module": "dataapp-validation",
+    "scenario": "past_date",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "http://localhost:4001/validation"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-name",
+        "value": "Alice Smith"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-email",
+        "value": "alice.smith@example.com"
+      },
+      {
+        "action": "select",
+        "selector": "#field-dept",
+        "value": "Engineering"
+      },
+      {
+        "action": "fill",
+        "selector": "#field-start",
+        "value": "2023-01-01"
+      },
+      {
+        "action": "click",
+        "selector": "#form-submit"
+      },
+      {
+        "action": "assertText",
+        "selector": "#field-start + .field-error",
+        "value": "must not be in the past"
+      }
+    ],
+    "savedAt": "2026-07-19T12:56:29.302Z"
   }
 }

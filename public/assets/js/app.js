@@ -24,11 +24,35 @@ let apiConsole = { open:false, meta:null, steps:[], selected:0, summary:null, fi
 let previewedScenarioKey = null;
 let uiWorkspaces = {};
 let suppressNextWorkspaceChatReply = false;
+let activeWorkspace = 'dashboard';
 
 const DEFAULT_CHAT = `<div class="msg-wrap agent">
   <div class="bubble agent">Hi! I'm your QA partner.<br><br>Ask me anything about testing:<br>• <em>"What can I test in the module?"</em><br>• <em>"Why did the last test fail?"</em><br>• <em>"Create a test that verifies the ..."</em><br><br>Run tests from the dashboard →</div>
   <span class="msg-ts">now</span>
 </div>`;
+
+const WORKSPACE_META = {
+  dashboard: {
+    title: 'Quality Dashboard',
+    subtitle: 'Inspect coverage, choose a runner, and launch focused QA checks.',
+  },
+  plan: {
+    title: 'Current Plan',
+    subtitle: 'Review generated layers, scenarios, and execution order.',
+  },
+  runs: {
+    title: 'Runs',
+    subtitle: 'Watch live execution, inspect run notes, and open reports.',
+  },
+  knowledge: {
+    title: 'Knowledge',
+    subtitle: 'Docs, verified plans, and retrieval signals for future intelligence.',
+  },
+  settings: {
+    title: 'Settings',
+    subtitle: 'Local app and runner configuration.',
+  },
+};
 
 ws.onopen = () => {
   ws.send(JSON.stringify({ type: 'session_init', data: { sessionId: SESSION_ID } }));
@@ -71,9 +95,15 @@ ws.onmessage = ({ data }) => {
 };
 
 function switchWorkspaceTab(tab) {
-  document.querySelectorAll('.workspace-tab').forEach(b => b.classList.toggle('active', b.dataset.workspaceTab === tab));
-  document.getElementById('dashboard-panel').classList.toggle('active', tab === 'dashboard');
-  document.getElementById('planning-workspace').classList.toggle('active', tab === 'plan');
+  const next = WORKSPACE_META[tab] ? tab : 'dashboard';
+  activeWorkspace = next;
+  document.querySelectorAll('.workspace-tab').forEach(b => b.classList.toggle('active', b.dataset.workspaceTab === next));
+  document.querySelectorAll('.workspace-panel').forEach(panel => panel.classList.toggle('active', panel.dataset.panel === next));
+  const meta = WORKSPACE_META[next];
+  const title = document.getElementById('workspace-title');
+  const subtitle = document.getElementById('workspace-subtitle');
+  if (title) title.textContent = meta.title;
+  if (subtitle) subtitle.textContent = meta.subtitle;
 }
 
 function setDashboardHighlights(scenarios = []) {
@@ -120,6 +150,7 @@ function saveCurrentUiWorkspace() {
   if (!currentApp?.id) return;
   uiWorkspaces[currentApp.id] = {
     activeRunner,
+    activeWorkspace,
     highlightedScenarios: [...highlightedScenarios],
     previewedScenarioKey,
     currentPlan,
@@ -164,6 +195,7 @@ function resetWorkspaceUi() {
   document.getElementById('exec-runner-badge').style.display = 'none';
   document.getElementById('plan-section').style.display = 'none';
   document.getElementById('drawer').classList.remove('open');
+  switchWorkspaceTab('dashboard');
 }
 
 function restoreWorkspaceState(state = {}) {
@@ -200,11 +232,9 @@ function restoreWorkspaceState(state = {}) {
   if (state.currentPlan) {
     currentPlan = state.currentPlan;
     renderPlanningWorkspace(currentPlan);
-    switchWorkspaceTab('plan');
   } else {
     currentPlan = null;
     clearPlanningWorkspace();
-    switchWorkspaceTab('dashboard');
   }
 
   if (state.lastRun) {
@@ -216,6 +246,10 @@ function restoreWorkspaceState(state = {}) {
   }
 
   if (modules.length) renderModules(modules);
+  const restoredTab = local.activeWorkspace && WORKSPACE_META[local.activeWorkspace]
+    ? local.activeWorkspace
+    : (state.currentPlan ? 'plan' : 'dashboard');
+  switchWorkspaceTab(restoredTab === 'plan' && !state.currentPlan ? 'dashboard' : restoredTab);
   updateChatPlaceholder(currentPlan ? 'planning' : 'idle');
 }
 
@@ -470,6 +504,7 @@ function removeTyping() { document.getElementById('typing-wrap')?.remove(); }
 
 // ── Execution panel ───────────────────────────────────────────────────────────
 function onExecStart({ module, scenario, app, runner }) {
+  switchWorkspaceTab('runs');
   activeExecutionRunner = runner || null;
   document.getElementById('exec-scenario-name').textContent = `${module} / ${scenario}`;
   document.getElementById('plan-title').textContent = runner === 'api' ? 'API checks' : runner === 'data' ? 'Data checks' : runner === 'perf' ? 'Performance checks' : 'Browser steps';
@@ -879,6 +914,7 @@ function renderReportState(data, { silent = false } = {}) {
   lastReportData = data; const s = data.summary || {};
   allScenarioData = data.scenarios || [];
   if (!silent) finishApiConsoleFromReport(data);
+  if (!silent) switchWorkspaceTab('runs');
   document.getElementById('m-total').textContent  = s.total  ?? 0;
   document.getElementById('m-pass').textContent   = s.passed ?? 0;
   document.getElementById('m-fail').textContent   = s.failed ?? 0;
@@ -1238,10 +1274,11 @@ function setAgentState(state) {
   dot.style.background=s.c; dot.className='status-dot '+s.cls; lbl.textContent=s.l;
   if (state === 'running') updateChatPlaceholder('running');
   else if (state === 'thinking') updateChatPlaceholder('thinking');
-  else if (currentPlan && !document.getElementById('planning-workspace')?.classList.contains('is-hidden')) updateChatPlaceholder('planning');
+  else if (currentPlan && activeWorkspace === 'plan') updateChatPlaceholder('planning');
   else updateChatPlaceholder(lastReportData?.summary?.failed > 0 ? 'failed' : 'idle');
 }
 function resetExec() {
+  switchWorkspaceTab('runs');
   resetApiConsole();
   previewedScenarioKey = null;
   document.getElementById('plan-section').style.display='none';
