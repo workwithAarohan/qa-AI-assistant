@@ -2,100 +2,115 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8"/>
-<title>QA Assistant</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AEGIS QA Console</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="/assets/styles/app.css">
 </head>
 <body>
 <div id="root">
-
-  <!-- TOP BAR -->
-  <div id="topbar">
-    <div class="logo">
+  <aside id="sidebar">
+    <div class="brand-block">
       <div class="logo-mark">QA</div>
-      <span class="logo-name">Assistant</span>
-      <span class="logo-ver">v2</span>
+      <div>
+        <div class="logo-name">AEGIS</div>
+        <div class="logo-sub">QA Intelligence</div>
+      </div>
     </div>
-    <div id="app-switcher" data-action="toggleAppOverlay">
+
+    <button id="app-switcher" data-action="toggleAppOverlay">
       <div id="app-switcher-icon" style="background:#4F46E5">T</div>
       <span id="app-switcher-name">TestApp</span>
-      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style="color:var(--t3);margin-left:2px"><path d="M2.5 4L5 6.5L7.5 4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-    </div>
-    <div class="topbar-status">
-      <div class="status-dot" id="status-dot"></div>
-      <span id="status-label">idle</span>
-    </div>
-  </div>
+      <span class="chev">⌄</span>
+    </button>
 
-  <!-- LEFT: Chat -->
-  <div id="chat-col">
-    <div class="col-header">
-      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M10 1H2a1 1 0 00-1 1v6a1 1 0 001 1h2.5L6 11l1.5-2H10a1 1 0 001-1V2a1 1 0 00-1-1z" stroke="var(--t3)" stroke-width="1.2" stroke-linejoin="round"/></svg>
-      <span class="col-title">QA Assistant</span>
-      <span class="col-badge" id="chat-intent-badge">ready</span>
-    </div>
-    <div id="chat-msgs">
-      <div class="msg-wrap agent">
-        <div class="bubble agent">Hi! I'm your QA partner.<br><br>Ask me anything about testing:<br>• <em>"What can I test in the module?"</em><br>• <em>"Why did the last test fail?"</em><br>• <em>"Create a test that verifies the ..."</em><br><br>Run tests from the dashboard →</div>
-        <span class="msg-ts">now</span>
-      </div>
-    </div>
-    <!-- Post-run quick actions — appear after test completes -->
-    <div id="quick-chips" class="quick-chips" style="display:none"></div>
-    <div id="heal-card"></div>
-    <div id="chat-bar">
-      <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
-      <button id="send-btn" data-action="sendChat">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1L11 6L6 11M1 6H11" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <nav class="side-nav" aria-label="Workspace">
+      <button class="workspace-tab active" data-workspace-tab="dashboard" data-action="switchWorkspaceTab" data-args="%5B%22dashboard%22%5D">
+        <span>◆</span><span>Dashboard</span>
       </button>
-    </div>
-  </div>
+      <button class="workspace-tab" data-workspace-tab="plan" data-action="switchWorkspaceTab" data-args="%5B%22plan%22%5D">
+        <span>▦</span><span>Current Plan</span>
+      </button>
+      <button class="workspace-tab" data-workspace-tab="runs" data-action="switchWorkspaceTab" data-args="%5B%22runs%22%5D">
+        <span>▶</span><span>Runs</span>
+      </button>
+      <button class="workspace-tab" data-workspace-tab="knowledge" data-action="switchWorkspaceTab" data-args="%5B%22knowledge%22%5D">
+        <span>◫</span><span>Knowledge</span>
+      </button>
+      <button class="workspace-tab" data-workspace-tab="settings" data-action="switchWorkspaceTab" data-args="%5B%22settings%22%5D">
+        <span>⚙</span><span>Settings</span>
+      </button>
+    </nav>
 
-  <!-- CENTER: Dashboard -->
-  <div id="dash-col">
-    <div class="col-header">
-      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="1" y="1" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/><rect x="6.5" y="1" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/><rect x="1" y="6.5" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/><rect x="6.5" y="6.5" width="4.5" height="4.5" rx="1.2" stroke="var(--t3)" stroke-width="1.2"/></svg>
-      <span class="col-title">Workspace</span>
-      <div class="workspace-tabs">
-        <button class="workspace-tab active" data-workspace-tab="dashboard" data-action="switchWorkspaceTab" data-args="%5B%22dashboard%22%5D">Dashboard</button>
-        <button class="workspace-tab" data-workspace-tab="plan" data-action="switchWorkspaceTab" data-args="%5B%22plan%22%5D">Current Plan</button>
+    <div class="sidebar-status">
+      <div class="status-dot" id="status-dot"></div>
+      <div>
+        <div id="status-label">idle</div>
+        <div class="sidebar-status-sub">local workspace</div>
       </div>
-      <span class="col-badge" id="dash-app-badge">—</span>
     </div>
-    <div id="dash-scroll">
-      <div id="dashboard-panel" class="workspace-panel active">
-      <!-- Regression bar -->
-      <div id="regression-bar">
-        <div class="reg-info">
-          <h3>Full Regression Suite</h3>
-          <p>Run all scenarios across all modules</p>
-        </div>
-        <div class="reg-stats" id="reg-stats">
-          <div class="reg-stat"><div class="reg-stat-n" id="reg-total">0</div><div class="reg-stat-l">scenarios</div></div>
-          <div class="reg-stat"><div class="reg-stat-n" id="reg-cached">0</div><div class="reg-stat-l">cached</div></div>
-        </div>
-        <button class="btn primary" id="run-regression-btn" data-action="runRegression" style="margin-left:16px">
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2.5 2l6 3-6 3V2z" fill="white"/></svg>
-          Run All
+  </aside>
+
+  <main id="main-workspace">
+    <header id="workspace-header">
+      <div>
+        <div class="eyebrow" id="dash-app-badge">TestApp</div>
+        <h1 id="workspace-title">Quality Dashboard</h1>
+        <p id="workspace-subtitle">Inspect coverage, choose a runner, and launch focused QA checks.</p>
+      </div>
+      <div class="header-actions">
+        <button class="btn ghost" data-action="switchWorkspaceTab" data-args="%5B%22runs%22%5D">View runs</button>
+        <button class="btn primary" id="run-regression-btn" data-action="runRegression">
+          <span>▶</span>
+          <span>Run All</span>
         </button>
       </div>
-      <!-- Runner selector -->
-      <div class="runner-tabs" id="runner-tabs">
-        <button class="runner-tab active" data-runner="ui" data-action="setActiveRunner" data-args="%5B%22ui%22%5D">🖥 UI Tests</button>
-        <button class="runner-tab" data-runner="data" data-action="setActiveRunner" data-args="%5B%22data%22%5D">🔍 Data Validation</button>
-        <button class="runner-tab" data-runner="api" data-action="setActiveRunner" data-args="%5B%22api%22%5D">⚡ API Tests</button>
-        <button class="runner-tab" data-runner="perf" data-action="setActiveRunner" data-args="%5B%22perf%22%5D">📊 Performance</button>
-      </div>
-      <!-- Module cards -->
-      <div id="modules-grid"></div>
-      <!-- Custom scenarios -->
-      <div id="custom-section">
-        <div class="custom-header">Custom Scenarios</div>
-        <div id="custom-list"></div>
-      </div>
-      </div>
-      <section id="planning-workspace" class="workspace-panel">
+    </header>
+
+    <div id="workspace-scroll">
+      <section id="dashboard-panel" class="workspace-panel active" data-panel="dashboard">
+        <div id="regression-bar">
+          <div class="reg-info">
+            <h3>Regression Scope</h3>
+            <p>Run the selected runner across visible scenarios.</p>
+          </div>
+          <div class="reg-stats" id="reg-stats">
+            <div class="reg-stat"><div class="reg-stat-n" id="reg-total">0</div><div class="reg-stat-l">scenarios</div></div>
+            <div class="reg-stat"><div class="reg-stat-n" id="reg-cached">0</div><div class="reg-stat-l">cached</div></div>
+          </div>
+        </div>
+
+        <div class="runner-section">
+          <div class="section-heading">
+            <div>
+              <h2>Test Runners</h2>
+              <p>Select the type of coverage to inspect and execute.</p>
+            </div>
+          </div>
+          <div class="runner-tabs" id="runner-tabs">
+            <button class="runner-tab active" data-runner="ui" data-action="setActiveRunner" data-args="%5B%22ui%22%5D">UI Tests</button>
+            <button class="runner-tab" data-runner="data" data-action="setActiveRunner" data-args="%5B%22data%22%5D">Data Validation</button>
+            <button class="runner-tab" data-runner="api" data-action="setActiveRunner" data-args="%5B%22api%22%5D">API Tests</button>
+            <button class="runner-tab" data-runner="perf" data-action="setActiveRunner" data-args="%5B%22perf%22%5D">Performance</button>
+          </div>
+        </div>
+
+        <div class="section-heading module-heading">
+          <div>
+            <h2>Modules</h2>
+            <p>Coverage cards are filtered by the active runner.</p>
+          </div>
+        </div>
+        <div id="modules-grid"></div>
+
+        <div id="custom-section">
+          <div class="custom-header">Custom Scenarios</div>
+          <div id="custom-list"></div>
+        </div>
+      </section>
+
+      <section id="planning-workspace" class="workspace-panel" data-panel="plan">
         <div class="pw-hdr">
           <div>
             <div class="pw-title" id="pw-title">Current plan</div>
@@ -107,48 +122,94 @@
         </div>
         <div class="pw-body">
           <div class="pw-flow" id="pw-flow"></div>
-          <div id="pw-modules"><div class="pw-empty">Ask for a test plan and I’ll show the module flow, test layers, and execution order here.</div></div>
+          <div id="pw-modules"><div class="pw-empty">Ask for a test plan and the module flow, test layers, and execution order will appear here.</div></div>
+        </div>
+      </section>
+
+      <section id="exec-col" class="workspace-panel" data-panel="runs">
+        <div class="runs-layout">
+          <div class="run-main">
+            <div id="exec-hdr">
+              <span class="run-icon">▶</span>
+              <span id="exec-scenario-name">No test running</span>
+              <span id="exec-runner-badge" style="display:none">UI</span>
+              <span id="exec-state-badge">idle</span>
+            </div>
+
+            <div id="plan-section">
+              <button id="plan-toggle" data-action="togglePlan">
+                <span id="plan-chev">›</span>
+                <span id="plan-title">What will run</span>
+                <span id="plan-spin" class="spin"></span>
+                <span id="plan-cnt">0 steps</span>
+              </button>
+              <div id="plan-body"><div id="plan-inner"></div></div>
+            </div>
+
+            <div id="log-area">
+              <div id="log-lbl">Run Notes <span id="log-hint">technical detail is expandable</span></div>
+              <div id="log-stream"></div>
+            </div>
+          </div>
+
+          <aside class="run-summary">
+            <div class="run-summary-title">Latest Result</div>
+            <div id="stats-bar">
+              <div id="stats-grid">
+                <div class="scard total" data-action="openDrawer" data-args="%5B%22all%22%5D"><div class="sval" id="m-total">0</div><div class="slbl">total</div></div>
+                <div class="scard passed" data-action="openDrawer" data-args="%5B%22passed%22%5D"><div class="sval" id="m-pass">0</div><div class="slbl">passed</div></div>
+                <div class="scard failed" data-action="openDrawer" data-args="%5B%22failed%22%5D"><div class="sval" id="m-fail">0</div><div class="slbl">failed</div></div>
+                <div class="scard skipped" data-action="openDrawer" data-args="%5B%22skipped%22%5D"><div class="sval" id="m-skip">0</div><div class="slbl">skipped</div></div>
+                <div class="scard healed" data-action="openDrawer" data-args="%5B%22healed%22%5D"><div class="sval" id="m-heal">0</div><div class="slbl">healed</div></div>
+              </div>
+              <button id="view-rep" data-action="openDrawer" data-args="%5B%22all%22%5D">View full report ↓</button>
+            </div>
+            <div class="runs-empty">Completed reports and live progress are shown here. Persistent run history will arrive with the intelligence foundation.</div>
+          </aside>
+        </div>
+      </section>
+
+      <section id="knowledge-panel" class="workspace-panel placeholder-panel" data-panel="knowledge">
+        <div class="placeholder-card">
+          <div class="placeholder-kicker">Knowledge Base</div>
+          <h2>Grounded test knowledge will live here.</h2>
+          <p>Docs, verified plans, memory-backed steps, and future retrieval signals will be organized in this workspace. Today, module docs and memory still power the dashboard and planning flow.</p>
+        </div>
+      </section>
+
+      <section id="settings-panel" class="workspace-panel placeholder-panel" data-panel="settings">
+        <div class="placeholder-card">
+          <div class="placeholder-kicker">Settings</div>
+          <h2>Workspace configuration stays simple for the portfolio demo.</h2>
+          <p>Applications are configured in <code>apps.json</code>. Runner behavior, memory files, and local service ports remain intentionally lightweight until persistence and intelligence services are introduced.</p>
         </div>
       </section>
     </div>
-  </div>
+  </main>
 
-  <!-- RIGHT: Execution -->
-  <div id="exec-col">
-    <div id="exec-hdr">
-      <svg width="11" height="11" viewBox="0 0 11 11" fill="none"><path d="M2 2l7 3.5L2 9V2z" stroke="var(--t3)" stroke-width="1.2" stroke-linejoin="round"/></svg>
-      <span id="exec-scenario-name" style="color:var(--t3)">No test running</span>
-      <span id="exec-runner-badge" style="display:none;font-size:9px;font-weight:700;padding:2px 7px;border-radius:3px;background:var(--accent-dim);color:var(--accent-h);border:1px solid rgba(99,102,241,0.2)">UI</span>
-      <span id="exec-state-badge">idle</span>
-    </div>
-    <div id="plan-section">
-      <button id="plan-toggle" data-action="togglePlan">
-        <span id="plan-chev">›</span>
-        <span id="plan-title">What will run</span>
-        <span id="plan-spin" class="spin" style="width:9px;height:9px;border:1.5px solid rgba(99,102,241,0.2);border-top-color:var(--accent);border-radius:50%;display:none;flex-shrink:0"></span>
-        <span id="plan-cnt">0 steps</span>
-      </button>
-      <div id="plan-body"><div id="plan-inner"></div></div>
-    </div>
-    <!-- Heal card -->
-    <!-- heal card moved to chat -->
-    <!-- Live log -->
-    <div id="log-area">
-      <div id="log-lbl">Run Notes <span id="log-hint">technical detail is expandable</span></div>
-      <div id="log-stream"></div>
-    </div>
-    <!-- Stats bar -->
-    <div id="stats-bar">
-      <div id="stats-grid">
-        <div class="scard total" data-action="openDrawer" data-args="%5B%22all%22%5D"><div class="sval" id="m-total">0</div><div class="slbl">total</div></div>
-        <div class="scard passed" data-action="openDrawer" data-args="%5B%22passed%22%5D"><div class="sval" id="m-pass">0</div><div class="slbl">passed</div></div>
-        <div class="scard failed" data-action="openDrawer" data-args="%5B%22failed%22%5D"><div class="sval" id="m-fail">0</div><div class="slbl">failed</div></div>
-        <div class="scard skipped" data-action="openDrawer" data-args="%5B%22skipped%22%5D"><div class="sval" id="m-skip">0</div><div class="slbl">skipped</div></div>
-        <div class="scard healed" data-action="openDrawer" data-args="%5B%22healed%22%5D"><div class="sval" id="m-heal">0</div><div class="slbl">healed</div></div>
+  <aside id="assistant-panel">
+    <div class="assistant-header">
+      <div>
+        <div class="eyebrow">Assistant</div>
+        <h2>QA Partner</h2>
       </div>
-      <button id="view-rep" data-action="openDrawer" data-args="%5B%22all%22%5D">View full report ↓</button>
+      <span class="col-badge" id="chat-intent-badge">ready</span>
     </div>
-  </div>
+    <div id="chat-msgs">
+      <div class="msg-wrap agent">
+        <div class="bubble agent">Hi. I can help inspect coverage, create test plans, run scenarios, and explain failures.<br><br>Start from the dashboard, or ask for a focused plan.</div>
+        <span class="msg-ts">now</span>
+      </div>
+    </div>
+    <div id="quick-chips" class="quick-chips" style="display:none"></div>
+    <div id="heal-card"></div>
+    <div id="chat-bar">
+      <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
+      <button id="send-btn" data-action="sendChat">
+        <span>→</span>
+      </button>
+    </div>
+  </aside>
 </div>
 
 <!-- API Run Console -->
@@ -196,10 +257,7 @@
     <div id="plan-panel-body"></div>
     <div class="plan-order" id="pp-order"></div>
     <div id="plan-panel-footer">
-      <button class="pp-btn primary" id="pp-run-all" data-action="runPlan" data-args="%5Bnull%5D">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style="margin-right:4px"><path d="M2.5 2l6 3-6 3V2z" fill="white"/></svg>
-        Run all layers
-      </button>
+      <button class="pp-btn primary" id="pp-run-all" data-action="runPlan" data-args="%5Bnull%5D">Run all layers</button>
       <button class="pp-btn ghost" data-action="closePlanProposal">Maybe later</button>
     </div>
   </div>
