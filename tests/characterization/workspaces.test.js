@@ -11,7 +11,9 @@ test('workspace store isolates state by application and restores sessions', () =
   const first = store.getWorkspace(root, 'one');
   const second = store.getWorkspace(root, 'two');
   first.currentPlan = { feature: 'one' };
+  first.activeRun = { id: 'run-one', status: 'running' };
   assert.equal(second.currentPlan, null);
+  assert.equal(second.activeRun, null);
 
   const restored = store.attachSession({}, 'session-1', root);
   assert.equal(store.getWorkspace(restored, 'one').currentPlan.feature, 'one');
@@ -23,4 +25,3 @@ test('history remains bounded to ten messages', () => {
   assert.equal(workspace.history.length, 10);
   assert.equal(workspace.history[0].text, 'message 2');
 });
-

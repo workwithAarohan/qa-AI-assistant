@@ -1,6 +1,6 @@
 # QA Assistant
 
-QA Assistant is an in-app assistant for planning, running, healing, and reviewing tests across multiple demo applications. It combines a chat-driven test planner, an execution dashboard, Playwright browser automation, API contract checks, data validation checks, performance checks, reusable test memory, and isolated app workspaces.
+QA Assistant is an in-app UI testing workspace for planning, running, healing, and reviewing browser tests across multiple demo applications. It combines a reusable test library, document-grounded feature test sessions, Playwright browser automation, app-isolated storage, and a contextual QA assistant.
 
 The app is built as a local Node/Express application with a WebSocket-driven frontend.
 
@@ -22,17 +22,18 @@ production concerns later.
   - "Plan login tests only for valid and empty fields"
   - "Why did the last test fail?"
   - "What did the auto-heal change?"
-- Builds scenario-aware visual test plans from module documentation.
-- Runs tests through multiple runners:
-  - UI tests with Playwright
-  - API tests with HTTP checks
-  - data validation checks for API-backed UI state
-  - performance checks
+- Selects reusable test cases across features and creates an exact, dependency-aware execution plan.
+- Creates persistent feature test sessions for new functionality without adding generated cases to regression coverage automatically.
+- Accepts PDF, DOCX, Markdown, TXT, CSV, and JSON source documents inside private feature sessions.
+- Keeps generated cases as session drafts until QA explicitly promotes selected cases into the Test Library.
+- Tracks Draft, Verified, and Review Required test-case lifecycle states.
+- Runs visible UI tests with Playwright.
 - Opens a visible browser for UI runs.
-- Shows API runs in a full-screen in-app API console.
 - Classifies failures and offers auto-heal only when the failure looks like an automation issue.
 - Stores reusable successful plans in app-specific memory files.
 - Keeps TestApp and DataApp workspaces isolated in the UI session.
+
+API, data, and performance runner implementations remain in the codebase, but their product views are hidden while this phase focuses on UI testing.
 
 ## Requirements
 
@@ -70,6 +71,8 @@ PORT=4000
 DATAAPP_PORT=4001
 OLLAMA_HOST=http://localhost:11434
 OLLAMA_MODEL=qwen2.5-coder:3b
+UI_TEST_MAX_SESSION_FILES=10
+UI_TEST_MAX_UPLOAD_BYTES=10485760
 ```
 
 Notes:
@@ -183,7 +186,31 @@ Short user-facing description.
 - scenario_id: What this scenario verifies
 ```
 
-The planner and step generator use these docs as the main source of truth. Better selectors and clearer behavior descriptions produce better generated plans.
+The initial migration imports documented scenarios into the structured Test Library as Draft cases. The documents remain grounding material for plan preparation; they are not the canonical lifecycle store.
+
+## UI Test Library And Sessions
+
+The reusable UI-testing workflow is a connected three-stage journey:
+
+1. **Select tests** - search and filter the Test Library, then select cases from any feature.
+2. **Review plan** - inspect the exact scope, dependencies, lifecycle states, and prepared browser steps.
+3. **Run** - follow live execution and inspect the completed result without leaving the journey.
+
+The stepper preserves this context while QA moves between stages. Saved-step previews open in a right-side drawer and do not change the active stage. A direct run creates a one-case plan automatically; cached cases start immediately, while cases that need preparation stop in Review plan for approval. Completed plans are read-only except for Preview and Run again, and their library selections are cleared after execution.
+
+An active-run bar remains visible when QA navigates to Feature Sessions or Run History. It shows progress and elapsed time and returns directly to the running test. Run History is application-isolated, searchable, and filterable. Each record includes result counts, duration, scenario details, healing information, and the immutable plan snapshot when available.
+
+The Test Library is the canonical reusable-case view. Imported memory steps are considered execution-ready only when they satisfy the strict action contract; cached steps do not imply that a test case is Verified.
+
+Feature Test Sessions isolate new work from regression coverage. A session stores its own goal, optional target URL, conversation, private source files, proposed cases, plans, and run references. Analysis starts only when QA selects **Analyze context**. Promotion is always explicit and creates Draft library cases.
+
+Lifecycle rules:
+
+- A clean passing run marks the current case version Verified.
+- A failed run leaves the case Draft.
+- An auto-healed pass becomes Review Required.
+- Healed steps replace reusable memory only after QA approves them.
+- Unpromoted proposals remain inside their feature session.
 
 ## Memory
 
@@ -207,14 +234,20 @@ login__valid_login
 dataapp-tables__filter_by_text
 ```
 
-Memory is used for:
+Memory is an execution-step cache used for:
 
 - faster repeat runs
-- cached scenario counts on the dashboard
+- step readiness in the Test Library
 - saved preview steps
 - future test reuse
 
-Temporary scenarios can be run without saving. If a temporary scenario passes, the app asks whether to save it to both module docs and memory.
+Canonical features, test cases, sessions, plans, artifacts, and runs are stored per application under:
+
+```text
+data/ui-testing/<appId>/
+```
+
+Repository writes are atomic and hidden behind a repository interface so a database adapter can replace local JSON persistence later.
 
 ## Architecture
 
@@ -239,6 +272,10 @@ scripts/planning/
 
 scripts/execution/
   Execution waits, specialist suites, and healing helpers
+
+scripts/ui-testing/
+  Canonical repository, document ingestion, feature-session analysis,
+  and REST resources
 
 shared/protocol.js
   Shared WebSocket command and event names
@@ -266,7 +303,7 @@ scripts/executor.js
   Playwright step executor for canonical UI actions
 
 scripts/validator.js
-  Generated plan validation and supported action checks
+  Generated plan validation using the shared strict UI action contract
 
 scripts/runners/
   ui-runner.js       Playwright UI runner
@@ -343,8 +380,9 @@ The validator and executor defensively normalize common LLM variants such as `pa
 The app switcher uses isolated in-app workspaces. Each app keeps separate session state:
 
 - chat history
-- current plan
-- last run report
+- active UI-testing stage and plan
+- active run and last run report
+- library edit selection and preview context
 - execution notes
 - temporary scenarios
 - pending save prompts

@@ -1,0 +1,589 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { parseScenariosFromDoc } from '../applications/module-catalog.js';
+import { validatePlan } from '../validator.js';
+
+const SCHEMA_VERSION = 1;
+const CASE_STATUSES = new Set(['draft', 'verified', 'review_required']);
+const SESSION_STATUSES = new Set(['active', 'completed', 'archived']);
+
+function safeId(value, fallback = 'item') {
+  return String(value || fallback).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || fallback;
+}
+
+function titleCase(value) {
+  return String(value || '').replace(/[-_]/g, ' ').replace(/\b\w/g, char => char.toUpperCase());
+}
+
+function now() {
+  return new Date().toISOString();
+}
+
+function clone(value) {
+  return structuredClone(value);
+}
+
+export function definitionHash(testCase) {
+  const definition = {
+    objective: testCase.objective || '',
+    preconditions: testCase.preconditions || [],
+    expectedResults: testCase.expectedResults || [],
+    featureId: testCase.featureId || '',
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(definition)).digest('hex');
+}
+
+function defaultDocument(kind) {
+  return { schemaVersion: SCHEMA_VERSION, [kind]: [] };
+}
+
+function validateUrl(value) {
+  if (!value) return null;
+  const parsed = new URL(value);
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Target URL must use HTTP or HTTPS.');
+  return parsed.toString();
+}
+
+function normalizeDraftCase(input, index = 0) {
+  const title = String(input.title || input.name || `Scenario ${index + 1}`).trim();
+  return {
+    id: safeId(input.id || title, `scenario_${index + 1}`),
+    title,
+    objective: String(input.objective || input.description || '').trim(),
+    preconditions: Array.isArray(input.preconditions) ? input.preconditions.map(String).filter(Boolean) : [],
+    expectedResults: Array.isArray(input.expectedResults) ? input.expectedResults.map(String).filter(Boolean) : [],
+    dependencies: Array.isArray(input.dependencies) ? input.dependencies.map(String).filter(Boolean) : [],
+    priority: ['low', 'medium', 'high', 'critical'].includes(input.priority) ? input.priority : 'medium',
+    selected: input.selected !== false,
+  };
+}
+
+export function cachedPlanIsUsable(cached, expectedHash = null) {
+  if (!cached?.steps?.length) return false;
+  if (expectedHash && cached.definitionHash && cached.definitionHash !== expectedHash) return false;
+  try {
+    validatePlan(structuredClone({ ...cached, module: cached.module || 'feature', scenario: cached.scenario || 'scenario' }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createUiTestRepository({ root = process.cwd() } = {}) {
+  const baseDir = path.join(root, 'data', 'ui-testing');
+
+  function appDir(appId) {
+    return path.join(baseDir, safeId(appId, 'testapp'));
+  }
+
+  function documentPath(appId, kind) {
+    return path.join(appDir(appId), `${kind}.json`);
+  }
+
+  function readDocument(appId, kind) {
+    const file = documentPath(appId, kind);
+    if (!fs.existsSync(file)) return defaultDocument(kind);
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return { ...defaultDocument(kind), ...parsed, [kind]: Array.isArray(parsed[kind]) ? parsed[kind] : [] };
+    } catch {
+      return defaultDocument(kind);
+    }
+  }
+
+  function writeDocument(appId, kind, value) {
+    const dir = appDir(appId);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = documentPath(appId, kind);
+    const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify({ ...value, schemaVersion: SCHEMA_VERSION }, null, 2), 'utf8');
+    fs.renameSync(temp, file);
+  }
+
+  function migrateApplication(app, docs, getCachedPlan) {
+    const library = readDocument(app.id, 'library');
+    library.features ||= [];
+    library.testCases ||= [];
+    let changed = false;
+
+    for (const doc of docs) {
+      const featureId = safeId(doc.name);
+      if (!library.features.some(feature => feature.id === featureId)) {
+        const description = doc.content.match(/##\s*Description\s*\n([\s\S]*?)(?=\n##|$)/i)?.[1]?.trim()?.split('\n')[0] || '';
+        library.features.push({
+          id: featureId,
+          appId: app.id,
+          name: titleCase(doc.name),
+          description,
+          sourceReferences: [{ type: 'markdown', path: doc.path || `${doc.name}.md` }],
+          createdAt: now(),
+          updatedAt: now(),
+        });
+        changed = true;
+      }
+
+      for (const scenario of parseScenariosFromDoc(doc)) {
+        const id = `${featureId}__${safeId(scenario.id)}`;
+        const cached = getCachedPlan?.(app.id, scenario.module, scenario.id) || null;
+        const existing = library.testCases.find(testCase => testCase.id === id);
+        if (!existing) {
+          const testCase = {
+            id,
+            appId: app.id,
+            featureId,
+            scenarioId: scenario.id,
+            title: titleCase(scenario.name),
+            objective: scenario.description,
+            preconditions: [],
+            expectedResults: [scenario.description],
+            dependencies: [],
+            origin: 'imported',
+            status: 'draft',
+            version: 1,
+            stepReadiness: cachedPlanIsUsable(cached) ? 'ready' : 'needs_preparation',
+            definitionHash: '',
+            lastResult: null,
+            lastRunAt: null,
+            createdAt: now(),
+            updatedAt: now(),
+          };
+          testCase.definitionHash = definitionHash(testCase);
+          library.testCases.push(testCase);
+          changed = true;
+        } else {
+          const readiness = cachedPlanIsUsable(cached, existing.definitionHash) ? 'ready' : 'needs_preparation';
+          if (existing.stepReadiness === readiness) continue;
+          existing.stepReadiness = readiness;
+          existing.updatedAt = now();
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) writeDocument(app.id, 'library', library);
+    return getLibrary(app.id);
+  }
+
+  function getLibrary(appId) {
+    const library = readDocument(appId, 'library');
+    return clone({ features: library.features || [], testCases: library.testCases || [] });
+  }
+
+  function getTestCase(appId, testCaseId) {
+    return getLibrary(appId).testCases.find(testCase => testCase.id === testCaseId) || null;
+  }
+
+  function resolvePlanCases(testCases, selectedIds) {
+    const byId = new Map(testCases.map(testCase => [testCase.id, testCase]));
+    const selected = new Set(selectedIds);
+    const autoAdded = new Set();
+    const visitDependencies = id => {
+      const testCase = byId.get(id);
+      if (!testCase) throw new Error(`Unknown test case: ${id}`);
+      for (const dependencyId of testCase.dependencies || []) {
+        if (!byId.has(dependencyId)) throw new Error(`Missing dependency ${dependencyId} required by ${id}.`);
+        if (!selected.has(dependencyId)) {
+          selected.add(dependencyId);
+          autoAdded.add(dependencyId);
+          visitDependencies(dependencyId);
+        }
+      }
+    };
+    [...selected].forEach(visitDependencies);
+
+    const ordered = [];
+    const visiting = new Set();
+    const visited = new Set();
+    const visit = id => {
+      if (visited.has(id)) return;
+      if (visiting.has(id)) throw new Error(`Circular test dependency involving ${id}.`);
+      visiting.add(id);
+      const testCase = byId.get(id);
+      for (const dependencyId of testCase.dependencies || []) if (selected.has(dependencyId)) visit(dependencyId);
+      visiting.delete(id);
+      visited.add(id);
+      ordered.push({ ...testCase, autoAdded: autoAdded.has(id) });
+    };
+    [...selected].forEach(visit);
+    return ordered;
+  }
+
+  function createPlan(appId, input, getCachedPlan) {
+    const selectedIds = [...new Set((input.testCaseIds || []).map(String))];
+    if (!selectedIds.length) throw new Error('Select at least one test case.');
+    const library = getLibrary(appId);
+    const cases = resolvePlanCases(library.testCases, selectedIds);
+    const createdAt = now();
+    const items = cases.map((testCase, index) => {
+      const cached = getCachedPlan?.(appId, testCase.featureId, testCase.scenarioId) || null;
+      const cacheMatches = cachedPlanIsUsable(cached, testCase.definitionHash);
+      return {
+        order: index,
+        testCaseId: testCase.id,
+        version: testCase.version,
+        definitionHash: testCase.definitionHash,
+        featureId: testCase.featureId,
+        scenarioId: testCase.scenarioId,
+        title: testCase.title,
+        objective: testCase.objective,
+        status: testCase.status,
+        autoAdded: !!testCase.autoAdded,
+        steps: cacheMatches ? cached.steps : [],
+      };
+    });
+    const plan = {
+      id: crypto.randomUUID(),
+      appId,
+      name: String(input.name || `UI plan ${new Date().toLocaleDateString('en-CA')}`).trim(),
+      source: input.source || 'library_selection',
+      featureSessionId: input.featureSessionId || null,
+      targetUrl: validateUrl(input.targetUrl) || null,
+      status: items.every(item => item.steps.length) ? 'ready' : 'draft',
+      preparationStatus: items.every(item => item.steps.length) ? 'ready' : 'needs_preparation',
+      containsDrafts: items.some(item => item.status !== 'verified'),
+      items,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    const plans = readDocument(appId, 'plans');
+    plans.plans.push(plan);
+    writeDocument(appId, 'plans', plans);
+    return clone(plan);
+  }
+
+  function createSessionPlan(appId, sessionId, input = {}) {
+    const session = getSession(appId, sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    const selectedIds = new Set((input.draftCaseIds || []).map(String));
+    const selected = session.draftCases.filter(draftCase => selectedIds.has(draftCase.id));
+    if (!selected.length) throw new Error('Select at least one draft case.');
+    const createdAt = now();
+    const featureId = session.featureTarget?.id || safeId(session.featureTarget?.name || session.title);
+    const plan = {
+      id: crypto.randomUUID(),
+      appId,
+      name: String(input.name || `${session.title} plan`).trim(),
+      source: 'feature_session',
+      featureSessionId: session.id,
+      targetUrl: session.targetUrl,
+      status: 'draft',
+      preparationStatus: 'needs_preparation',
+      containsDrafts: true,
+      items: selected.map((draftCase, index) => ({
+        order: index,
+        testCaseId: null,
+        draftCaseId: draftCase.id,
+        version: 1,
+        definitionHash: crypto.createHash('sha256').update(JSON.stringify(draftCase)).digest('hex'),
+        featureId,
+        scenarioId: draftCase.id,
+        title: draftCase.title,
+        objective: draftCase.objective,
+        status: 'session_draft',
+        autoAdded: false,
+        steps: [],
+      })),
+      createdAt,
+      updatedAt: createdAt,
+    };
+    const plans = readDocument(appId, 'plans');
+    plans.plans.push(plan);
+    writeDocument(appId, 'plans', plans);
+    updateSession(appId, sessionId, { planId: plan.id });
+    return clone(plan);
+  }
+
+  function getPlan(appId, planId) {
+    return clone(readDocument(appId, 'plans').plans.find(plan => plan.id === planId) || null);
+  }
+
+  function updatePlan(appId, planId, changes) {
+    const plans = readDocument(appId, 'plans');
+    const plan = plans.plans.find(item => item.id === planId);
+    if (!plan) throw new Error('Plan not found.');
+    if (changes.items) plan.items = changes.items;
+    if (changes.status) plan.status = changes.status;
+    if (changes.preparationStatus) plan.preparationStatus = changes.preparationStatus;
+    if (changes.name) plan.name = String(changes.name).trim();
+    plan.updatedAt = now();
+    writeDocument(appId, 'plans', plans);
+    return clone(plan);
+  }
+
+  function reorderPlan(appId, planId, orderedIds) {
+    const plan = getPlan(appId, planId);
+    if (!plan) throw new Error('Plan not found.');
+    const byId = new Map(plan.items.map(item => [item.testCaseId || item.draftCaseId, item]));
+    if (orderedIds.length !== plan.items.length || orderedIds.some(id => !byId.has(id))) throw new Error('Plan order must include every selected test case once.');
+    const positions = new Map(orderedIds.map((id, index) => [id, index]));
+    const library = getLibrary(appId);
+    const cases = new Map(library.testCases.map(item => [item.id, item]));
+    for (const id of orderedIds) {
+      for (const dependency of cases.get(id)?.dependencies || []) {
+        if (positions.has(dependency) && positions.get(dependency) > positions.get(id)) throw new Error(`${dependency} must run before ${id}.`);
+      }
+    }
+    return updatePlan(appId, planId, { items: orderedIds.map((id, index) => ({ ...byId.get(id), order: index })) });
+  }
+
+  function createSession(appId, input) {
+    const title = String(input.title || '').trim();
+    const goal = String(input.goal || '').trim();
+    if (!title || !goal) throw new Error('Session title and testing goal are required.');
+    const sessions = readDocument(appId, 'sessions');
+    const createdAt = now();
+    const session = {
+      id: crypto.randomUUID(),
+      appId,
+      title,
+      goal,
+      featureTarget: input.featureId ? { mode: 'existing', id: safeId(input.featureId) } : { mode: 'new', name: String(input.featureName || title).trim() },
+      targetUrl: validateUrl(input.targetUrl) || null,
+      type: 'feature',
+      status: 'active',
+      analysisStatus: 'not_started',
+      clarificationQuestions: [],
+      artifactIds: [],
+      conversation: [],
+      draftCases: [],
+      planId: null,
+      runIds: [],
+      createdAt,
+      updatedAt: createdAt,
+    };
+    sessions.sessions.unshift(session);
+    writeDocument(appId, 'sessions', sessions);
+    return clone(session);
+  }
+
+  function listSessions(appId, status = null) {
+    const sessions = readDocument(appId, 'sessions').sessions;
+    return clone(status ? sessions.filter(session => session.status === status) : sessions);
+  }
+
+  function deleteSession(appId, sessionId) {
+    const sessions = readDocument(appId, 'sessions');
+    const before = sessions.sessions.length;
+    sessions.sessions = sessions.sessions.filter(session => session.id !== sessionId);
+    if (sessions.sessions.length === before) return false;
+    writeDocument(appId, 'sessions', sessions);
+
+    const artifacts = readDocument(appId, 'artifacts');
+    artifacts.artifacts = artifacts.artifacts.filter(artifact => artifact.sessionId !== sessionId);
+    writeDocument(appId, 'artifacts', artifacts);
+    const plans = readDocument(appId, 'plans');
+    plans.plans = plans.plans.filter(plan => plan.featureSessionId !== sessionId);
+    writeDocument(appId, 'plans', plans);
+    const runs = readDocument(appId, 'runs');
+    runs.runs = runs.runs.filter(run => run.featureSessionId !== sessionId);
+    writeDocument(appId, 'runs', runs);
+
+    const artifactDir = path.resolve(appDir(appId), 'artifacts', safeId(sessionId));
+    const appArtifactRoot = path.resolve(appDir(appId), 'artifacts');
+    if (artifactDir.startsWith(`${appArtifactRoot}${path.sep}`) && fs.existsSync(artifactDir)) fs.rmSync(artifactDir, { recursive: true, force: true });
+    return true;
+  }
+
+  function getSession(appId, sessionId) {
+    return clone(readDocument(appId, 'sessions').sessions.find(session => session.id === sessionId) || null);
+  }
+
+  function updateSession(appId, sessionId, changes) {
+    const sessions = readDocument(appId, 'sessions');
+    const session = sessions.sessions.find(item => item.id === sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    if (changes.status && !SESSION_STATUSES.has(changes.status)) throw new Error('Invalid session status.');
+    const allowed = ['status', 'analysisStatus', 'clarificationQuestions', 'draftCases', 'planId', 'runIds', 'artifactIds', 'conversation'];
+    for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
+    session.updatedAt = now();
+    writeDocument(appId, 'sessions', sessions);
+    return clone(session);
+  }
+
+  function addConversation(appId, sessionId, role, text) {
+    const session = getSession(appId, sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    const conversation = [...session.conversation, { id: crypto.randomUUID(), role, text: String(text).slice(0, 4000), at: now() }].slice(-100);
+    return updateSession(appId, sessionId, { conversation });
+  }
+
+  function addArtifact(appId, sessionId, artifact) {
+    const artifacts = readDocument(appId, 'artifacts');
+    artifacts.artifacts.push(artifact);
+    writeDocument(appId, 'artifacts', artifacts);
+    const session = getSession(appId, sessionId);
+    updateSession(appId, sessionId, { artifactIds: [...session.artifactIds, artifact.id] });
+    return clone(artifact);
+  }
+
+  function listArtifacts(appId, sessionId) {
+    return clone(readDocument(appId, 'artifacts').artifacts.filter(artifact => artifact.sessionId === sessionId));
+  }
+
+  function setDraftCases(appId, sessionId, draftCases, analysisStatus = 'ready') {
+    return updateSession(appId, sessionId, {
+      draftCases: draftCases.map(normalizeDraftCase),
+      analysisStatus,
+      clarificationQuestions: [],
+    });
+  }
+
+  function promoteDraftCases(appId, sessionId, input) {
+    const session = getSession(appId, sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    const selectedIds = new Set((input.draftCaseIds || []).map(String));
+    if (!selectedIds.size) throw new Error('Select at least one draft case to promote.');
+    const selected = session.draftCases.filter(draftCase => selectedIds.has(draftCase.id));
+    if (!selected.length) throw new Error('No matching draft cases found.');
+
+    const library = readDocument(appId, 'library');
+    library.features ||= [];
+    library.testCases ||= [];
+    let featureId = input.featureId ? safeId(input.featureId) : safeId(input.featureName || session.featureTarget?.name || session.title);
+    let feature = library.features.find(item => item.id === featureId);
+    if (!feature) {
+      feature = {
+        id: featureId,
+        appId,
+        name: titleCase(input.featureName || session.featureTarget?.name || featureId),
+        description: session.goal,
+        sourceReferences: session.artifactIds.map(id => ({ type: 'session_artifact', id })),
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      library.features.push(feature);
+    }
+
+    const promoted = selected.map((draftCase, index) => {
+      const scenarioId = safeId(draftCase.id || draftCase.title, `scenario_${index + 1}`);
+      let id = `${featureId}__${scenarioId}`;
+      if (library.testCases.some(item => item.id === id)) id = `${id}_${Date.now()}_${index + 1}`;
+      const alreadyPromoted = library.testCases.find(item => item.sourceSessionId === sessionId && item.sourceDraftCaseId === draftCase.id);
+      if (alreadyPromoted) return alreadyPromoted;
+      const testCase = {
+        id,
+        appId,
+        featureId,
+        scenarioId: id.slice(featureId.length + 2),
+        title: draftCase.title,
+        objective: draftCase.objective,
+        preconditions: draftCase.preconditions,
+        expectedResults: draftCase.expectedResults,
+        dependencies: [],
+        origin: 'feature_session',
+        sourceSessionId: sessionId,
+        sourceDraftCaseId: draftCase.id,
+        status: 'draft',
+        version: 1,
+        stepReadiness: 'needs_preparation',
+        definitionHash: '',
+        lastResult: null,
+        lastRunAt: null,
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      testCase.definitionHash = definitionHash(testCase);
+      library.testCases.push(testCase);
+      return testCase;
+    });
+    writeDocument(appId, 'library', library);
+    return clone({ feature, testCases: promoted });
+  }
+
+  function recordRun(appId, input) {
+    const runs = readDocument(appId, 'runs');
+    const run = { id: input.id || crypto.randomUUID(), appId, ...input, createdAt: input.createdAt || now() };
+    runs.runs.unshift(run);
+    writeDocument(appId, 'runs', runs);
+    return clone(run);
+  }
+
+  function listRuns(appId, filters = {}) {
+    const query = String(filters.query || '').trim().toLowerCase();
+    const status = String(filters.status || '').trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(filters.limit) || 100, 1), 500);
+    const runs = readDocument(appId, 'runs').runs.filter(run => {
+      const matchesStatus = !status || status === 'all' || String(run.status || '').toLowerCase() === status;
+      const searchable = [
+        run.planName,
+        run.planId,
+        ...(run.results || []).flatMap(result => [result.scenarioName, result.scenarioId, result.featureName, result.featureId]),
+      ].filter(Boolean).join(' ').toLowerCase();
+      return matchesStatus && (!query || searchable.includes(query));
+    });
+    return clone(runs.slice(0, limit));
+  }
+
+  function getRun(appId, runId) {
+    return clone(readDocument(appId, 'runs').runs.find(run => run.id === runId) || null);
+  }
+
+  function recordTestCaseResult(appId, testCaseId, input) {
+    const library = readDocument(appId, 'library');
+    const testCase = library.testCases.find(item => item.id === testCaseId);
+    if (!testCase) return null;
+    const passed = ['success', 'pass', 'passed'].includes(String(input.status).toLowerCase());
+    testCase.lastResult = passed ? 'passed' : 'failed';
+    testCase.lastRunAt = now();
+    if (passed && input.healCount > 0) testCase.status = 'review_required';
+    else if (passed) testCase.status = 'verified';
+    else testCase.status = 'draft';
+    testCase.pendingHealedSteps = input.healCount > 0 ? input.healedSteps || null : null;
+    testCase.updatedAt = now();
+    writeDocument(appId, 'library', library);
+    return clone(testCase);
+  }
+
+  function approveHealedSteps(appId, testCaseId) {
+    const library = readDocument(appId, 'library');
+    const testCase = library.testCases.find(item => item.id === testCaseId);
+    if (!testCase || testCase.status !== 'review_required') throw new Error('No healed steps are awaiting review for this test case.');
+    const approvedHealedSteps = testCase.pendingHealedSteps;
+    testCase.status = 'verified';
+    testCase.pendingHealedSteps = null;
+    testCase.updatedAt = now();
+    writeDocument(appId, 'library', library);
+    return clone({ ...testCase, approvedHealedSteps });
+  }
+
+  function updateTestCaseReadiness(appId, testCaseId, readiness) {
+    const library = readDocument(appId, 'library');
+    const testCase = library.testCases.find(item => item.id === testCaseId);
+    if (!testCase) return null;
+    testCase.stepReadiness = readiness;
+    testCase.updatedAt = now();
+    writeDocument(appId, 'library', library);
+    return clone(testCase);
+  }
+
+  return {
+    approveHealedSteps,
+    addArtifact,
+    addConversation,
+    appDir,
+    createPlan,
+    createSessionPlan,
+    deleteSession,
+    createSession,
+    getLibrary,
+    getPlan,
+    getRun,
+    getSession,
+    getTestCase,
+    listArtifacts,
+    listRuns,
+    listSessions,
+    migrateApplication,
+    promoteDraftCases,
+    recordRun,
+    recordTestCaseResult,
+    reorderPlan,
+    setDraftCases,
+    updatePlan,
+    updateSession,
+    updateTestCaseReadiness,
+  };
+}
+
+export { CASE_STATUSES, SESSION_STATUSES, safeId };

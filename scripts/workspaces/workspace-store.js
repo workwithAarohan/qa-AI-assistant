@@ -3,6 +3,7 @@ import { getApp, loadApps } from '../applications/registry.js';
 export function createWorkspace() {
   return {
     lastRun: null,
+    activeRun: null,
     currentPlan: null,
     history: [],
     temporaryScenarioPlans: {},
@@ -57,4 +58,3 @@ export function pushHistory(workspace, role, text) {
   workspace.history.push({ role, text: text.slice(0, 300) });
   if (workspace.history.length > 10) workspace.history = workspace.history.slice(-10);
 }
-

@@ -14,17 +14,11 @@
  *   3. Done — server and UI pick it up automatically
  */
 
-import * as uiRunner   from './ui-runner.js';
-import * as dataRunner from './data-runner.js';
-import * as apiRunner  from './api-runner.js';
-import * as perfRunner from './perf-runner.js';
-
-// ── Registry ──────────────────────────────────────────────────────────────────
-const RUNNERS = {
-  [uiRunner.RUNNER_ID]:   uiRunner,
-  [dataRunner.RUNNER_ID]: dataRunner,
-  [apiRunner.RUNNER_ID]:  apiRunner,
-  [perfRunner.RUNNER_ID]: perfRunner,
+const RUNNER_LOADERS = {
+  ui: () => import('./ui-runner.js'),
+  data: () => import('./data-runner.js'),
+  api: () => import('./api-runner.js'),
+  perf: () => import('./perf-runner.js'),
 };
 
 // Runner metadata — displayed in the UI
@@ -78,12 +72,13 @@ export function getRunner(runnerId) {
  * Config is passed directly to the runner — each runner takes what it needs.
  */
 export async function runScenario(runnerId, scenario, config = {}) {
-  const runner = RUNNERS[runnerId];
-  if (!runner) {
-    return makeErrorResult(runnerId, scenario, `Unknown runner: "${runnerId}". Available: ${Object.keys(RUNNERS).join(', ')}`);
+  const loadRunner = RUNNER_LOADERS[runnerId];
+  if (!loadRunner) {
+    return makeErrorResult(runnerId, scenario, `Unknown runner: "${runnerId}". Available: ${Object.keys(RUNNER_LOADERS).join(', ')}`);
   }
 
   try {
+    const runner = await loadRunner();
     const result = await runner.run(scenario, config);
     return normalise(result, runnerId, scenario);
   } catch (err) {

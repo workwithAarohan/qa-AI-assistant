@@ -16,11 +16,10 @@
  * }
  */
 
-import { chromium } from 'playwright';
-
 export const RUNNER_ID = 'ui';
 
 export async function run(scenario, config = {}) {
+  const { chromium } = await import('playwright');
   const { steps, baseUrl, headless = false, onStep, onLog } = config;
   if (!steps?.length) {
     return makeResult(scenario, 'skip', [], 0, ['No steps provided']);

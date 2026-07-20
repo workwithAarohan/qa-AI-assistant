@@ -13,8 +13,6 @@
  * No external dependencies — uses Playwright + browser APIs only.
  */
 
-import { chromium } from 'playwright';
-
 export const RUNNER_ID = 'perf';
 
 // ── Thresholds (Lighthouse "Good" ratings) ────────────────────────────────────
@@ -31,6 +29,7 @@ const BUDGETS = {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 export async function run(scenario, config = {}) {
+  const { chromium } = await import('playwright');
   const { baseUrl, headless = true, onStep, onLog } = config;
   const addLog = (text, level = 'info') => { onLog?.(text, level); };
   const start  = Date.now();
