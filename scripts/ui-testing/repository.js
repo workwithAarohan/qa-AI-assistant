@@ -330,13 +330,14 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   function createSession(appId, input) {
     const title = String(input.title || '').trim();
     const goal = String(input.goal || '').trim();
-    if (!title || !goal) throw new Error('Session title and testing goal are required.');
+    const isDraft = input.draft === true;
+    if (!isDraft && (!title || !goal)) throw new Error('Session title and testing goal are required.');
     const sessions = readDocument(appId, 'sessions');
     const createdAt = now();
     const session = {
       id: crypto.randomUUID(),
       appId,
-      title,
+      title: title || 'Untitled feature session',
       goal,
       featureTarget: input.featureId ? { mode: 'existing', id: safeId(input.featureId) } : { mode: 'new', name: String(input.featureName || title).trim() },
       targetUrl: validateUrl(input.targetUrl) || null,
@@ -394,6 +395,18 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const session = sessions.sessions.find(item => item.id === sessionId);
     if (!session) throw new Error('Feature test session not found.');
     if (changes.status && !SESSION_STATUSES.has(changes.status)) throw new Error('Invalid session status.');
+    if (changes.title !== undefined) {
+      const title = String(changes.title).trim();
+      if (!title) throw new Error('Session title is required.');
+      session.title = title.slice(0, 100);
+    }
+    if (changes.goal !== undefined) session.goal = String(changes.goal).trim().slice(0, 2000);
+    if (changes.targetUrl !== undefined) session.targetUrl = validateUrl(changes.targetUrl) || null;
+    if (changes.featureId !== undefined || changes.featureName !== undefined) {
+      session.featureTarget = changes.featureId
+        ? { mode: 'existing', id: safeId(changes.featureId) }
+        : { mode: 'new', name: String(changes.featureName || session.title).trim().slice(0, 80) };
+    }
     const allowed = ['status', 'analysisStatus', 'clarificationQuestions', 'draftCases', 'planId', 'runIds', 'artifactIds', 'conversation'];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
     session.updatedAt = now();

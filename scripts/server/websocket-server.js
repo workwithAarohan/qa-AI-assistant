@@ -71,11 +71,14 @@ import { createWorkspaceHandler } from '../websocket-handlers/workspace-handler.
 import { createPlanHandlers } from '../websocket-handlers/plan-handler.js';
 import { createUiTestRepository } from '../ui-testing/repository.js';
 import { createFeatureSessionService } from '../ui-testing/feature-session-service.js';
+import { createExplanationService } from '../explanations/explanation-service.js';
+import { createExplanationHandler } from '../websocket-handlers/explanation-handler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '../..');
 const uiTestRepository = createUiTestRepository({ root: ROOT });
 const featureSessionService = createFeatureSessionService({ repository: uiTestRepository });
+const explanationService = createExplanationService({ repository: uiTestRepository });
 
 async function launchChromium(options) {
   const { chromium } = await import('playwright');
@@ -135,11 +138,14 @@ const planHandlers = createPlanHandlers({
   },
 });
 
+const explanationHandler = createExplanationHandler({ explanationService, send, guardCheck });
+
 const commandHandlers = new Map([
   ['session_init', sessionHandler],
   ['set_app', workspaceHandler],
   ['edit_plan', planHandlers.editPlan],
   ['save_temp_scenario', planHandlers.saveTemporaryScenario],
+  ['explain_context', explanationHandler],
 ]);
 
 // ── Express ───────────────────────────────────────────────────────────────────
@@ -405,7 +411,8 @@ async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'de
 
   if (result.status === 'failed') {
     phase(ws, '── Analysing failure ──');
-    const failedSR = (result.results||[]).find(r => r.status === 'failed') || null;
+      const initialError = result.error;
+      const failedSR = (result.results||[]).find(r => r.status === 'failed') || null;
     const fi = failedSR ? result.results.indexOf(failedSR) : -1;
     const clf = classifyFailure(failedSR?.step, result.error, result.results);
     log(ws, `Failure: ${clf.type} — ${clf.reason}`, 'warn');
@@ -451,7 +458,7 @@ async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'de
       if (result.status === 'success') {
         log(ws, 'Heal succeeded ✓', 'success');
         if (allowMemorySave && !scenario.testCaseId) saveToMemory(appId, fixedPlan);
-        healMeta = { failedStep: failedSR?.step??null, failedIndex: fi, fixedStep: fixedPlan.steps[fi]??null, healedSteps: fixedU.steps, diff, classification: clf };
+        healMeta = { failedStep: failedSR?.step??null, failedIndex: fi, fixedStep: fixedPlan.steps[fi]??null, healedSteps: fixedU.steps, diff, classification: clf, error: failedSR?.error || initialError || null };
         // Record heal outcome in learning memory
         if (failedSR?.step?.selector && fixedPlan.steps[fi]?.selector) {
           recordHeal(appId, failedSR.step.selector, fixedPlan.steps[fi].selector, scenario.module);
@@ -951,24 +958,39 @@ Return ONLY valid JSON:
           completedAt,
           durationMs,
           healingSummary: { total: totalHealed, reviewRequired: totalHealed > 0 },
-          results: allResults.map(item => ({
-            testCaseId: item.scenario?.testCaseId || null,
-            draftCaseId: item.scenario?.draftCaseId || null,
-            scenarioId: item.scenario?.id,
-            scenarioName: item.scenario?.name || item.scenario?.id || 'Scenario',
-            featureId: item.scenario?.module || null,
-            featureName: item.scenario?.module || null,
-            layer: item.layer || 'UI',
-            status: item.result?.status,
-            healCount: item.healCount || 0,
-            error: item.result?.error || null,
-            healing: item.healMeta ? {
-              failedStep: item.healMeta.failedStep || null,
-              fixedStep: item.healMeta.fixedStep || null,
-              diff: item.healMeta.diff || null,
-              classification: item.healMeta.classification || null,
-            } : null,
-          })),
+          results: allResults.map(item => {
+            const failedStepResult = (item.result?.results || item.result?.steps || []).find(step => step.status === 'failed' || step.status === 'fail') || null;
+            const classification = item.result?._classification || item.healMeta?.classification || null;
+            const error = failedStepResult?.error || item.result?.error || item.healMeta?.error || null;
+            const failedStep = failedStepResult?.step || item.healMeta?.failedStep || null;
+            return {
+              testCaseId: item.scenario?.testCaseId || null,
+              draftCaseId: item.scenario?.draftCaseId || null,
+              scenarioId: item.scenario?.id,
+              scenarioName: item.scenario?.name || item.scenario?.id || 'Scenario',
+              featureId: item.scenario?.module || null,
+              featureName: item.scenario?.module || null,
+              layer: item.layer || 'UI',
+              status: item.result?.status,
+              healCount: item.healCount || 0,
+              error,
+              failure: failedStep || error ? {
+                stepIndex: failedStepResult?.index ?? item.healMeta?.failedIndex ?? null,
+                step: failedStep,
+                error,
+                classification,
+                confidence: classification?.confidence || null,
+              } : null,
+              healing: item.healMeta ? {
+                failedStep: item.healMeta.failedStep || null,
+                failedIndex: item.healMeta.failedIndex ?? null,
+                fixedStep: item.healMeta.fixedStep || null,
+                diff: item.healMeta.diff || null,
+                classification: item.healMeta.classification || null,
+                error: item.healMeta.error || null,
+              } : null,
+            };
+          }),
         });
         for (const item of allResults) {
           if (!item.scenario?.testCaseId) continue;

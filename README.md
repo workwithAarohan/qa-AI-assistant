@@ -17,7 +17,7 @@ production concerns later.
 
 ## What It Does
 
-- Lets a user ask testing questions in chat, for example:
+- Provides a contextual QA chat bubble for grounded workflow questions, for example:
   - "What can I test in the login module?"
   - "Plan login tests only for valid and empty fields"
   - "Why did the last test fail?"
@@ -196,13 +196,27 @@ The reusable UI-testing workflow is a connected three-stage journey:
 2. **Review plan** - inspect the exact scope, dependencies, lifecycle states, and prepared browser steps.
 3. **Run** - follow live execution and inspect the completed result without leaving the journey.
 
-The stepper preserves this context while QA moves between stages. Saved-step previews open in a right-side drawer and do not change the active stage. A direct run creates a one-case plan automatically; cached cases start immediately, while cases that need preparation stop in Review plan for approval. Completed plans are read-only except for Preview and Run again, and their library selections are cleared after execution.
+The stepper preserves this context while QA moves between stages. Saved-step previews open in a right-side drawer and do not change the active stage. A direct run creates a one-case plan automatically; cached cases start immediately, while cases that need preparation stop in Review plan for approval. Review Plan uses mouse, touch, and keyboard drag handles with dependency validation and a short Undo action. Completed plans are read-only except for Preview and Run again, and their library selections are cleared after execution.
 
 An active-run bar remains visible when QA navigates to Feature Sessions or Run History. It shows progress and elapsed time and returns directly to the running test. Run History is application-isolated, searchable, and filterable. Each record includes result counts, duration, scenario details, healing information, and the immutable plan snapshot when available.
 
 The Test Library is the canonical reusable-case view. Imported memory steps are considered execution-ready only when they satisfy the strict action contract; cached steps do not imply that a test case is Verified.
 
-Feature Test Sessions isolate new work from regression coverage. A session stores its own goal, optional target URL, conversation, private source files, proposed cases, plans, and run references. Analysis starts only when QA selects **Analyze context**. Promotion is always explicit and creates Draft library cases.
+Feature Test Sessions isolate new work from regression coverage. Creating one opens a private draft and scoped chat immediately instead of presenting a modal. QA can describe the behavior conversationally, attach or drop private source files in chat, and maintain explicit title, goal, feature, and target URL fields in the session workspace. Proposed cases, plans, runs, and promotion remain structured review steps. Analysis starts only when QA selects **Analyze context**, and promotion is always explicit and creates Draft library cases.
+
+## Contextual QA Assistant
+
+The assistant is a floating chat bubble rather than a permanent workspace column. It stays closed until QA opens it or selects an **Explain** action, so testing remains the primary interface.
+
+When a plan, failure explanation, heal review, or assistant response becomes ready while the panel is minimized, a short contextual callout appears beside the launcher and the status dot animates briefly. The callout dismisses automatically; the dot remains until QA views the context. Motion is disabled when the browser requests reduced motion.
+
+- **Explain plan** describes selected scope, dependencies, order, lifecycle state, and preparation readiness.
+- **Explain result**, **Explain failure**, and **Explain heal** use the exact immutable run and scenario evidence.
+- Run History uses the same app-isolated explanation contexts and safely labels older records with incomplete evidence.
+- Feature Sessions keep a separate persisted conversation opened through **Discuss**.
+- Read-only assistant actions can navigate immediately; reruns, plan modifications, and healed-step approval require confirmation.
+
+The server builds a deterministic fact packet before requesting LLM refinement. Facts appear immediately, and model output is accepted only when it cites supplied evidence IDs. If Gemini and Ollama are unavailable or output is invalid, the factual explanation remains usable without invented details.
 
 Lifecycle rules:
 
@@ -416,6 +430,8 @@ The right panel shows:
 - compact run notes
 - summary metrics
 - full report drawer
+
+Contextual Explain actions are available from completed run summaries, scenario report rows, and Run History. Failure records preserve the failed step, captured error, classification, and confidence; healed records also preserve the before/after step diff and retry outcome.
 
 Run notes are intentionally compact and execution-focused. Detailed technical information is expandable for failures, payloads, selectors, and heal diagnostics.
 

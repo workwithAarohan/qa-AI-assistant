@@ -54,7 +54,6 @@
         <p id="workspace-subtitle">Select reusable tests, review the exact plan, and follow execution in one workflow.</p>
       </div>
       <div class="header-actions">
-        <button class="btn ghost" id="mobile-assistant-toggle" data-action="toggleAssistant">Assistant</button>
         <button class="btn primary" id="new-session-header" data-ui-action="open-new-session" hidden>New feature session</button>
         <button id="run-regression-btn" hidden data-action="runRegression">Run All</button>
       </div>
@@ -141,6 +140,7 @@
             <div class="pw-sub" id="pw-sub">The assistant will map modules, test layers, and execution order here.</div>
           </div>
           <div class="pw-actions">
+            <button class="btn ghost" id="ui-plan-explain" data-action="explainCurrentPlan" hidden>Explain plan</button>
             <button class="btn ghost" id="ui-plan-modify" data-ui-action="modify-plan-selection" hidden>Modify selection</button>
             <button class="btn primary" id="ui-plan-primary" data-ui-action="prepare-ui-plan" style="display:none">Prepare plan</button>
             <button class="btn primary" id="pw-run-all" data-action="runPlan" data-args="%5Bnull%5D" disabled style="display:none">Run plan</button>
@@ -180,7 +180,7 @@
           </div>
 
           <aside class="run-summary">
-            <div class="run-summary-title">Latest Result</div>
+            <div class="run-summary-title"><span>Latest Result</span><button class="text-command" id="explain-result-btn" data-action="explainLatestResult" hidden>Explain result</button></div>
             <div id="stats-bar">
               <div id="stats-grid">
                 <div class="scard total" data-action="openDrawer" data-args="%5B%22all%22%5D"><div class="sval" id="m-total">0</div><div class="slbl">total</div></div>
@@ -213,15 +213,16 @@
 
     </div>
   </main>
+</div>
 
-  <aside id="assistant-panel">
+<aside id="assistant-panel" aria-label="Contextual QA assistant" aria-hidden="true">
     <div class="assistant-header">
       <div>
-        <div class="eyebrow">Assistant</div>
-        <h2>QA Partner</h2>
+        <div class="eyebrow" id="assistant-context-label">Assistant</div>
+        <h2 id="assistant-title">QA Partner</h2>
       </div>
       <span class="col-badge" id="chat-intent-badge">ready</span>
-      <button class="icon-command assistant-close" title="Close assistant" data-action="toggleAssistant">×</button>
+      <button class="icon-command assistant-close" title="Minimize assistant" aria-label="Minimize assistant" data-action="closeAssistant">−</button>
     </div>
     <div id="chat-msgs">
       <div class="msg-wrap agent">
@@ -231,14 +232,37 @@
     </div>
     <div id="quick-chips" class="quick-chips" style="display:none"></div>
     <div id="heal-card"></div>
+    <div id="session-chat-actions" hidden>
+      <button class="session-chat-action" data-action="triggerSessionAttachment" title="Attach feature documents">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.6-9.6a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9"/></svg>
+        <span>Attach</span>
+      </button>
+      <button class="session-chat-action primary" data-action="analyzeActiveFeatureSession">Analyze context</button>
+      <input id="session-chat-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json" hidden>
+    </div>
     <div id="chat-bar">
       <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
       <button id="send-btn" data-action="sendChat">
         <span>→</span>
       </button>
     </div>
-  </aside>
-</div>
+</aside>
+
+<button id="assistant-bubble" data-action="toggleAssistant" aria-label="Open QA assistant" aria-controls="assistant-panel" aria-expanded="false" title="QA assistant">
+  <span class="assistant-bubble-core" aria-hidden="true">
+    <svg class="assistant-launcher-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>
+      <path d="M8 12h.01"/>
+      <path d="M12 12h.01"/>
+      <path d="M16 12h.01"/>
+    </svg>
+  </span>
+  <span id="assistant-status-badge" aria-hidden="true" hidden></span>
+</button>
+<button id="assistant-ready-callout" data-action="toggleAssistant" role="status" aria-live="polite" hidden>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.1V12a10 10 0 1 1-5.9-9.1"/><path d="m9 11 3 3L22 4"/></svg>
+  <span id="assistant-ready-text">Explanation ready</span>
+</button>
 
 <div id="test-preview-backdrop" data-ui-action="close-preview"></div>
 <aside id="test-preview-drawer" aria-label="Test step preview" aria-hidden="true">
@@ -253,29 +277,6 @@
     <button class="btn primary" id="preview-drawer-run" data-ui-action="run-preview-case">Run test</button>
   </div>
 </aside>
-
-<dialog id="new-session-dialog">
-  <form id="new-session-form">
-    <div class="dialog-header">
-      <div><span class="eyebrow">Temporary workspace</span><h2>New feature test session</h2></div>
-      <button type="button" class="icon-command" title="Close" data-ui-action="close-new-session">×</button>
-    </div>
-    <div class="dialog-body">
-      <label>Session title<input name="title" maxlength="100" required placeholder="Project permissions"></label>
-      <label>Testing goal<textarea name="goal" rows="4" maxlength="2000" required placeholder="Describe the new behavior and what QA needs to validate."></textarea></label>
-      <div class="form-grid">
-        <label>Feature
-          <select name="featureId" id="session-feature-select"><option value="">Create a new feature</option></select>
-        </label>
-        <label>New feature name<input name="featureName" maxlength="80" placeholder="Permissions"></label>
-      </div>
-      <label>Target URL override <span class="optional">optional</span><input name="targetUrl" type="url" placeholder="https://staging.example.com/feature"></label>
-      <label>Source documents <span class="optional">optional, up to 10 files</span><input name="files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json"></label>
-      <div class="form-note">The session and its documents remain private draft evidence. Test cases enter the library only after explicit promotion.</div>
-    </div>
-    <div class="dialog-footer"><button type="button" class="btn ghost" data-ui-action="close-new-session">Cancel</button><button type="submit" class="btn primary">Create session</button></div>
-  </form>
-</dialog>
 
 <!-- API Run Console -->
 <div id="api-console">

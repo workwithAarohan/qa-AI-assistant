@@ -9,6 +9,12 @@ test('frontend shell loads extracted native modules and stylesheet', () => {
   assert.match(html, /id="sidebar"/);
   assert.match(html, /id="main-workspace"/);
   assert.match(html, /id="assistant-panel"/);
+  assert.match(html, /id="assistant-bubble"/);
+  assert.match(html, /id="assistant-status-badge"/);
+  assert.match(html, /id="assistant-ready-callout"/);
+  assert.match(html, /id="session-chat-actions"/);
+  assert.match(html, /data-action="explainCurrentPlan"/);
+  assert.match(html, /data-action="explainLatestResult"/);
   assert.match(html, /data-workspace-tab="ui_testing"/);
   assert.match(html, /data-workspace-tab="feature_sessions"/);
   assert.match(html, /data-workspace-tab="run_history"/);
@@ -24,6 +30,7 @@ test('frontend shell loads extracted native modules and stylesheet', () => {
   assert.match(html, /id="preview-drawer-run"/);
   assert.match(html, /data-ui-action="modify-plan-selection"/);
   assert.match(html, /id="session-detail"/);
+  assert.doesNotMatch(html, /id="new-session-dialog"/);
   assert.doesNotMatch(html, /<style>/);
   assert.doesNotMatch(html, /<script>\s/);
   assert.doesNotMatch(html, /onclick=/);
