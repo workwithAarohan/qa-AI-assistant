@@ -11,6 +11,9 @@ export const COMMANDS = Object.freeze({
   RUN_REGRESSION: 'run_regression',
   HEAL_ANSWER: 'heal_answer',
   API_CONSOLE_CLOSED: 'api_console_closed',
+  PREPARE_UI_PLAN: 'prepare_ui_plan',
+  ANALYZE_FEATURE_SESSION: 'analyze_feature_session',
+  FEATURE_SESSION_CHAT: 'feature_session_chat',
 });
 
 export const EVENTS = Object.freeze({
@@ -35,5 +38,9 @@ export const EVENTS = Object.freeze({
   API_CONSOLE_CONTINUE_REQUIRED: 'api_console_continue_required',
   NEW_CUSTOM_SCENARIO: 'new_custom_scenario',
   TEMP_SCENARIO_SAVE_PROMPT: 'temp_scenario_save_prompt',
+  UI_LIBRARY_STATE: 'ui_library_state',
+  UI_PLAN_STATE: 'ui_plan_state',
+  UI_RUN_STATE: 'ui_run_state',
+  FEATURE_SESSION_STATE: 'feature_session_state',
+  UI_TESTING_ERROR: 'ui_testing_error',
 });
-

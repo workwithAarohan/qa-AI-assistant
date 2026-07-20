@@ -1,6 +1,5 @@
-import { chromium } from 'playwright';
-
 export async function captureBrowserContext(url) {
+  const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
 

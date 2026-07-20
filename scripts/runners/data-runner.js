@@ -19,12 +19,11 @@
  * Returns the same unified RunResult shape as ui-runner.js.
  */
 
-import { chromium } from 'playwright';
-
 export const RUNNER_ID = 'data';
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 export async function run(scenario, config = {}) {
+  const { chromium } = await import('playwright');
   const { baseUrl, headless = false, onStep, onLog } = config;
   const addLog = (text, level = 'info') => { onLog?.(text, level); };
   const start  = Date.now();

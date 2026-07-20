@@ -5,6 +5,7 @@ import { loadModulesForApp } from '../applications/module-catalog.js';
 import { listMemory, repairMemory, deleteFromMemory } from '../memory.js';
 import { getRunners } from '../runners/runner-orchestrator.js';
 import mockApiRouter from '../mock-api.js';
+import { createUiTestingRouter } from '../ui-testing/routes.js';
 
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -15,7 +16,7 @@ export const CONTENT_SECURITY_POLICY = [
   "img-src 'self' data:",
 ].join('; ');
 
-export function createMainApp({ root }) {
+export function createMainApp({ root, uiTestRepository = null, featureSessionService = null }) {
   const app = express();
   app.use(express.json());
   app.use((_, res, next) => {
@@ -25,7 +26,7 @@ export function createMainApp({ root }) {
 
   app.get('/', (_, res) => res.sendFile(path.join(root, 'public', 'index.html')));
   app.use('/assets', express.static(path.join(root, 'public', 'assets')));
-  app.use(express.static(root));
+  app.use(express.static(path.join(root, 'public')));
   app.get('/testapp', (_, res) => res.sendFile(path.join(root, 'public', 'testapp.html')));
   app.get('/dashboard', (_, res) => res.sendFile(path.join(root, 'public', 'dashboard.html')));
   app.get('/projects', (_, res) => res.sendFile(path.join(root, 'public', 'projects.html')));
@@ -59,7 +60,9 @@ export function createMainApp({ root }) {
   app.get('/dataapp/tables', (_, res) => res.sendFile(path.join(root, 'public', 'dataapp-tables.html')));
   app.get('/dataapp/validation', (_, res) => res.sendFile(path.join(root, 'public', 'dataapp-validation.html')));
   app.get('/api/runners', (_, res) => res.json(getRunners()));
+  if (uiTestRepository && featureSessionService) {
+    app.use('/api/apps/:appId/ui-testing', createUiTestingRouter({ repository: uiTestRepository, featureSessionService }));
+  }
 
   return app;
 }
-

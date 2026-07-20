@@ -5,7 +5,7 @@
  * healing service can inspect the exact failure state.
  */
 
-import { chromium } from 'playwright';
+import { canonicalUiAction } from '../shared/ui-actions.js';
 
 async function smartClick(page, step) {
   try {
@@ -31,6 +31,7 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
   let ownsBrowser = false;
 
   if (!internalBrowser) {
+    const { chromium } = await import('playwright');
     internalBrowser = await chromium.launch({ headless: false });
     ownsBrowser = true;
   }
@@ -48,55 +49,17 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
 
   try {
     for (let i = 0; i < steps.length; i++) {
-      const step = steps[i];
+      let step = steps[i];
       if (onStep) onStep(i, step, 'running');
       if (onLog)  onLog(`Step ${i + 1}: ${step.action} ${step.selector || step.value || ''}`, 'info');
 
       try {
-        // ── Action normalization — map LLM variants to valid executor actions ──
-	        const ACTION_MAP = {
-	          'navigateto':        'navigate',
-	          'goto':              'navigate',
-	          'pagegoto':          'navigate',
-	          'fillfield':         'fill',
-	          'pagefill':          'fill',
-	          'inputtext':         'type',
-	          'entertext':         'type',
-	          'setvalue':          'type',
-	          'clickbutton':       'click',
-	          'clickelement':      'click',
-	          'tapbutton':         'click',
-	          'pageclick':         'click',
-	          'selectoption':      'select',
-	          'chooseoption':      'select',
-          'assertelementvisible': 'expect',
-          'assertvisible':     'expect',
-          'assertelement':     'expect',
-          'assertelementcount':'expect',
-          'verifyelement':     'expect',
-          'verifyvisible':     'expect',
-          'checkvisible':      'expect',
-	          'expecttext':        'assertText',
-	          'verifytext':        'assertText',
-	          'checktext':         'assertText',
-          'assertcontains':    'assertText',
-          'interactwith':      'type',
-          'waitfor':           'wait',
-          'pause':             'wait',
-          'verifyurl':         'expectUrl',
-	          'checkurl':          'expectUrl',
-	          'asserturl':         'expectUrl',
-	        };
-	        const rawAction = step.action.toLowerCase().replace(/^page\./, '').replace(/^locator\./, '').replace(/[^a-z0-9]/g, '');
-        const normalizedAction = ACTION_MAP[rawAction] || step.action;
-        // Patch step in-place so error messages show the normalized action
-        if (normalizedAction !== step.action) {
-          if (onLog) onLog(`Action normalized: "${step.action}" → "${normalizedAction}"`, 'info');
-          step = { ...step, action: normalizedAction };
-        }
+        const normalizedAction = canonicalUiAction(step.action);
+        if (!normalizedAction) throw new Error(`Unknown action: ${step.action}`);
+        step = { ...step, action: normalizedAction };
         switch (step.action.toLowerCase()) {
           case 'navigate':
-          case 'goto': {
+          {
             const url = step.value.startsWith('http') ? step.value : `${baseUrl}${step.value}`;
             await page.goto(url, { waitUntil: 'networkidle' });
             break;
@@ -115,15 +78,12 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
             await page.waitForSelector(step.selector, { state: 'visible' });
             await page.selectOption(step.selector, step.value);
             break;
-          case 'press':
-            await page.press(step.selector, step.value);
-            break;
           case 'wait':
             if (!isNaN(step.value)) await page.waitForTimeout(parseInt(step.value));
             else await page.waitForSelector(step.value);
             break;
           case 'expecturl':
-          case 'verifyurl': {
+          {
             const expected = step.value.startsWith('http') ? step.value : `${baseUrl}${step.value}`;
             await page.waitForURL(url => {
               const cur = url.toString().toLowerCase();
@@ -132,8 +92,6 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
             }, { timeout: 7000 });
             break;
           }
-          case 'verify':
-          case 'assert':
           case 'expect':
             if (step.value) await page.waitForSelector(`${step.selector}:has-text("${step.value}")`, { state: 'visible' });
             else await page.waitForSelector(step.selector, { state: 'visible' });

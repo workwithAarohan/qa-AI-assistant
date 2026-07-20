@@ -26,20 +26,14 @@
     </button>
 
     <nav class="side-nav" aria-label="Workspace">
-      <button class="workspace-tab active" data-workspace-tab="dashboard" data-action="switchWorkspaceTab" data-args="%5B%22dashboard%22%5D">
-        <span>◆</span><span>Dashboard</span>
+      <button class="workspace-tab active" data-workspace-tab="ui_testing" data-action="switchWorkspaceTab" data-args="%5B%22ui_testing%22%5D">
+        <span>▤</span><span>UI Testing</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="plan" data-action="switchWorkspaceTab" data-args="%5B%22plan%22%5D">
-        <span>▦</span><span>Current Plan</span>
+      <button class="workspace-tab" data-workspace-tab="feature_sessions" data-action="switchWorkspaceTab" data-args="%5B%22feature_sessions%22%5D">
+        <span>◇</span><span>Feature Sessions</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="runs" data-action="switchWorkspaceTab" data-args="%5B%22runs%22%5D">
-        <span>▶</span><span>Runs</span>
-      </button>
-      <button class="workspace-tab" data-workspace-tab="knowledge" data-action="switchWorkspaceTab" data-args="%5B%22knowledge%22%5D">
-        <span>◫</span><span>Knowledge</span>
-      </button>
-      <button class="workspace-tab" data-workspace-tab="settings" data-action="switchWorkspaceTab" data-args="%5B%22settings%22%5D">
-        <span>⚙</span><span>Settings</span>
+      <button class="workspace-tab" data-workspace-tab="run_history" data-action="switchWorkspaceTab" data-args="%5B%22run_history%22%5D">
+        <span>◷</span><span>Run History</span>
       </button>
     </nav>
 
@@ -56,57 +50,87 @@
     <header id="workspace-header">
       <div>
         <div class="eyebrow" id="dash-app-badge">TestApp</div>
-        <h1 id="workspace-title">Quality Dashboard</h1>
-        <p id="workspace-subtitle">Inspect coverage, choose a runner, and launch focused QA checks.</p>
+        <h1 id="workspace-title">UI Testing</h1>
+        <p id="workspace-subtitle">Select reusable tests, review the exact plan, and follow execution in one workflow.</p>
       </div>
       <div class="header-actions">
-        <button class="btn ghost" data-action="switchWorkspaceTab" data-args="%5B%22runs%22%5D">View runs</button>
-        <button class="btn primary" id="run-regression-btn" data-action="runRegression">
-          <span>▶</span>
-          <span>Run All</span>
-        </button>
+        <button class="btn ghost" id="mobile-assistant-toggle" data-action="toggleAssistant">Assistant</button>
+        <button class="btn primary" id="new-session-header" data-ui-action="open-new-session" hidden>New feature session</button>
+        <button id="run-regression-btn" hidden data-action="runRegression">Run All</button>
       </div>
     </header>
 
+    <div id="active-run-bar" hidden>
+      <span class="active-run-pulse"></span>
+      <div><strong id="active-run-name">UI test run</strong><span id="active-run-progress">Starting execution...</span></div>
+      <span id="active-run-elapsed">0:00</span>
+      <button class="btn compact" data-action="viewActiveRun">View run</button>
+    </div>
+
+    <nav id="journey-nav" aria-label="UI testing workflow">
+      <button class="journey-step active" data-journey-stage="select" data-action="switchJourneyStage" data-args="%5B%22select%22%5D">
+        <span class="journey-index">1</span><span><strong>Select tests</strong><small>Choose reusable coverage</small></span>
+      </button>
+      <span class="journey-connector"></span>
+      <button class="journey-step" data-journey-stage="plan" data-action="switchJourneyStage" data-args="%5B%22plan%22%5D" disabled>
+        <span class="journey-index">2</span><span><strong>Review plan</strong><small id="journey-plan-note">No active plan</small></span>
+      </button>
+      <span class="journey-connector"></span>
+      <button class="journey-step" data-journey-stage="run" data-action="switchJourneyStage" data-args="%5B%22run%22%5D" disabled>
+        <span class="journey-index">3</span><span><strong>Run</strong><small id="journey-run-note">Not started</small></span>
+      </button>
+    </nav>
+
     <div id="workspace-scroll">
-      <section id="dashboard-panel" class="workspace-panel active" data-panel="dashboard">
-        <div id="regression-bar">
-          <div class="reg-info">
-            <h3>Regression Scope</h3>
-            <p>Run the selected runner across visible scenarios.</p>
-          </div>
-          <div class="reg-stats" id="reg-stats">
-            <div class="reg-stat"><div class="reg-stat-n" id="reg-total">0</div><div class="reg-stat-l">scenarios</div></div>
-            <div class="reg-stat"><div class="reg-stat-n" id="reg-cached">0</div><div class="reg-stat-l">cached</div></div>
-          </div>
+      <section id="dashboard-panel" class="workspace-panel active" data-panel="select">
+        <div class="library-summary">
+          <div><span class="summary-value" id="library-total">0</span><span class="summary-label">test cases</span></div>
+          <div><span class="summary-value verified" id="library-verified">0</span><span class="summary-label">verified</span></div>
+          <div><span class="summary-value" id="library-ready">0</span><span class="summary-label">steps ready</span></div>
+          <div><span class="summary-value" id="library-features">0</span><span class="summary-label">features</span></div>
         </div>
+        <div class="library-toolbar">
+          <label class="search-field"><span>⌕</span><input id="library-search" type="search" placeholder="Search test cases or features"></label>
+          <select id="library-status-filter" aria-label="Filter by lifecycle status">
+            <option value="all">All statuses</option>
+            <option value="draft">Draft</option>
+            <option value="verified">Verified</option>
+            <option value="review_required">Review required</option>
+          </select>
+          <select id="library-readiness-filter" aria-label="Filter by step readiness">
+            <option value="all">All readiness</option>
+            <option value="ready">Steps ready</option>
+            <option value="needs_preparation">Needs preparation</option>
+          </select>
+          <button class="btn primary" id="library-run-all" data-ui-action="run-all-cases">Run all</button>
+        </div>
+        <div id="ui-library-groups"><div class="library-loading">Loading the UI test library...</div></div>
+        <div id="library-selection-bar">
+          <strong><span id="library-selected-count">0</span> selected</strong>
+          <span id="library-selection-note">Choose cases from any feature.</span>
+          <button class="btn ghost" data-ui-action="clear-selection">Clear</button>
+          <button class="btn primary" data-ui-action="create-library-plan">Create plan</button>
+          <button class="btn primary" data-ui-action="run-selected-cases">Run selected</button>
+        </div>
+        <div class="legacy-dashboard-data" hidden>
+          <span id="reg-total">0</span><span id="reg-cached">0</span><div id="modules-grid"></div><div id="custom-section"><div id="custom-list"></div></div>
+        </div>
+      </section>
 
-        <div class="runner-section">
-          <div class="section-heading">
-            <div>
-              <h2>Test Runners</h2>
-              <p>Select the type of coverage to inspect and execute.</p>
+      <section id="sessions-panel" class="workspace-panel" data-panel="feature_sessions">
+        <div class="sessions-layout">
+          <aside class="session-index">
+            <div class="session-index-head"><strong>Feature sessions</strong><button class="icon-command" title="Create feature session" data-ui-action="open-new-session">＋</button></div>
+            <div class="session-filters" id="session-filters">
+              <button class="active" data-ui-action="filter-sessions" data-status="active">Active</button>
+              <button data-ui-action="filter-sessions" data-status="completed">Completed</button>
+              <button data-ui-action="filter-sessions" data-status="archived">Archived</button>
             </div>
+            <div id="session-list"></div>
+          </aside>
+          <div id="session-detail" class="session-detail-empty">
+            <div><strong>No feature session selected</strong><p>Create a session to test new functionality without adding it to the permanent library.</p><button class="btn primary" data-ui-action="open-new-session">New feature session</button></div>
           </div>
-          <div class="runner-tabs" id="runner-tabs">
-            <button class="runner-tab active" data-runner="ui" data-action="setActiveRunner" data-args="%5B%22ui%22%5D">UI Tests</button>
-            <button class="runner-tab" data-runner="data" data-action="setActiveRunner" data-args="%5B%22data%22%5D">Data Validation</button>
-            <button class="runner-tab" data-runner="api" data-action="setActiveRunner" data-args="%5B%22api%22%5D">API Tests</button>
-            <button class="runner-tab" data-runner="perf" data-action="setActiveRunner" data-args="%5B%22perf%22%5D">Performance</button>
-          </div>
-        </div>
-
-        <div class="section-heading module-heading">
-          <div>
-            <h2>Modules</h2>
-            <p>Coverage cards are filtered by the active runner.</p>
-          </div>
-        </div>
-        <div id="modules-grid"></div>
-
-        <div id="custom-section">
-          <div class="custom-header">Custom Scenarios</div>
-          <div id="custom-list"></div>
         </div>
       </section>
 
@@ -117,16 +141,19 @@
             <div class="pw-sub" id="pw-sub">The assistant will map modules, test layers, and execution order here.</div>
           </div>
           <div class="pw-actions">
+            <button class="btn ghost" id="ui-plan-modify" data-ui-action="modify-plan-selection" hidden>Modify selection</button>
+            <button class="btn primary" id="ui-plan-primary" data-ui-action="prepare-ui-plan" style="display:none">Prepare plan</button>
             <button class="btn primary" id="pw-run-all" data-action="runPlan" data-args="%5Bnull%5D" disabled style="display:none">Run plan</button>
           </div>
         </div>
+        <div id="ui-plan-builder"></div>
         <div class="pw-body">
           <div class="pw-flow" id="pw-flow"></div>
           <div id="pw-modules"><div class="pw-empty">Ask for a test plan and the module flow, test layers, and execution order will appear here.</div></div>
         </div>
       </section>
 
-      <section id="exec-col" class="workspace-panel" data-panel="runs">
+      <section id="exec-col" class="workspace-panel" data-panel="run">
         <div class="runs-layout">
           <div class="run-main">
             <div id="exec-hdr">
@@ -164,26 +191,26 @@
               </div>
               <button id="view-rep" data-action="openDrawer" data-args="%5B%22all%22%5D">View full report ↓</button>
             </div>
-            <div class="runs-empty">Completed reports and live progress are shown here. Persistent run history will arrive with the intelligence foundation.</div>
+            <div class="runs-empty">Live progress becomes the latest result when execution completes.</div>
           </aside>
         </div>
       </section>
 
-      <section id="knowledge-panel" class="workspace-panel placeholder-panel" data-panel="knowledge">
-        <div class="placeholder-card">
-          <div class="placeholder-kicker">Knowledge Base</div>
-          <h2>Grounded test knowledge will live here.</h2>
-          <p>Docs, verified plans, memory-backed steps, and future retrieval signals will be organized in this workspace. Today, module docs and memory still power the dashboard and planning flow.</p>
+      <section id="run-history-panel" class="workspace-panel" data-panel="run_history">
+        <div class="history-toolbar">
+          <label class="search-field"><span>⌕</span><input id="run-history-search" type="search" placeholder="Search plans, features, or scenarios"></label>
+          <select id="run-history-status" aria-label="Filter run history by status">
+            <option value="all">All results</option>
+            <option value="success">Passed</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+        <div class="history-layout">
+          <div id="run-history-list"><div class="library-loading">Loading run history...</div></div>
+          <aside id="run-history-detail" class="history-detail-empty"><div><strong>Select a run</strong><p>Inspect its plan snapshot, scenario outcomes, errors, and healing changes.</p></div></aside>
         </div>
       </section>
 
-      <section id="settings-panel" class="workspace-panel placeholder-panel" data-panel="settings">
-        <div class="placeholder-card">
-          <div class="placeholder-kicker">Settings</div>
-          <h2>Workspace configuration stays simple for the portfolio demo.</h2>
-          <p>Applications are configured in <code>apps.json</code>. Runner behavior, memory files, and local service ports remain intentionally lightweight until persistence and intelligence services are introduced.</p>
-        </div>
-      </section>
     </div>
   </main>
 
@@ -194,10 +221,11 @@
         <h2>QA Partner</h2>
       </div>
       <span class="col-badge" id="chat-intent-badge">ready</span>
+      <button class="icon-command assistant-close" title="Close assistant" data-action="toggleAssistant">×</button>
     </div>
     <div id="chat-msgs">
       <div class="msg-wrap agent">
-        <div class="bubble agent">Hi. I can help inspect coverage, create test plans, run scenarios, and explain failures.<br><br>Start from the dashboard, or ask for a focused plan.</div>
+        <div class="bubble agent">Hi. Select reusable cases from the library, or open a feature session to test new functionality before deciding what belongs in regression coverage.</div>
         <span class="msg-ts">now</span>
       </div>
     </div>
@@ -211,6 +239,43 @@
     </div>
   </aside>
 </div>
+
+<div id="test-preview-backdrop" data-ui-action="close-preview"></div>
+<aside id="test-preview-drawer" aria-label="Test step preview" aria-hidden="true">
+  <div class="preview-drawer-header">
+    <div><span class="eyebrow">Saved browser steps</span><h2 id="preview-drawer-title">Test preview</h2></div>
+    <button class="icon-command" title="Close preview" data-ui-action="close-preview">×</button>
+  </div>
+  <div class="preview-drawer-meta" id="preview-drawer-meta"></div>
+  <div class="preview-drawer-steps" id="preview-drawer-steps"></div>
+  <div class="preview-drawer-footer">
+    <span>Running creates an immutable one-case plan.</span>
+    <button class="btn primary" id="preview-drawer-run" data-ui-action="run-preview-case">Run test</button>
+  </div>
+</aside>
+
+<dialog id="new-session-dialog">
+  <form id="new-session-form">
+    <div class="dialog-header">
+      <div><span class="eyebrow">Temporary workspace</span><h2>New feature test session</h2></div>
+      <button type="button" class="icon-command" title="Close" data-ui-action="close-new-session">×</button>
+    </div>
+    <div class="dialog-body">
+      <label>Session title<input name="title" maxlength="100" required placeholder="Project permissions"></label>
+      <label>Testing goal<textarea name="goal" rows="4" maxlength="2000" required placeholder="Describe the new behavior and what QA needs to validate."></textarea></label>
+      <div class="form-grid">
+        <label>Feature
+          <select name="featureId" id="session-feature-select"><option value="">Create a new feature</option></select>
+        </label>
+        <label>New feature name<input name="featureName" maxlength="80" placeholder="Permissions"></label>
+      </div>
+      <label>Target URL override <span class="optional">optional</span><input name="targetUrl" type="url" placeholder="https://staging.example.com/feature"></label>
+      <label>Source documents <span class="optional">optional, up to 10 files</span><input name="files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json"></label>
+      <div class="form-note">The session and its documents remain private draft evidence. Test cases enter the library only after explicit promotion.</div>
+    </div>
+    <div class="dialog-footer"><button type="button" class="btn ghost" data-ui-action="close-new-session">Cancel</button><button type="submit" class="btn primary">Create session</button></div>
+  </form>
+</dialog>
 
 <!-- API Run Console -->
 <div id="api-console">

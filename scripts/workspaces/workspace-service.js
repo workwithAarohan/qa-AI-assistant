@@ -7,7 +7,7 @@ export function sendWorkspaceState(send, ws, rootState, app, getWorkspace) {
     history: workspace.history || [],
     currentPlan: workspace.currentPlan || null,
     lastRun: workspace.lastRun || null,
+    activeRun: workspace.activeRun || null,
     pendingScenarioSaves: workspace.pendingScenarioSaves || [],
   });
 }
-

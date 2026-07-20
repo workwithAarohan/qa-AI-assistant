@@ -14,6 +14,7 @@ import path from 'path';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { IDENTITY_ANCHOR } from './guard.js';
 import { generate as llmGenerate } from './llm.js';
+import { canonicalUiAction, uiActionPromptList } from '../shared/ui-actions.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -587,57 +588,13 @@ function getFallbackSteps(scenario, baseUrl) {
 }
 
 function normalizeGeneratedAction(action) {
-  const raw = String(action || '').trim().toLowerCase();
-  const compact = raw.replace(/^page\./, '').replace(/^locator\./, '').replace(/[^a-z0-9]/g, '');
-  const actionMap = {
-    navigate: 'navigate',
-    goto: 'navigate',
-    pagegoto: 'navigate',
-    navigateto: 'navigate',
-    fill: 'fill',
-    fillfield: 'fill',
-    type: 'type',
-    inputtext: 'type',
-    entertext: 'type',
-    setvalue: 'type',
-    click: 'click',
-    clickbutton: 'click',
-    clickelement: 'click',
-    tapbutton: 'click',
-    expect: 'expect',
-    verify: 'expect',
-    assert: 'expect',
-    assertelementvisible: 'expect',
-    assertvisible: 'expect',
-    assertelement: 'expect',
-    verifyelement: 'expect',
-    verifyvisible: 'expect',
-    checkvisible: 'expect',
-    asserttext: 'assertText',
-    expecttext: 'assertText',
-    verifytext: 'assertText',
-    checktext: 'assertText',
-    assertcontains: 'assertText',
-    wait: 'wait',
-    waitfor: 'wait',
-    pause: 'wait',
-    waitfornavigation: 'waitForNavigation',
-    press: 'press',
-    select: 'select',
-    selectoption: 'select',
-    chooseoption: 'select',
-    expecturl: 'expectUrl',
-    verifyurl: 'expectUrl',
-    checkurl: 'expectUrl',
-    asserturl: 'expectUrl',
-  };
-  return actionMap[compact] || action;
+  return canonicalUiAction(action) || action;
 }
 
 function normalizeGeneratedStep(step = {}) {
   const normalizedAction = normalizeGeneratedAction(step.action);
-  const action = String(normalizedAction || '').toLowerCase().replace(/[_\s-]/g, '');
-  const navActions = new Set(['navigate', 'goto', 'navigateto']);
+  const action = String(normalizedAction || '').toLowerCase();
+  const navActions = new Set(['navigate']);
   const urlValue = step.value || step.url || step.target || step.href;
   if (navActions.has(action)) {
     return { ...step, action: 'navigate', value: urlValue };
@@ -648,7 +605,7 @@ function normalizeGeneratedStep(step = {}) {
   return { ...step, action: normalizedAction };
 }
 
-export async function generateAllScenarioSteps(scenarios, docContext = '', browserContext = '', baseUrl = '') {
+export async function generateAllScenarioSteps(scenarios, docContext = '', browserContext = '', baseUrl = '', validationFeedback = '') {
   const scenarioList = scenarios
     .map((s, i) => `${i + 1}. id: "${s.id}" — ${s.name}: ${s.description || '(no description)'}`)
     .join('\n');
@@ -667,6 +624,7 @@ Priority order for generating steps:
 You always have enough to make a reasonable attempt. Never refuse.`,
     hasDoc ? `## Documentation\n${docContext}` : '## Documentation\nNone — use DOM and scenario name.',
     hasDOM ? `## Live DOM snapshot\n${browserContext}` : '## Live DOM\nNot captured — infer from scenario name and common patterns.',
+    validationFeedback ? `## Previous validation failure\n${validationFeedback}\nRegenerate the full result and correct this error.` : '',
     `## Scenarios to generate steps for
 ${scenarioList}
 
@@ -675,7 +633,7 @@ Base URL: ${baseUrl || 'http://localhost:4000'}
 	## Rules
 	- ALWAYS generate steps — never return empty steps array
 	- Minimum 3 steps per scenario: navigate → interact → assert
-	- Use ONLY these action strings: "navigate", "click", "type", "fill", "expect", "assertText", "expectUrl", "wait", "waitForNavigation", "press", "select"
+	- Use ONLY these action strings: ${uiActionPromptList()}
 	- Never output Playwright API names or invented aliases as actions. Do NOT use "page.goto", "page.click", "locator.click", "getByRole", "getByText", "expectText", "verifyText", or "checkText" as action values.
 	- For navigation, output exactly: { "action": "navigate", "value": "<absolute-or-relative-url>" }
 	- For clicks/assertions/typing, put CSS or Playwright text selectors in "selector"; do not put selectors in "action".
@@ -766,6 +724,7 @@ ${stepsAfter.map((s, i) => `  ${failedIndex + 2 + i}. ${s.action} ${s.selector |
 Fix ONLY the broken step. Look at the Live DOM. Return ONE JSON object for the replacement step:
 { "action": "click", "selector": "#correct-id" }
 
+The action must be one of: ${uiActionPromptList()}.
 Do NOT include surrounding steps.`
   );
 
@@ -801,6 +760,7 @@ async function _fixFullPlan(originalPlan, error, userInput, liveContext) {
     `## Instructions
 Fix ONLY the broken step(s). Preserve ALL ${steps.length} steps.
 Do not remove any step. Return the complete corrected plan as valid JSON.
+Every action must be one of: ${uiActionPromptList()}.
 CRITICAL: The output must have exactly ${steps.length} steps.`
   );
 
