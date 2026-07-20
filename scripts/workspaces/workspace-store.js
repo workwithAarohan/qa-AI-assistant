@@ -8,6 +8,8 @@ export function createWorkspace() {
     history: [],
     temporaryScenarioPlans: {},
     pendingScenarioSaves: [],
+    activeAssistantContextKey: null,
+    assistantThreads: {},
   };
 }
 

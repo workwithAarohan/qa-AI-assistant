@@ -51,6 +51,7 @@ test('library plans contain exactly selected cases plus declared dependencies', 
   assert.deepEqual(plan.items.map(item => item.testCaseId), [valid.id, invalid.id]);
   assert.equal(plan.items[0].autoAdded, true);
   assert.equal(plan.preparationStatus, 'needs_preparation');
+  assert.throws(() => repository.reorderPlan(app.id, plan.id, [invalid.id, valid.id]), /must run before/);
 });
 
 test('feature sessions stay app-isolated and promotion creates Draft cases only', t => {
@@ -63,6 +64,25 @@ test('feature sessions stay app-isolated and promotion creates Draft cases only'
   assert.equal(promoted.testCases[0].status, 'draft');
   assert.equal(repository.listSessions('dataapp').length, 0);
   assert.equal(repository.getLibrary('dataapp').testCases.length, 0);
+});
+
+test('chat-led feature sessions can start as drafts and receive structured context later', t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const draft = repository.createSession('testapp', { draft: true });
+  assert.equal(draft.title, 'Untitled feature session');
+  assert.equal(draft.goal, '');
+
+  const updated = repository.updateSession('testapp', draft.id, {
+    title: 'Project permissions',
+    goal: 'Verify editors and viewers receive the correct project controls.',
+    featureName: 'Permissions',
+    targetUrl: 'https://staging.example.com/permissions',
+  });
+  assert.equal(updated.title, 'Project permissions');
+  assert.equal(updated.featureTarget.name, 'Permissions');
+  assert.equal(updated.targetUrl, 'https://staging.example.com/permissions');
 });
 
 test('clean, failed, and healed results use the expected lifecycle transitions', t => {

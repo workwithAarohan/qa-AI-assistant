@@ -9,6 +9,10 @@ function humanStatus(value) {
   return String(value || '').replace(/_/g, ' ').replace(/\b\w/g, char => char.toUpperCase());
 }
 
+function attr(value) {
+  return esc(value).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 function formatDuration(milliseconds) {
   if (!Number.isFinite(Number(milliseconds))) return 'Duration unavailable';
   const seconds = Math.max(0, Math.round(Number(milliseconds) / 1000));
@@ -60,7 +64,7 @@ function executionPlanFromStored(plan) {
   };
 }
 
-export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onStateChange = () => {} }) {
+export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onExplain = () => {}, onDiscuss = () => {}, onStateChange = () => {} }) {
   const state = {
     appId: null,
     library: { features: [], testCases: [] },
@@ -71,6 +75,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     activeHistoryRun: null,
     selectedCases: new Set(),
     activePlan: null,
+    orderUndo: null,
+    draggedPlanItemId: null,
     editingPlan: false,
     previewedCaseId: null,
     workspace: 'library',
@@ -104,7 +110,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     renderLibrary();
     renderSessions();
     renderRunHistory();
-    populateFeatureOptions();
     const savedPlanId = journeyState.activePlanId || sessionStorage.getItem(`aegis.ui-plan.${state.appId}`);
     if (!state.activePlan && savedPlanId) {
       try {
@@ -199,12 +204,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     document.getElementById('library-run-all').disabled = !(state.library.testCases || []).length;
   }
 
-  function populateFeatureOptions() {
-    const options = (state.library.features || []).map(feature => `<option value="${esc(feature.id)}">${esc(feature.name)}</option>`).join('');
-    const select = document.getElementById('session-feature-select');
-    if (select) select.innerHTML = `<option value="">Create a new feature</option>${options}`;
-  }
-
   async function createLibraryPlan(testCaseIds = [...state.selectedCases], { runWhenReady = false } = {}) {
     state.selectedCases = new Set(testCaseIds);
     const plan = await request(`${base()}/plans`, {
@@ -265,19 +264,23 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       <strong>${plan.containsDrafts ? 'Plan contains unverified cases' : 'Verified plan scope'}</strong>
       <span>${plan.containsDrafts ? 'Draft cases can run, but their results should be reviewed before relying on them as regression coverage.' : 'Every selected test-case version is verified.'}</span>
     </div>
+    ${state.orderUndo?.planId === plan.id ? '<div class="plan-order-undo"><span>Plan order updated.</span><button class="text-command" data-ui-action="undo-plan-order">Undo</button></div>' : ''}
     <div class="ui-plan-list">
-      ${plan.items.map((item, index) => `<div class="ui-plan-row">
-        <span class="plan-order">${index + 1}</span>
+      ${plan.items.map((item, index) => {
+        const itemId = item.testCaseId || item.draftCaseId;
+        return `<div class="ui-plan-row" data-plan-item-id="${esc(itemId)}">
+        <div class="plan-order-control"><span class="plan-order">${index + 1}</span>${completed ? '' : `<button class="plan-drag-handle" draggable="true" data-plan-drag-id="${esc(itemId)}" title="Drag to reorder. Use arrow keys for keyboard reordering." aria-label="Reorder ${esc(item.title)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg>
+        </button>`}</div>
         <div><strong>${esc(item.title)}</strong><p>${esc(humanStatus(item.featureId))}${item.autoAdded ? ' · dependency added' : ''}</p></div>
         <span class="state-pill ${esc(item.status)}">${esc(humanStatus(item.status))}</span>
         <span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps` : 'Needs preparation'}</span>
         <div class="order-actions">
+          ${item.autoAdded ? `<button class="text-command" data-ui-action="explain-plan-item" data-id="${esc(item.testCaseId || item.draftCaseId || item.scenarioId)}">Why included?</button>` : ''}
           ${item.steps?.length ? `<button class="icon-command" title="Preview saved steps" data-ui-action="preview-plan-case" data-id="${esc(item.testCaseId || item.draftCaseId)}">›</button>` : ''}
-          ${completed ? '' : `<button class="icon-command" title="Move up" data-ui-action="move-plan-item" data-id="${esc(item.testCaseId || item.draftCaseId)}" data-direction="up" ${index === 0 ? 'disabled' : ''}>↑</button>
-          <button class="icon-command" title="Move down" data-ui-action="move-plan-item" data-id="${esc(item.testCaseId || item.draftCaseId)}" data-direction="down" ${index === plan.items.length - 1 ? 'disabled' : ''}>↓</button>`}
           ${editableLibraryPlan && !item.autoAdded ? `<button class="text-command danger" data-ui-action="remove-plan-item" data-id="${esc(item.testCaseId)}" ${explicitItemCount <= 1 ? 'disabled title="A plan requires at least one selected case"' : ''}>Remove</button>` : ''}
         </div>
-      </div>`).join('')}
+      </div>`; }).join('')}
     </div>`;
     primary.style.display = '';
     primary.disabled = plan.preparationStatus === 'preparing';
@@ -301,20 +304,80 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     await createLibraryPlan(selectedIds);
   }
 
-  async function movePlanItem(id, direction) {
+  function planOrderIds() {
+    return (state.activePlan?.items || []).map(item => item.testCaseId || item.draftCaseId);
+  }
+
+  function validatePlanOrder(ids) {
+    const positions = new Map(ids.map((id, index) => [id, index]));
+    const cases = new Map((state.library.testCases || []).map(testCase => [testCase.id, testCase]));
+    for (const id of ids) {
+      for (const dependencyId of cases.get(id)?.dependencies || []) {
+        if (positions.has(dependencyId) && positions.get(dependencyId) > positions.get(id)) {
+          return `${cases.get(dependencyId)?.title || dependencyId} must run before ${cases.get(id)?.title || id}.`;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function persistPlanOrder(ids, { offerUndo = true } = {}) {
     const plan = state.activePlan;
-    const ids = plan.items.map(item => item.testCaseId || item.draftCaseId);
-    const index = ids.indexOf(id);
-    const target = direction === 'up' ? index - 1 : index + 1;
-    if (index < 0 || target < 0 || target >= ids.length) return;
-    [ids[index], ids[target]] = [ids[target], ids[index]];
+    if (!plan || plan.status === 'completed') return;
+    const previousIds = planOrderIds();
+    if (ids.join('|') === previousIds.join('|')) return;
+    const validationError = validatePlanOrder(ids);
+    if (validationError) {
+      toast(validationError);
+      renderPlanBuilder();
+      return;
+    }
     try {
       const reordered = await request(`${base()}/plans/${encodeURIComponent(plan.id)}/order`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ testCaseIds: ids }),
       });
       state.activePlan = reordered;
+      state.orderUndo = offerUndo ? { planId: plan.id, ids: previousIds, token: Date.now() } : null;
       renderPlanBuilder();
-    } catch (error) { toast(error.message); }
+      onPlan(reordered, executionPlanFromStored(reordered), { navigate: false });
+      if (state.orderUndo) {
+        const token = state.orderUndo.token;
+        setTimeout(() => {
+          if (state.orderUndo?.token !== token) return;
+          state.orderUndo = null;
+          renderPlanBuilder();
+        }, 6000);
+      }
+    } catch (error) {
+      toast(error.message);
+      renderPlanBuilder();
+    }
+  }
+
+  async function movePlanItem(id, direction) {
+    const ids = planOrderIds();
+    const index = ids.indexOf(id);
+    const target = direction === 'up' ? index - 1 : index + 1;
+    if (index < 0 || target < 0 || target >= ids.length) return;
+    [ids[index], ids[target]] = [ids[target], ids[index]];
+    await persistPlanOrder(ids);
+  }
+
+  async function dropPlanItem(draggedId, targetRow, after) {
+    if (!draggedId || !targetRow) return;
+    const targetId = targetRow.dataset.planItemId;
+    if (!targetId || draggedId === targetId) return;
+    const ids = planOrderIds().filter(id => id !== draggedId);
+    let targetIndex = ids.indexOf(targetId);
+    if (targetIndex < 0) return;
+    if (after) targetIndex += 1;
+    ids.splice(targetIndex, 0, draggedId);
+    await persistPlanOrder(ids);
+  }
+
+  function clearPlanDragState() {
+    document.querySelectorAll('.ui-plan-row.dragging,.ui-plan-row.drag-before,.ui-plan-row.drag-after').forEach(row => row.classList.remove('dragging', 'drag-before', 'drag-after'));
+    state.draggedPlanItemId = null;
   }
 
   function renderSessions() {
@@ -367,7 +430,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     host.className = 'history-detail';
     host.innerHTML = `<div class="history-detail-head">
       <div><span class="state-pill ${status === 'success' ? 'verified' : 'review_required'}">${status === 'success' ? 'Passed' : 'Failed'}</span><h2>${esc(run.planName || 'UI test plan')}</h2><p>${esc(formatDate(run.completedAt || run.createdAt))} · ${esc(formatDuration(run.durationMs))}</p></div>
-      ${run.planId ? `<button class="btn ghost" data-ui-action="open-history-plan" data-id="${esc(run.id)}">View plan</button>` : ''}
+      <div class="history-detail-actions"><button class="btn ghost" data-ui-action="explain-history-run" data-id="${esc(run.id)}">Explain result</button>${run.planId ? `<button class="btn ghost" data-ui-action="open-history-plan" data-id="${esc(run.id)}">View plan</button>` : ''}</div>
     </div>
     <div class="history-summary-strip"><span><strong>${summary.total || run.results?.length || 0}</strong>Total</span><span class="passed"><strong>${summary.passed || 0}</strong>Passed</span><span class="failed"><strong>${summary.failed || 0}</strong>Failed</span><span class="healed"><strong>${summary.healed || 0}</strong>Healed</span></div>
     <div class="history-results">${(run.results || []).length ? run.results.map(result => {
@@ -375,7 +438,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return `<article class="history-result">
         <span class="history-status ${resultStatus}"></span>
         <div><strong>${esc(result.scenarioName || humanStatus(result.scenarioId || 'Scenario'))}</strong><p>${esc(result.featureName || result.featureId || result.layer || 'UI')}</p>${result.error ? `<div class="history-error">${esc(result.error)}</div>` : ''}${result.healCount ? `<div class="history-heal">Auto-healed ${result.healCount} time${result.healCount === 1 ? '' : 's'}${result.healing?.classification?.reason ? ` · ${esc(result.healing.classification.reason)}` : ''}</div>` : ''}</div>
-        <span class="history-outcome ${resultStatus}">${resultStatus === 'success' ? (result.healCount ? 'Review heal' : 'Passed') : 'Failed'}</span>
+        <div class="history-result-actions"><span class="history-outcome ${resultStatus}">${resultStatus === 'success' ? (result.healCount ? 'Review heal' : 'Passed') : 'Failed'}</span><button class="text-command" data-ui-action="explain-history-scenario" data-id="${esc(run.id)}" data-scenario-id="${esc(result.scenarioId || result.testCaseId)}" data-kind="${result.healCount ? 'heal' : 'scenario_result'}">${result.healCount ? 'Explain heal' : resultStatus === 'success' ? 'Explain result' : 'Explain failure'}</button></div>
       </article>`;
     }).join('') : '<div class="inline-empty">Detailed scenario results were not stored for this older run.</div>'}</div>`;
   }
@@ -392,6 +455,33 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     if (!plan) throw new Error('The immutable plan snapshot is unavailable for this older run.');
     plan = { ...plan, status: 'completed', preparationStatus: 'ready' };
     setActivePlan(plan);
+  }
+
+  async function openPlanById(planId) {
+    if (!planId) throw new Error('Plan details are unavailable for this run.');
+    const plan = await request(`${base()}/plans/${encodeURIComponent(planId)}`);
+    setActivePlan(plan, executionPlanFromStored(plan));
+  }
+
+  async function modifyPlanById(planId) {
+    if (!state.activePlan || state.activePlan.id !== planId) {
+      const plan = await request(`${base()}/plans/${encodeURIComponent(planId)}`);
+      setActivePlan(plan, executionPlanFromStored(plan), { navigate: false });
+    }
+    if (state.activePlan.status === 'completed') throw new Error('Completed plans are read-only. Create a new plan version to change the selection.');
+    modifyPlanSelection();
+  }
+
+  async function runPlanById(planId) {
+    const plan = await request(`${base()}/plans/${encodeURIComponent(planId)}`);
+    const executionPlan = executionPlanFromStored(plan);
+    setActivePlan(plan, executionPlan, { navigate: false });
+    if (plan.preparationStatus !== 'ready') {
+      onNavigate('plan');
+      toast('Review and prepare this plan before running it again.');
+      return;
+    }
+    onRun(executionPlan);
   }
 
   function handleRunState(run) {
@@ -430,15 +520,33 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     const artifacts = session.artifacts || [];
     const questions = session.clarificationQuestions || [];
+    const existingFeatureId = session.featureTarget?.mode === 'existing' ? session.featureTarget.id : '';
+    const newFeatureName = session.featureTarget?.mode === 'new' ? session.featureTarget.name : '';
+    const featureOptions = (state.library.features || []).map(feature => `<option value="${attr(feature.id)}" ${feature.id === existingFeatureId ? 'selected' : ''}>${esc(feature.name)}</option>`).join('');
+    const contextReady = session.goal?.trim().length >= 12 || session.conversation?.some(message => message.role === 'user' && message.text?.trim().length >= 20);
+    const currentStage = session.runIds?.length ? 'run' : session.planId ? 'plan' : session.draftCases?.length ? 'cases' : 'context';
+    const stages = [['context','Context'],['cases','Cases'],['plan','Plan'],['run','Run'],['promote','Promote']];
+    const currentStageIndex = stages.findIndex(([id]) => id === currentStage);
     host.className = 'session-detail';
     host.innerHTML = `<div class="session-detail-head">
-      <div><span class="eyebrow">${esc(humanStatus(session.status))} session</span><h2>${esc(session.title)}</h2><p>${esc(session.goal)}</p></div>
-      <div class="session-head-actions">${session.status === 'active' ? '<button class="btn ghost" data-ui-action="complete-session">Complete</button>' : ''}${session.status !== 'archived' ? '<button class="btn ghost" data-ui-action="archive-session">Archive</button>' : '<button class="btn danger" data-ui-action="delete-session">Delete</button>'}</div>
+      <div><span class="eyebrow">${esc(humanStatus(session.status))} session</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Describe the new behavior in chat or complete the session context below.')}</p></div>
+      <div class="session-head-actions"><button class="btn ghost" data-ui-action="discuss-session">Discuss</button>${session.status === 'active' ? '<button class="btn ghost" data-ui-action="complete-session">Complete</button>' : ''}${session.status !== 'archived' ? '<button class="btn ghost" data-ui-action="archive-session">Archive</button>' : '<button class="btn danger" data-ui-action="delete-session">Delete</button>'}</div>
     </div>
-    <div class="session-context-strip"><span>Target</span><strong>${esc(session.targetUrl || getApp()?.baseUrl || 'Application default')}</strong><span>Feature</span><strong>${esc(session.featureTarget?.id || session.featureTarget?.name || 'New feature')}</strong></div>
-    <section class="session-section">
+    <div class="session-stage-strip">${stages.map(([id, label], index) => `<span class="${index < currentStageIndex ? 'complete' : index === currentStageIndex ? 'active' : ''}"><i>${index + 1}</i>${label}</span>`).join('')}</div>
+    <form id="session-context-form" class="session-context-editor">
+      <div class="session-context-heading"><div><h3>Session context</h3><p>Chat and documents provide evidence; these fields keep the testing objective explicit.</p></div><span class="context-readiness ${contextReady ? 'ready' : ''}">${contextReady ? 'Context available' : 'Needs context'}</span></div>
+      <div class="session-context-fields">
+        <label>Session title<input name="title" maxlength="100" required value="${attr(session.title)}" placeholder="Project permissions"></label>
+        <label>Feature<select name="featureId"><option value="">Create a new feature</option>${featureOptions}</select></label>
+        <label class="session-goal-field">Testing goal<textarea name="goal" rows="3" maxlength="2000" placeholder="Describe the behavior and observable outcome QA should validate.">${esc(session.goal || '')}</textarea></label>
+        <label data-new-feature-field>New feature name<input name="featureName" maxlength="80" value="${attr(newFeatureName)}" placeholder="Permissions"></label>
+        <label>Target URL override <span class="optional">optional</span><input name="targetUrl" type="url" value="${attr(session.targetUrl || '')}" placeholder="${attr(getApp()?.baseUrl || 'https://staging.example.com/feature')}"></label>
+      </div>
+      <div class="session-context-footer"><span>Changes stay private to this feature session.</span><button class="btn primary" type="submit">Save context</button></div>
+    </form>
+    <section class="session-section session-upload-dropzone">
       <div class="session-section-head"><div><h3>Source material</h3><p>Requirements and test cases used only inside this session.</p></div><label class="btn ghost upload-button">Add files<input id="session-add-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json"></label></div>
-      <div class="artifact-list">${artifacts.length ? artifacts.map(artifact => `<div class="artifact-row"><span class="artifact-type">${esc(artifact.extension.slice(1).toUpperCase())}</span><strong>${esc(artifact.name)}</strong><span>${Math.ceil(artifact.size / 1024)} KB</span><span class="extraction ${esc(artifact.extractionStatus)}">${esc(humanStatus(artifact.extractionStatus))}</span></div>`).join('') : '<div class="inline-empty">No source documents attached.</div>'}</div>
+      <div class="artifact-list">${artifacts.length ? artifacts.map(artifact => `<div class="artifact-row"><span class="artifact-type">${esc(artifact.extension.slice(1).toUpperCase())}</span><strong>${esc(artifact.name)}</strong><span>${Math.ceil(artifact.size / 1024)} KB</span><span class="extraction ${esc(artifact.extractionStatus)}">${esc(humanStatus(artifact.extractionStatus))}</span></div>`).join('') : '<div class="inline-empty">Drop requirements here, attach them in chat, or use Add files.</div>'}</div>
     </section>
     <section class="session-section">
       <div class="session-section-head"><div><h3>Proposed test cases</h3><p>Analysis runs only when you request it. Nothing here is in the permanent library.</p></div><button class="btn primary" data-ui-action="analyze-session" ${session.analysisStatus === 'analyzing' ? 'disabled' : ''}>${session.analysisStatus === 'analyzing' ? 'Analyzing...' : 'Analyze context'}</button></div>
@@ -447,6 +555,25 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       ${session.draftCases?.length ? `<div class="draft-actions"><button class="btn ghost" data-ui-action="save-draft-cases">Save edits</button><span>Selected cases can be tested temporarily or promoted explicitly.</span><button class="btn ghost" data-ui-action="promote-drafts">Promote selected</button><button class="btn primary" data-ui-action="create-session-plan">Create test plan</button></div>` : ''}
     </section>`;
     document.getElementById('session-add-files')?.addEventListener('change', event => uploadFiles(session.id, event.target.files));
+    const featureSelect = host.querySelector('[name="featureId"]');
+    const newFeatureField = host.querySelector('[data-new-feature-field]');
+    const updateNewFeatureVisibility = () => { newFeatureField.hidden = !!featureSelect.value; };
+    featureSelect.addEventListener('change', updateNewFeatureVisibility);
+    updateNewFeatureVisibility();
+  }
+
+  async function saveSessionContext(form) {
+    if (!state.activeSession) return;
+    const fields = new FormData(form);
+    const payload = Object.fromEntries(['title', 'goal', 'featureId', 'featureName', 'targetUrl'].map(key => [key, fields.get(key) || '']));
+    const updated = await request(`${base()}/sessions/${state.activeSession.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    state.activeSession = { ...updated, artifacts: state.activeSession.artifacts };
+    await loadSessions();
+    renderSessionDetail();
+    onSessionConversation(state.activeSession);
+    toast('Session context saved.');
   }
 
   function collectDraftCases() {
@@ -509,19 +636,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     toast(`${result.testCases.length} test case${result.testCases.length === 1 ? '' : 's'} promoted as Draft.`);
   }
 
-  async function submitNewSession(form) {
-    const fields = new FormData(form);
-    const payload = Object.fromEntries(['title', 'goal', 'featureId', 'featureName', 'targetUrl'].map(key => [key, fields.get(key) || '']));
-    const files = fields.getAll('files').filter(file => file.size);
+  async function createDraftSession() {
     const session = await request(`${base()}/sessions`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ draft: true }),
     });
-    if (files.length) await uploadFiles(session.id, files);
     await loadSessions();
-    document.getElementById('new-session-dialog').close();
-    form.reset();
     onNavigate('sessions');
     await openSession(session.id);
+    onDiscuss(state.activeSession);
   }
 
   async function loadSessions() {
@@ -539,8 +661,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   async function handleAction(button) {
     const action = button.dataset.uiAction;
     try {
-      if (action === 'open-new-session') document.getElementById('new-session-dialog').showModal();
-      else if (action === 'close-new-session') document.getElementById('new-session-dialog').close();
+      if (action === 'open-new-session') await createDraftSession();
       else if (action === 'close-preview') clearPreviewAction();
       else if (action === 'clear-selection') { state.selectedCases.clear(); state.editingPlan = false; renderLibrary(); }
       else if (action === 'create-library-plan') await createLibraryPlan();
@@ -568,10 +689,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           onStateChange();
         }
       }
+      else if (action === 'explain-plan-item' && state.activePlan) onExplain({ type: 'plan', planId: state.activePlan.id, scenarioId: button.dataset.id });
       else if (action === 'modify-plan-selection') modifyPlanSelection();
       else if (action === 'remove-plan-item') await removePlanItem(button.dataset.id);
       else if (action === 'open-history-run') await openHistoryRun(button.dataset.id);
       else if (action === 'open-history-plan') await openHistoryPlan(button.dataset.id);
+      else if (action === 'explain-history-run') onExplain({ type: 'run', runId: button.dataset.id });
+      else if (action === 'explain-history-scenario') onExplain({ type: button.dataset.kind || 'scenario_result', runId: button.dataset.id, scenarioId: button.dataset.scenarioId });
+      else if (action === 'discuss-session' && state.activeSession) onDiscuss(state.activeSession);
       else if (action === 'approve-heal') await approveHeal(button.dataset.id);
       else if (action === 'filter-sessions') { state.sessionFilter = button.dataset.status; renderSessions(); }
       else if (action === 'open-session') await openSession(button.dataset.id);
@@ -596,7 +721,11 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         if (state.activePlan?.preparationStatus === 'ready') onRun(executionPlanFromStored(state.activePlan));
         else sendCommand('prepare_ui_plan', { planId: state.activePlan?.id });
       }
-      else if (action === 'move-plan-item') await movePlanItem(button.dataset.id, button.dataset.direction);
+      else if (action === 'undo-plan-order' && state.orderUndo) {
+        const previous = state.orderUndo.ids;
+        state.orderUndo = null;
+        await persistPlanOrder(previous, { offerUndo: false });
+      }
     } catch (error) { toast(error.message); }
   }
 
@@ -611,6 +740,94 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       renderSelectionBar();
     }
   });
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'session-context-form') return;
+    event.preventDefault();
+    saveSessionContext(event.target).catch(error => toast(error.message));
+  });
+  document.addEventListener('keydown', event => {
+    const handle = event.target.closest('[data-plan-drag-id]');
+    if (!handle || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    movePlanItem(handle.dataset.planDragId, event.key === 'ArrowUp' ? 'up' : 'down').catch(error => toast(error.message));
+  });
+  document.addEventListener('dragstart', event => {
+    const handle = event.target.closest('[data-plan-drag-id]');
+    if (!handle || state.activePlan?.status === 'completed') return;
+    state.draggedPlanItemId = handle.dataset.planDragId;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', state.draggedPlanItemId);
+    requestAnimationFrame(() => handle.closest('.ui-plan-row')?.classList.add('dragging'));
+  });
+  document.addEventListener('dragover', event => {
+    const row = event.target.closest('.ui-plan-row[data-plan-item-id]');
+    if (!row || state.activePlan?.status === 'completed') return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    const draggedId = state.draggedPlanItemId || event.dataTransfer.getData('text/plain');
+    if (!draggedId || row.dataset.planItemId === draggedId) return;
+    document.querySelectorAll('.ui-plan-row.drag-before,.ui-plan-row.drag-after').forEach(item => item.classList.remove('drag-before', 'drag-after'));
+    row.classList.add(event.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2 ? 'drag-after' : 'drag-before');
+  });
+  document.addEventListener('drop', event => {
+    const row = event.target.closest('.ui-plan-row[data-plan-item-id]');
+    if (!row) return;
+    event.preventDefault();
+    const draggedId = state.draggedPlanItemId || event.dataTransfer.getData('text/plain');
+    if (!draggedId) return;
+    const after = row.classList.contains('drag-after');
+    clearPlanDragState();
+    dropPlanItem(draggedId, row, after).catch(error => toast(error.message));
+  });
+  document.addEventListener('dragend', clearPlanDragState);
+
+  let touchPlanDrag = null;
+  document.addEventListener('pointerdown', event => {
+    const handle = event.target.closest('[data-plan-drag-id]');
+    if (!handle || event.pointerType === 'mouse' || state.activePlan?.status === 'completed') return;
+    touchPlanDrag = { id: handle.dataset.planDragId, startY: event.clientY, active: false };
+    handle.setPointerCapture?.(event.pointerId);
+  });
+  document.addEventListener('pointermove', event => {
+    if (!touchPlanDrag) return;
+    if (!touchPlanDrag.active && Math.abs(event.clientY - touchPlanDrag.startY) < 6) return;
+    event.preventDefault();
+    touchPlanDrag.active = true;
+    state.draggedPlanItemId = touchPlanDrag.id;
+    document.querySelector(`.ui-plan-row[data-plan-item-id="${CSS.escape(touchPlanDrag.id)}"]`)?.classList.add('dragging');
+    const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('.ui-plan-row[data-plan-item-id]');
+    document.querySelectorAll('.ui-plan-row.drag-before,.ui-plan-row.drag-after').forEach(item => item.classList.remove('drag-before', 'drag-after'));
+    if (row && row.dataset.planItemId !== touchPlanDrag.id) row.classList.add(event.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2 ? 'drag-after' : 'drag-before');
+  }, { passive: false });
+  document.addEventListener('pointerup', event => {
+    if (!touchPlanDrag) return;
+    const drag = touchPlanDrag;
+    touchPlanDrag = null;
+    if (!drag.active) return;
+    const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('.ui-plan-row[data-plan-item-id]')
+      || document.querySelector('.ui-plan-row.drag-before,.ui-plan-row.drag-after');
+    const after = row?.classList.contains('drag-after');
+    clearPlanDragState();
+    if (row) dropPlanItem(drag.id, row, after).catch(error => toast(error.message));
+  });
+  document.addEventListener('pointercancel', () => { touchPlanDrag = null; clearPlanDragState(); });
+  document.addEventListener('dragover', event => {
+    const dropzone = event.target.closest('.session-upload-dropzone');
+    if (!dropzone || !event.dataTransfer?.types?.includes('Files')) return;
+    event.preventDefault();
+    dropzone.classList.add('file-drag-active');
+  });
+  document.addEventListener('dragleave', event => {
+    const dropzone = event.target.closest('.session-upload-dropzone');
+    if (dropzone && !dropzone.contains(event.relatedTarget)) dropzone.classList.remove('file-drag-active');
+  });
+  document.addEventListener('drop', event => {
+    const dropzone = event.target.closest('.session-upload-dropzone');
+    if (!dropzone || !event.dataTransfer?.files?.length || !state.activeSession) return;
+    event.preventDefault();
+    dropzone.classList.remove('file-drag-active');
+    uploadFiles(state.activeSession.id, event.dataTransfer.files).catch(error => toast(error.message));
+  });
   document.getElementById('library-search')?.addEventListener('input', renderLibrary);
   document.getElementById('library-status-filter')?.addEventListener('change', renderLibrary);
   document.getElementById('library-readiness-filter')?.addEventListener('change', renderLibrary);
@@ -620,7 +837,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     historySearchTimer = setTimeout(() => loadRunHistory().catch(error => toast(error.message)), 180);
   });
   document.getElementById('run-history-status')?.addEventListener('change', () => loadRunHistory().catch(error => toast(error.message)));
-  document.getElementById('new-session-form')?.addEventListener('submit', event => { event.preventDefault(); submitNewSession(event.currentTarget).catch(error => toast(error.message)); });
 
   function handleEvent(type, data) {
     if (type === 'ui_library_state') {
@@ -664,10 +880,22 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     getActiveSessionId: () => state.workspace === 'feature_sessions' ? state.activeSession?.id || null : null,
     getEditingPlanId: () => state.editingPlan ? state.activePlan?.id || null : null,
     getPreviewCaseId: () => state.previewedCaseId,
+    approveHealById: approveHeal,
     handleRunState,
     handleEvent,
     loadRunHistory,
+    modifyPlanById,
+    openPlanById,
     refresh,
+    runPlanById,
+    analyzeActiveSession() {
+      if (!state.activeSession) throw new Error('Open a feature session before analyzing context.');
+      sendCommand('analyze_feature_session', { sessionId: state.activeSession.id });
+    },
+    uploadActiveSessionFiles(files) {
+      if (!state.activeSession) throw new Error('Open a feature session before attaching files.');
+      return uploadFiles(state.activeSession.id, files);
+    },
     setWorkspace(workspace) {
       state.workspace = workspace;
       if (workspace !== 'feature_sessions' && state.activeSession) onSessionConversation(null);

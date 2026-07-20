@@ -9,5 +9,9 @@ export function sendWorkspaceState(send, ws, rootState, app, getWorkspace) {
     lastRun: workspace.lastRun || null,
     activeRun: workspace.activeRun || null,
     pendingScenarioSaves: workspace.pendingScenarioSaves || [],
+    assistantState: {
+      activeContextKey: workspace.activeAssistantContextKey || null,
+      threads: workspace.assistantThreads || {},
+    },
   });
 }

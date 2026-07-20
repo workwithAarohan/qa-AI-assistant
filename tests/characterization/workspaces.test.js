@@ -12,8 +12,10 @@ test('workspace store isolates state by application and restores sessions', () =
   const second = store.getWorkspace(root, 'two');
   first.currentPlan = { feature: 'one' };
   first.activeRun = { id: 'run-one', status: 'running' };
+  first.assistantThreads['run:one'] = { messages: [{ role: 'assistant' }] };
   assert.equal(second.currentPlan, null);
   assert.equal(second.activeRun, null);
+  assert.deepEqual(second.assistantThreads, {});
 
   const restored = store.attachSession({}, 'session-1', root);
   assert.equal(store.getWorkspace(restored, 'one').currentPlan.feature, 'one');

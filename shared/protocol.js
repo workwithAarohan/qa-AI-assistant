@@ -14,6 +14,7 @@ export const COMMANDS = Object.freeze({
   PREPARE_UI_PLAN: 'prepare_ui_plan',
   ANALYZE_FEATURE_SESSION: 'analyze_feature_session',
   FEATURE_SESSION_CHAT: 'feature_session_chat',
+  EXPLAIN_CONTEXT: 'explain_context',
 });
 
 export const EVENTS = Object.freeze({
@@ -43,4 +44,7 @@ export const EVENTS = Object.freeze({
   UI_RUN_STATE: 'ui_run_state',
   FEATURE_SESSION_STATE: 'feature_session_state',
   UI_TESTING_ERROR: 'ui_testing_error',
+  EXPLANATION_FACTS: 'explanation_facts',
+  EXPLANATION_RESULT: 'explanation_result',
+  EXPLANATION_FALLBACK: 'explanation_fallback',
 });

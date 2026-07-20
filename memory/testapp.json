@@ -1,7 +1,11 @@
 {
   "login__valid_login": {
+    "id": "valid_login",
     "module": "login",
     "scenario": "valid_login",
+    "testCaseId": "login__valid_login",
+    "version": 1,
+    "definitionHash": "2bba9e35118fb4328d3ddf60070680432f9be3f1baad363c65288665b9c2d1e4",
     "steps": [
       {
         "action": "navigate",
@@ -26,11 +30,15 @@
         "value": "http://localhost:4000/dashboard"
       }
     ],
-    "savedAt": "2026-05-04T09:28:15.556Z"
+    "savedAt": "2026-07-20T05:21:05.333Z"
   },
   "login__invalid_password": {
+    "id": "invalid_password",
     "module": "login",
     "scenario": "invalid_password",
+    "testCaseId": "login__invalid_password",
+    "version": 1,
+    "definitionHash": "a171bb4438bfd79ac1313d3d243ccbff05e5f2313bfaaa85095fc0e89278e253",
     "steps": [
       {
         "action": "navigate",
@@ -55,7 +63,7 @@
         "selector": "#error"
       }
     ],
-    "savedAt": "2026-05-04T09:28:20.410Z"
+    "savedAt": "2026-07-20T05:21:07.746Z"
   },
   "dashboard__dashboard_loads": {
     "id": "dashboard_loads",
@@ -104,7 +112,7 @@
         "selector": "#welcome-msg"
       }
     ],
-    "savedAt": "2026-07-19T22:50:32.590Z"
+    "savedAt": "2026-07-20T08:33:42.333Z"
   },
   "dashboard__navigate_to_projects": {
     "id": "navigate_to_projects",
@@ -147,12 +155,15 @@
         "value": "http://localhost:4000/projects"
       }
     ],
-    "savedAt": "2026-07-19T22:50:36.174Z"
+    "savedAt": "2026-07-20T05:21:02.880Z"
   },
   "navigation__full_login_flow": {
     "id": "full_login_flow",
     "module": "navigation",
     "scenario": "full_login_flow",
+    "testCaseId": "navigation__full_login_flow",
+    "version": 1,
+    "definitionHash": "24d5702c0abdb7cba03d31390267aa7307ff50de0f578f97a0547b4ce185aa03",
     "steps": [
       {
         "action": "navigate",
@@ -201,12 +212,15 @@
         "value": "Projects"
       }
     ],
-    "savedAt": "2026-05-02T17:19:21.193Z"
+    "savedAt": "2026-07-20T05:21:14.747Z"
   },
   "navigation__logout_flow": {
     "id": "logout_flow",
     "module": "navigation",
     "scenario": "logout_flow",
+    "testCaseId": "navigation__logout_flow",
+    "version": 1,
+    "definitionHash": "ebf6dac2897e0c7dc986d6320ca6ee14735e2cda3c373117e1f145abcd05000a",
     "steps": [
       {
         "action": "navigate",
@@ -249,12 +263,15 @@
         "selector": "#username"
       }
     ],
-    "savedAt": "2026-05-02T17:19:25.633Z"
+    "savedAt": "2026-07-20T05:21:18.411Z"
   },
   "profile__view_profile": {
     "id": "view_profile",
     "module": "profile",
     "scenario": "view_profile",
+    "testCaseId": "profile__view_profile",
+    "version": 1,
+    "definitionHash": "ce64d48b03fbbeba1a860231f16fd5049f87944aeef8617340523ab01781bcf6",
     "steps": [
       {
         "action": "navigate",
@@ -290,12 +307,15 @@
         "selector": "#profile-name"
       }
     ],
-    "savedAt": "2026-04-21T04:00:36.626Z"
+    "savedAt": "2026-07-20T05:21:23.269Z"
   },
   "profile__save_profile": {
     "id": "save_profile",
     "module": "profile",
     "scenario": "save_profile",
+    "testCaseId": "profile__save_profile",
+    "version": 1,
+    "definitionHash": "bfd1bd4255ee105082c1e5228b1d1ce8918eb948a70108f3f06863ede826c1bb",
     "steps": [
       {
         "action": "navigate",
@@ -336,12 +356,15 @@
         "selector": "#save-msg"
       }
     ],
-    "savedAt": "2026-04-21T04:00:40.909Z"
+    "savedAt": "2026-07-20T05:21:26.862Z"
   },
   "projects__create_project": {
     "id": "create_project",
     "module": "projects",
     "scenario": "create_project",
+    "testCaseId": "projects__create_project",
+    "version": 1,
+    "definitionHash": "b6a4e4a263dd1d7d8a5cf38451b6359e154a7be9f527e4846cc2ac39de97cce5",
     "steps": [
       {
         "action": "navigate",
@@ -386,12 +409,15 @@
         "selector": "#success-msg"
       }
     ],
-    "savedAt": "2026-04-21T03:08:42.970Z"
+    "savedAt": "2026-07-20T05:21:30.431Z"
   },
   "projects__cancel_modal": {
     "id": "cancel_modal",
     "module": "projects",
     "scenario": "cancel_modal",
+    "testCaseId": "projects__cancel_modal",
+    "version": 1,
+    "definitionHash": "88082511bd6c0679b9f35931a43a07edff26f8726ad59a86c7b0dcd43a8605bc",
     "steps": [
       {
         "action": "navigate",
@@ -431,7 +457,7 @@
         "selector": "#new-project-btn"
       }
     ],
-    "savedAt": "2026-04-21T04:00:48.988Z"
+    "savedAt": "2026-07-20T05:21:33.980Z"
   },
   "dataapp-tables__table_loads": {
     "id": "table_loads",
@@ -723,10 +749,12 @@
     "savedAt": "2026-05-01T00:00:00.000Z"
   },
   "login__empty_fields": {
+    "id": "empty_fields",
     "module": "login",
     "scenario": "empty_fields",
-    "name": "Empty Fields",
-    "description": "Submit login form without filling any fields and verify the error message appears.",
+    "testCaseId": "login__empty_fields",
+    "version": 1,
+    "definitionHash": "61c56df07b0059b6c8213c1c626ff9d7a89d9e7ea325cb466a7028d8e37c1783",
     "steps": [
       {
         "action": "navigate",
@@ -741,6 +769,6 @@
         "selector": "#error"
       }
     ],
-    "savedAt": "2026-06-05T11:26:17.784Z"
+    "savedAt": "2026-07-20T05:21:10.115Z"
   }
 }
