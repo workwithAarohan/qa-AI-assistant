@@ -459,7 +459,7 @@ function restoreWorkspaceState(state = {}) {
     : (local.pendingTemporarySavePrompt || null);
   const localAssistant = local.assistant || {};
   assistantOpen = !!localAssistant.open;
-  assistantBadge = localAssistant.statusBadge || null;
+  assistantBadge = localAssistant.statusBadge?.type === 'plan' ? null : (localAssistant.statusBadge || null);
   assistantThreads = { ...(localAssistant.threads || {}), ...(state.assistantState?.threads || {}) };
   assistantViewedContexts = new Set(localAssistant.viewedContexts || []);
   activeAssistantContextKey = state.assistantState?.activeContextKey || localAssistant.activeContextKey || null;
@@ -975,6 +975,7 @@ function removeTyping() { document.getElementById('typing-wrap')?.remove(); }
 
 // ── Execution panel ───────────────────────────────────────────────────────────
 function onExecStart({ module, scenario, app, runner }) {
+  clearExecutionOutput();
   if (!uiTesting?.isFeatureSessionPlanId?.(activeUiRun?.planId)) switchWorkspaceTab('runs');
   activeExecutionRunner = runner || null;
   document.getElementById('exec-scenario-name').textContent = `${module} / ${scenario}`;
@@ -1734,20 +1735,36 @@ function setAgentState(state) {
 }
 function resetExec() {
   switchWorkspaceTab('runs');
+  clearExecutionOutput();
+  document.getElementById('exec-scenario-name').textContent='Running...';
+  document.getElementById('exec-state-badge').className='running'; document.getElementById('exec-state-badge').textContent='running';
+}
+
+function clearExecutionOutput() {
   const previewRunButton = document.getElementById('preview-run-btn');
   if (previewRunButton) previewRunButton.hidden = true;
   resetApiConsole();
+  activeExecutionRunner = null;
   previewedScenarioKey = null;
+  allScenarioData = [];
+  lastReportData = null;
+  currentTab = 'all';
+  planLayerStates = {};
+  planScenarioStates = {};
   document.getElementById('plan-section').style.display='none';
   document.getElementById('plan-title').textContent='What will run';
+  document.getElementById('plan-spin').style.display='none';
   document.getElementById('quick-chips').style.display='none';
   document.getElementById('plan-inner').innerHTML='';
   document.getElementById('plan-cnt').textContent='0 steps';
   document.getElementById('stats-bar').style.display='none';
-  document.getElementById('exec-scenario-name').textContent='Running...';
-  document.getElementById('exec-state-badge').className='running'; document.getElementById('exec-state-badge').textContent='running';
+  document.getElementById('explain-result-btn').hidden = true;
+  document.getElementById('log-stream').innerHTML='';
+  for (const id of ['m-total', 'm-pass', 'm-fail', 'm-skip', 'm-heal']) document.getElementById(id).textContent = '0';
   hideHealCard(); pendingDiff=null;
   if(document.getElementById('drawer').classList.contains('open'))closeDrawer();
+  setAssistantBadge(null);
+  hideAssistantNotification();
 }
 function updateChatPlaceholder(mode='idle') {
   const input = document.getElementById('chat-input');
@@ -1773,7 +1790,6 @@ function showUiLibraryPlan(plan, executionPlan) {
   document.getElementById('pw-title').textContent = plan.name;
   document.getElementById('pw-sub').textContent = `${plan.items.length} selected UI test case${plan.items.length === 1 ? '' : 's'} · ${plan.preparationStatus.replace(/_/g, ' ')}`;
   document.getElementById('ui-plan-explain').hidden = !plan.id;
-  if (plan.id && plan.preparationStatus === 'ready' && plan.status !== 'completed') setAssistantBadge('plan', { type: 'plan', planId: plan.id });
   updateJourneyNavigation();
 }
 

@@ -49,8 +49,8 @@ try {
   if (!await page.locator('[data-ui-action="remove-plan-item"]').count()) throw new Error('Plan rows do not expose removal controls');
   if (await page.locator('[data-ui-action="move-plan-item"]').count()) throw new Error('Plan rows still expose arrow ordering controls');
   if (await page.locator('[data-plan-drag-id]').count() !== 2) throw new Error('Plan rows do not expose drag handles');
-  if (!await page.locator('#assistant-ready-callout').isVisible()) throw new Error('Prepared plan did not show a readiness notification');
-  if (!/Plan ready/i.test(await page.locator('#assistant-ready-callout').innerText())) throw new Error('Plan readiness notification is unclear');
+  if (await page.locator('#assistant-ready-callout').isVisible()) throw new Error('Plan creation triggered the contextual assistant notification');
+  if (!await page.locator('#assistant-panel').isHidden()) throw new Error('Plan creation opened the contextual assistant');
   const originalFirstPlanItem = await page.locator('.ui-plan-row').first().getAttribute('data-plan-item-id');
   await page.locator('[data-plan-drag-id]').first().press('ArrowDown');
   await page.waitForFunction(id => document.querySelector('.ui-plan-row')?.dataset.planItemId !== id, originalFirstPlanItem);
