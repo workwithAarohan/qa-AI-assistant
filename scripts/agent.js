@@ -14,7 +14,7 @@ import path from 'path';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { IDENTITY_ANCHOR } from './guard.js';
 import { generate as llmGenerate } from './llm.js';
-import { canonicalUiAction, uiActionPromptList } from '../shared/ui-actions.js';
+import { normalizeGeneratedUiAction, uiActionPromptList } from '../shared/ui-actions.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -588,7 +588,7 @@ function getFallbackSteps(scenario, baseUrl) {
 }
 
 function normalizeGeneratedAction(action) {
-  return canonicalUiAction(action) || action;
+  return normalizeGeneratedUiAction(action);
 }
 
 function normalizeGeneratedStep(step = {}) {
@@ -607,7 +607,11 @@ function normalizeGeneratedStep(step = {}) {
 
 export async function generateAllScenarioSteps(scenarios, docContext = '', browserContext = '', baseUrl = '', validationFeedback = '') {
   const scenarioList = scenarios
-    .map((s, i) => `${i + 1}. id: "${s.id}" — ${s.name}: ${s.description || '(no description)'}`)
+    .map((s, i) => `${i + 1}. id: "${s.id}"
+   Name: ${s.name}
+   Objective: ${s.objective || s.description || '(no description)'}
+   Preconditions: ${(s.preconditions || []).join('; ') || '(none)'}
+   Expected results: ${(s.expectedResults || []).join('; ') || '(none)'}`)
     .join('\n');
 
   const hasDoc = docContext && docContext.trim().length > 20;
@@ -633,14 +637,18 @@ Base URL: ${baseUrl || 'http://localhost:4000'}
 	## Rules
 	- ALWAYS generate steps — never return empty steps array
 	- Minimum 3 steps per scenario: navigate → interact → assert
-	- Use ONLY these action strings: ${uiActionPromptList()}
-	- Never output Playwright API names or invented aliases as actions. Do NOT use "page.goto", "page.click", "locator.click", "getByRole", "getByText", "expectText", "verifyText", or "checkText" as action values.
-	- For navigation, output exactly: { "action": "navigate", "value": "<absolute-or-relative-url>" }
-	- For clicks/assertions/typing, put CSS or Playwright text selectors in "selector"; do not put selectors in "action".
-	- To check that an element contains text, output exactly: { "action": "assertText", "selector": "<selector>", "value": "<expected text>" }
-	- Use selectors from documentation when available
-- Use element ids from DOM snapshot when docs missing
-- When both missing: use getByText(), getByRole(), or common patterns below
+		- Use ONLY these exact, case-sensitive action strings: ${uiActionPromptList()}
+		- Never output Playwright API names or invented aliases as actions. Do NOT use "page.goto", "page.click", "locator.click", "getByRole", "getByText", "expectText", "verifyText", or "checkText" as action values.
+		- For navigation, output exactly: { "action": "navigate", "value": "<absolute-or-relative-url>" }
+		- For clicks/assertions/typing, put CSS or Playwright text selectors in "selector"; do not put selectors in "action".
+		- To check that an element contains text, output exactly: { "action": "assertText", "selector": "<selector>", "value": "<expected text>" }
+		- Action field requirements: navigate/expectUrl need value; click/expect need selector; type/fill/select/assertText need selector and value.
+		- An expectUrl value must be an absolute URL or a path beginning with "/". Never use heading text as an expectUrl value.
+		- An assertText selector must be the element that actually renders the expected text. Error/success feedback must target its documented message element, never a data table or unrelated container.
+		- Build the interaction sequence from the stated preconditions. Do not enter a value that contradicts the expected result.
+		- Use selectors from documentation when available
+	- Use element ids from DOM snapshot when docs missing
+	- When both are missing, use valid selector strings such as text=Submit, role=button[name="Submit"], or the common CSS patterns below. Never put selector APIs in action.
 - Fallback selectors: th:has-text("Column"), input[placeholder*="hint"], button:has-text("Action")
 - Common patterns for "sort": click column header → verify tbody reordered
 - Common patterns for "filter": type in search input → verify row count changes

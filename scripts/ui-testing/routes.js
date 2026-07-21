@@ -86,6 +86,13 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
     res.status(201).json({ artifacts });
   }));
 
+  router.delete('/sessions/:sessionId/artifacts/:artifactId', (req, res) => {
+    const app = appContext(req);
+    const artifact = repository.removeArtifact(app.id, req.params.sessionId, req.params.artifactId);
+    if (!artifact) return res.status(404).json({ error: 'Source document not found.' });
+    res.json({ deleted: true, artifactId: artifact.id });
+  });
+
   router.post('/sessions/:sessionId/analyze', asyncRoute(async (req, res) => {
     const app = appContext(req);
     res.json(await featureSessionService.analyze(app.id, req.params.sessionId));

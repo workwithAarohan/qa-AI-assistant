@@ -202,7 +202,9 @@ An active-run bar remains visible when QA navigates to Feature Sessions or Run H
 
 The Test Library is the canonical reusable-case view. Imported memory steps are considered execution-ready only when they satisfy the strict action contract; cached steps do not imply that a test case is Verified.
 
-Feature Test Sessions isolate new work from regression coverage. Creating one opens a private draft and scoped chat immediately instead of presenting a modal. QA can describe the behavior conversationally, attach or drop private source files in chat, and maintain explicit title, goal, feature, and target URL fields in the session workspace. Proposed cases, plans, runs, and promotion remain structured review steps. Analysis starts only when QA selects **Analyze context**, and promotion is always explicit and creates Draft library cases.
+Feature Test Sessions isolate new work from regression coverage. Creating one opens a private draft and scoped chat immediately instead of presenting a modal. QA can describe the behavior conversationally, attach or drop private source files in chat, and maintain explicit title, goal, and feature fields in the session workspace. Context, Cases, Plan, Run, and Promote are separate stage views with their own controls and persisted position. Analysis starts only when QA selects **Analyze context**, and promotion is always explicit and creates Draft library cases.
+
+A complete local experiment is available in `feature-session-samples/`. Create a new TestApp session for **Team invitations** and attach both `team-invitations-requirements.md` and `team-invitations-test-data.csv`. The feature itself is available at `/team`. Feature Sessions are locked to the selected application's configured environment; they do not accept URL overrides. Analyze creates session-only draft cases, and they enter the Test Library only after QA explicitly promotes them.
 
 ## Contextual QA Assistant
 

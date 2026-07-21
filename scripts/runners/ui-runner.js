@@ -16,6 +16,9 @@
  * }
  */
 
+import { resolveApplicationUrl } from '../../shared/app-url.js';
+import { canonicalUiAction } from '../../shared/ui-actions.js';
+
 export const RUNNER_ID = 'ui';
 
 export async function run(scenario, config = {}) {
@@ -70,11 +73,12 @@ export async function run(scenario, config = {}) {
 }
 
 async function executeStep(page, step, baseUrl) {
-  const action = String(step.action || '').toLowerCase().replace(/^page\./, '').replace(/^locator\./, '').replace(/[^a-z0-9]/g, '');
-  switch (action) {
+  const action = canonicalUiAction(step.action);
+  if (!action) throw new Error(`Unknown action: ${step.action}`);
+  switch (action.toLowerCase()) {
     case 'navigate':
-    case 'goto': {
-      const url = step.value.startsWith('http') ? step.value : `${baseUrl}${step.value}`;
+    {
+      const url = resolveApplicationUrl(step.value, baseUrl);
       await page.goto(url, { waitUntil: 'networkidle' });
       break;
     }
@@ -86,19 +90,27 @@ async function executeStep(page, step, baseUrl) {
       await page.waitForSelector(step.selector, { state: 'visible' });
       await page.fill(step.selector, step.value);
       break;
+    case 'select':
+      await page.waitForSelector(step.selector, { state: 'visible' });
+      await page.selectOption(step.selector, step.value);
+      break;
     case 'expect':
     case 'assert':
       if (step.value) await page.waitForSelector(`${step.selector}:has-text("${step.value}")`, { state: 'visible' });
       else await page.waitForSelector(step.selector, { state: 'visible' });
       break;
     case 'expecturl':
-    case 'verifyurl': {
-      const expected = step.value.startsWith('http') ? step.value : `${baseUrl}${step.value}`;
-      await page.waitForURL(url => url.toString().toLowerCase().includes(expected.toLowerCase()), { timeout: 7000 });
+    {
+      const expected = resolveApplicationUrl(step.value, baseUrl);
+      await page.waitForURL(url => {
+        const current = new URL(url.toString());
+        const target = new URL(expected);
+        return current.origin === target.origin && current.pathname === target.pathname && current.search === target.search;
+      }, { timeout: 7000 });
       break;
     }
     case 'asserttext':
-    case 'expecttext': {
+    {
       await page.waitForSelector(step.selector, { state: 'visible' });
       const content = await page.textContent(step.selector);
       if (!content?.includes(step.value)) throw new Error(`Expected "${step.value}" in "${content?.slice(0,60)}"`);

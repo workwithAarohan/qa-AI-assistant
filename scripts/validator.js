@@ -30,6 +30,9 @@ export function validatePlan(plan) {
     if (needsValue.has(canonical) && !step.value) {
       throw new Error(`Step ${i + 1} action "${step.action}" missing value (URL)`);
     }
+    if (canonical === 'expectUrl' && !/^(https?:\/\/|\/)/i.test(String(step.value))) {
+      throw new Error(`Step ${i + 1} action "expectUrl" requires an absolute URL or a path beginning with "/"`);
+    }
   }
 
   return true;

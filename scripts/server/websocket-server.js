@@ -248,17 +248,18 @@ const runSpecialistSuite = createSpecialistSuite({
 
 function injectUrl(plan, baseUrl) {
   if (!baseUrl || !plan?.steps) return plan;
-  let origin = baseUrl;
-  try { origin = new URL(baseUrl).origin; } catch {}
+  let application;
+  try { application = new URL(baseUrl); } catch { return plan; }
   const navActions = new Set(['navigate', 'goto', 'navigateto']);
   return {
     ...plan,
     steps: plan.steps.map(s => {
       const action = String(s.action || '').toLowerCase().replace(/[_\s-]/g, '');
       const value = s.value || s.url || s.target || s.href;
-      if (!navActions.has(action) || !value || String(value).startsWith('http')) return s;
-      const path = String(value).startsWith('/') ? String(value) : '/' + String(value);
-      return { ...s, action: 'navigate', value: origin + path };
+      if (!navActions.has(action) || !value) return s;
+      let target;
+      try { target = new URL(String(value), `${application.origin}/`); } catch { return s; }
+      return { ...s, action: 'navigate', value: `${application.origin}${target.pathname}${target.search}${target.hash}` };
     }),
   };
 }
@@ -278,7 +279,7 @@ async function getPlan(scenario, app, ws = null, options = {}) {
   };
 
   if (Array.isArray(scenario?.preparedSteps) && scenario.preparedSteps.length) {
-    const prepared = {
+    const prepared = injectUrl({
       id: scenario.id,
       module: scenario.module,
       scenario: scenario.id,
@@ -286,7 +287,7 @@ async function getPlan(scenario, app, ws = null, options = {}) {
       version: scenario.version,
       definitionHash: scenario.definitionHash,
       steps: scenario.preparedSteps,
-    };
+    }, app.baseUrl);
     validatePlan(prepared);
     logGen(`Using reviewed plan steps: ${prepared.module}/${prepared.scenario} (${prepared.steps.length} steps)`, 'success');
     return prepared;
@@ -328,7 +329,7 @@ async function getPlan(scenario, app, ws = null, options = {}) {
   let validationFeedback = '';
   for (let attempt = 0; attempt < 2; attempt++) {
     const batch = await generateAllScenarioSteps([scenario], docCtx, browserCtx, scenarioBaseUrl, validationFeedback);
-    plan = batch[0];
+    plan = injectUrl(batch[0], app.baseUrl);
     if (!plan || !plan.steps?.length) {
       validationFeedback = `The result had no steps for ${scenario.name}.`;
       continue;
@@ -366,7 +367,7 @@ function uiPlanToExecutionPlan(plan) {
     risk_reason: plan.containsDrafts ? 'This plan contains Draft or Review Required test cases.' : 'All selected test-case versions are verified.',
     ui_only: true,
     uiPlanId: plan.id,
-    targetUrl: plan.targetUrl,
+    featureSessionId: plan.featureSessionId || null,
     preparationStatus: plan.preparationStatus,
     layers: [{
       type: 'UI',
@@ -414,7 +415,12 @@ async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'de
       const initialError = result.error;
       const failedSR = (result.results||[]).find(r => r.status === 'failed') || null;
     const fi = failedSR ? result.results.indexOf(failedSR) : -1;
-    const clf = classifyFailure(failedSR?.step, result.error, result.results);
+    const clf = classifyFailure(
+      failedSR?.step,
+      result.error,
+      result.results,
+      { unverifiedPlan: !!scenario?.sessionDraft, liveDom },
+    );
     log(ws, `Failure: ${clf.type} — ${clf.reason}`, 'warn');
 
     if (!liveDom && DECISION_META[clf.decision].canHeal) {
@@ -513,7 +519,7 @@ wss.on('connection', ws => {
         if (!storedPlan) throw new Error('UI test plan not found.');
         send(ws, 'agent_state', 'thinking');
         send(ws, 'ui_plan_state', { plan: { ...storedPlan, preparationStatus: 'preparing' }, executionPlan: uiPlanToExecutionPlan(storedPlan) });
-        const targetApp = { ...currentApp, baseUrl: storedPlan.targetUrl || currentApp.baseUrl };
+        const targetApp = currentApp;
         const sessionDocs = storedPlan.featureSessionId ? featureSessionService.getContext(currentApp.id, storedPlan.featureSessionId) : '';
         const items = [];
         for (let index = 0; index < storedPlan.items.length; index++) {
@@ -531,7 +537,10 @@ wss.on('connection', ws => {
             id: testCase.scenarioId || testCase.id,
             module: testCase.featureId || item.featureId,
             name: testCase.title,
-            description: `${testCase.objective}\nExpected: ${(testCase.expectedResults || []).join('; ')}`,
+            description: testCase.objective,
+            objective: testCase.objective,
+            preconditions: testCase.preconditions || [],
+            expectedResults: testCase.expectedResults || [],
             testCaseId: item.testCaseId,
             version: testCase.version || item.version,
             definitionHash: item.definitionHash,
@@ -551,10 +560,12 @@ wss.on('connection', ws => {
         }
         const preparedPlan = uiTestRepository.updatePlan(currentApp.id, storedPlan.id, { items, status: 'ready', preparationStatus: 'ready' });
         const executionPlan = uiPlanToExecutionPlan(preparedPlan);
-        st.currentPlan = executionPlan;
+        if (!preparedPlan.featureSessionId) st.currentPlan = executionPlan;
         send(ws, 'ui_plan_state', { plan: preparedPlan, executionPlan });
-        send(ws, 'test_plan_proposal', executionPlan);
-        send(ws, 'ui_library_state', uiTestRepository.getLibrary(currentApp.id));
+        if (!preparedPlan.featureSessionId) {
+          send(ws, 'test_plan_proposal', executionPlan);
+          send(ws, 'ui_library_state', uiTestRepository.getLibrary(currentApp.id));
+        }
       } catch (error) {
         if (data?.planId) {
           try { uiTestRepository.updatePlan(currentApp.id, data.planId, { status: 'draft', preparationStatus: 'failed' }); } catch {}
@@ -819,7 +830,7 @@ Return ONLY valid JSON:
     // ── Run a full layer plan (from planFeature) ──────────────────────────────
     if (type === 'run_plan') {
       const { plan, layerIndex } = data; // layerIndex = null means run all layers
-      const runApp = { ...st.currentApp, baseUrl: plan.targetUrl || st.currentApp.baseUrl };
+      const runApp = st.currentApp;
       const layers = layerIndex != null ? [plan.layers[layerIndex]] : plan.layers;
       const runId = crypto.randomUUID();
       const startedAt = new Date().toISOString();
@@ -946,7 +957,6 @@ Return ONLY valid JSON:
             id: storedPlan.id,
             name: storedPlan.name,
             source: storedPlan.source,
-            targetUrl: storedPlan.targetUrl,
             containsDrafts: storedPlan.containsDrafts,
             items: storedPlan.items,
           } : null,
@@ -1007,7 +1017,7 @@ Return ONLY valid JSON:
           const refreshedSession = uiTestRepository.getSession(runApp.id, session.id);
           send(ws, 'feature_session_state', { ...refreshedSession, artifacts: uiTestRepository.listArtifacts(runApp.id, session.id) });
         }
-        send(ws, 'ui_library_state', uiTestRepository.getLibrary(runApp.id));
+        if (!storedPlan?.featureSessionId) send(ws, 'ui_library_state', uiTestRepository.getLibrary(runApp.id));
         send(ws, 'ui_plan_state', { plan: uiTestRepository.getPlan(runApp.id, plan.uiPlanId), executionPlan: plan });
       }
       maybePromptTemporaryScenarioSave(ws, st, rpt);

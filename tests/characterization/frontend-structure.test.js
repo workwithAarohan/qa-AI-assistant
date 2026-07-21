@@ -44,6 +44,15 @@ test('root prototype entrypoint no longer owns frontend logic', () => {
 
 test('frontend modules do not generate inline click handlers or global exports', () => {
   const app = fs.readFileSync('public/assets/js/app.js', 'utf8');
+  const uiTesting = fs.readFileSync('public/assets/js/features/ui-testing.js', 'utf8');
   assert.doesNotMatch(app, /onclick=/);
   assert.doesNotMatch(app, /Object\.assign\(globalThis/);
+  assert.doesNotMatch(uiTesting, /name="targetUrl"/);
+  assert.match(uiTesting, /data-session-content="context"/);
+  assert.match(uiTesting, /data-session-content="cases"/);
+  assert.match(uiTesting, /data-session-content="plan"/);
+  assert.match(uiTesting, /data-session-content="run"/);
+  assert.match(uiTesting, /data-session-content="promote"/);
+  assert.match(uiTesting, /data-ui-action="delete-session-artifact"/);
+  assert.doesNotMatch(uiTesting, /<label class="session-promotion-row[^>]*"><input type="checkbox"/);
 });

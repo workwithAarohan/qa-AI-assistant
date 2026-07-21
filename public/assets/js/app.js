@@ -198,6 +198,7 @@ function renderActiveRunBar() {
 
 function handleUiRunState(runState, { restore = false } = {}) {
   const starting = runState?.status === 'running' && activeUiRun?.status !== 'running';
+  const featureSessionRun = uiTesting?.isFeatureSessionPlanId?.(runState?.planId);
   activeUiRun = runState || null;
   if (runState?.status !== 'running') {
     clearInterval(activeRunRecoveryTimer);
@@ -206,11 +207,14 @@ function handleUiRunState(runState, { restore = false } = {}) {
   renderActiveRunBar();
   updateJourneyNavigation();
   uiTesting?.handleRunState?.(runState);
-  if (starting && !restore) {
+  if (starting && !restore && !featureSessionRun) {
     activeWorkspace = 'ui_testing';
     activeJourneyStage = 'run';
     renderWorkspaceNavigation();
-  } else if (!restore && runState?.status !== 'running' && activeWorkspace === 'ui_testing') {
+  } else if (starting && !restore && featureSessionRun) {
+    activeWorkspace = 'feature_sessions';
+    renderWorkspaceNavigation();
+  } else if (!restore && runState?.status !== 'running' && activeWorkspace === 'ui_testing' && !featureSessionRun) {
     activeJourneyStage = 'run';
     renderWorkspaceNavigation();
   }
@@ -272,6 +276,13 @@ function recoverActiveRun(appId, runId) {
 }
 
 function viewActiveRun() {
+  if (uiTesting?.isFeatureSessionPlanId?.(activeUiRun?.planId)) {
+    activeWorkspace = 'feature_sessions';
+    renderWorkspaceNavigation();
+    uiTesting.showActiveFeatureSessionRun?.();
+    saveCurrentUiWorkspace();
+    return;
+  }
   activeWorkspace = 'ui_testing';
   activeJourneyStage = 'run';
   renderWorkspaceNavigation();
@@ -964,7 +975,7 @@ function removeTyping() { document.getElementById('typing-wrap')?.remove(); }
 
 // ── Execution panel ───────────────────────────────────────────────────────────
 function onExecStart({ module, scenario, app, runner }) {
-  switchWorkspaceTab('runs');
+  if (!uiTesting?.isFeatureSessionPlanId?.(activeUiRun?.planId)) switchWorkspaceTab('runs');
   activeExecutionRunner = runner || null;
   document.getElementById('exec-scenario-name').textContent = `${module} / ${scenario}`;
   document.getElementById('plan-title').textContent = runner === 'api' ? 'API checks' : runner === 'data' ? 'Data checks' : runner === 'perf' ? 'Performance checks' : 'Browser steps';
@@ -1767,7 +1778,7 @@ function showUiLibraryPlan(plan, executionPlan) {
 }
 
 function runUiExecutionPlan(executionPlan) {
-  currentPlan = executionPlan;
+  if (!executionPlan.featureSessionId) currentPlan = executionPlan;
   resetExec();
   planCompleted = false;
   addLog(`Executing ${executionPlan.layers?.[0]?.scenarios?.length || 0} reviewed UI test cases.`, 'phase');
