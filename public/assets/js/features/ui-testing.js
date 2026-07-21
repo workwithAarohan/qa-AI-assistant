@@ -382,7 +382,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   function clearPlanDragState() {
-    document.querySelectorAll('.ui-plan-row.dragging,.ui-plan-row.drag-before,.ui-plan-row.drag-after').forEach(row => row.classList.remove('dragging', 'drag-before', 'drag-after'));
+    document.querySelectorAll('.ui-plan-row.dragging,.ui-plan-row.pointer-dragging,.ui-plan-row.drag-before,.ui-plan-row.drag-after').forEach(row => row.classList.remove('dragging', 'pointer-dragging', 'drag-before', 'drag-after'));
     state.draggedPlanItemId = null;
   }
 
@@ -512,7 +512,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
 
   function inferredSessionStage(session = state.activeSession) {
     if (!session) return 'context';
-    if (state.sessionRun?.planId === state.sessionPlan?.id) return 'run';
+    if (state.sessionRun && state.sessionPlan && state.sessionRun.planId === state.sessionPlan.id) return 'run';
     if (session.planId) return 'plan';
     if (session.draftCases?.length) return 'cases';
     return 'context';
@@ -969,7 +969,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     event.preventDefault();
     touchPlanDrag.active = true;
     state.draggedPlanItemId = touchPlanDrag.id;
-    document.querySelector(`.ui-plan-row[data-plan-item-id="${CSS.escape(touchPlanDrag.id)}"]`)?.classList.add('dragging');
+    document.querySelector(`.ui-plan-row[data-plan-item-id="${CSS.escape(touchPlanDrag.id)}"]`)?.classList.add('dragging', 'pointer-dragging');
     const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('.ui-plan-row[data-plan-item-id]');
     document.querySelectorAll('.ui-plan-row.drag-before,.ui-plan-row.drag-after').forEach(item => item.classList.remove('drag-before', 'drag-after'));
     if (row && row.dataset.planItemId !== touchPlanDrag.id) row.classList.add(event.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2 ? 'drag-after' : 'drag-before');
