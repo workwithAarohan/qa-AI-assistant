@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TestApp - Team Access</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:system-ui,sans-serif;background:#f5f5f5;color:#18181b}
+    nav{background:white;border-bottom:1px solid #e5e5e5;padding:0 2rem;display:flex;align-items:center;gap:2rem;height:52px}
+    .nav-logo{font-weight:600;color:#4f46e5;font-size:15px}.nav-link{font-size:13px;color:#555;text-decoration:none;padding:4px 0}.nav-link.active{color:#4f46e5;font-weight:500;border-bottom:2px solid #4f46e5}
+    .nav-right{margin-left:auto;display:flex;align-items:center;gap:12px}.avatar{width:28px;height:28px;border-radius:50%;background:#4f46e5;color:white;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center}.logout{font-size:12px;color:#888;text-decoration:none}
+    main{padding:2rem;max-width:960px;margin:0 auto}.page-header{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:1.5rem}h1{font-size:20px;font-weight:600}.sub{font-size:13px;color:#777;margin-top:4px}.member-count{background:white;border:1px solid #e5e5e5;border-radius:8px;padding:8px 12px;font-size:12px;color:#666}.member-count strong{color:#18181b}
+    .layout{display:grid;grid-template-columns:minmax(280px,360px) minmax(380px,1fr);gap:18px}.panel{background:white;border:1px solid #e5e5e5;border-radius:12px;padding:1.25rem}.panel h2{font-size:15px;font-weight:600;margin-bottom:5px}.panel-copy{font-size:12px;color:#777;line-height:1.45;margin-bottom:1.25rem}
+    label{display:block;font-size:12px;color:#666;margin-bottom:5px}input,select{width:100%;height:38px;padding:0 11px;border:1px solid #d4d4d8;border-radius:8px;background:white;font-size:13px;outline:none;margin-bottom:14px}input:focus,select:focus{border-color:#4f46e5;box-shadow:0 0 0 3px rgba(79,70,229,.1)}
+    .btn{width:100%;height:38px;border:0;border-radius:8px;background:#4f46e5;color:white;font-size:13px;font-weight:600;cursor:pointer}.btn:hover{background:#4338ca}.message{display:none;font-size:12px;line-height:1.45;padding:9px 10px;border-radius:7px;margin-bottom:14px}.message.visible{display:block}.message.error{color:#b91c1c;background:#fef2f2;border:1px solid #fecaca}.message.success{color:#15803d;background:#f0fdf4;border:1px solid #bbf7d0}
+    table{width:100%;border-collapse:collapse}th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:#999;font-weight:600;padding:0 8px 9px;border-bottom:1px solid #e5e5e5}td{font-size:12px;padding:12px 8px;border-bottom:1px solid #f0f0f0}.member-email{font-weight:500}.role{color:#666}.status{display:inline-flex;padding:3px 7px;border-radius:999px;background:#f4f4f5;color:#52525b;font-size:10px;font-weight:600}.status.pending{background:#fff7ed;color:#c2410c}.empty-note{font-size:11px;color:#999;margin-top:14px}
+    @media(max-width:720px){nav{padding:0 1rem;gap:1rem}.nav-link{font-size:11px}main{padding:1rem}.layout{grid-template-columns:1fr}.page-header{flex-direction:column}.nav-right .avatar{display:none}}
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="nav-logo">TestApp</div>
+    <a href="/dashboard" class="nav-link" id="nav-dashboard">Dashboard</a>
+    <a href="/projects" class="nav-link" id="nav-projects">Projects</a>
+    <a href="/profile" class="nav-link" id="nav-profile">Profile</a>
+    <a href="/team" class="nav-link active" id="nav-team">Team</a>
+    <div class="nav-right"><div class="avatar">A</div><a href="/testapp" class="logout" id="logout-link">Logout</a></div>
+  </nav>
+  <main>
+    <div class="page-header">
+      <div><h1 id="team-heading">Team access</h1><p class="sub">Invite teammates and control their project access.</p></div>
+      <div class="member-count" id="member-count"><strong>2</strong> active members</div>
+    </div>
+    <div class="layout">
+      <section class="panel" aria-labelledby="invite-heading">
+        <h2 id="invite-heading">Invite a teammate</h2>
+        <p class="panel-copy">The invitation will remain pending until the recipient accepts it.</p>
+        <div id="invite-error" class="message error" role="alert"></div>
+        <div id="invite-success" class="message success" role="status"></div>
+        <label for="invite-email">Work email</label>
+        <input id="invite-email" type="text" autocomplete="off" placeholder="teammate@company.com">
+        <label for="invite-role">Role</label>
+        <select id="invite-role">
+          <option value="viewer">Viewer</option>
+          <option value="editor">Editor</option>
+          <option value="admin">Admin</option>
+        </select>
+        <button class="btn" id="send-invite-btn" type="button">Send invitation</button>
+      </section>
+      <section class="panel" aria-labelledby="members-heading">
+        <h2 id="members-heading">Members and invitations</h2>
+        <p class="panel-copy">Active members and invitations for this workspace.</p>
+        <table id="member-table">
+          <thead><tr><th>Email</th><th>Role</th><th>Status</th></tr></thead>
+          <tbody id="member-list">
+            <tr data-member-email="admin@testapp.com"><td class="member-email">admin@testapp.com</td><td class="role">Admin</td><td><span class="status">Active</span></td></tr>
+            <tr data-member-email="viewer@testapp.com"><td class="member-email">viewer@testapp.com</td><td class="role">Viewer</td><td><span class="status">Active</span></td></tr>
+          </tbody>
+        </table>
+        <p class="empty-note" id="invitation-note">No pending invitations.</p>
+      </section>
+    </div>
+  </main>
+  <script>
+    const existingEmails = new Set(['admin@testapp.com', 'viewer@testapp.com']);
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const roleNames = { viewer: 'Viewer', editor: 'Editor', admin: 'Admin' };
+
+    function showMessage(kind, text) {
+      const error = document.getElementById('invite-error');
+      const success = document.getElementById('invite-success');
+      error.classList.remove('visible');
+      success.classList.remove('visible');
+      const target = kind === 'error' ? error : success;
+      target.textContent = text;
+      target.classList.add('visible');
+    }
+
+    function sendInvitation() {
+      const emailInput = document.getElementById('invite-email');
+      const roleSelect = document.getElementById('invite-role');
+      const email = emailInput.value.trim().toLowerCase();
+      if (!email) return showMessage('error', 'Email address is required');
+      if (!emailPattern.test(email)) return showMessage('error', 'Enter a valid email address');
+      if (existingEmails.has(email)) return showMessage('error', 'This person already has access');
+
+      existingEmails.add(email);
+      const role = roleNames[roleSelect.value];
+      const row = document.createElement('tr');
+      row.dataset.memberEmail = email;
+      const emailCell = document.createElement('td');
+      emailCell.className = 'member-email';
+      emailCell.textContent = email;
+      const roleCell = document.createElement('td');
+      roleCell.className = 'role';
+      roleCell.textContent = role;
+      const statusCell = document.createElement('td');
+      const status = document.createElement('span');
+      status.className = 'status pending';
+      status.textContent = 'Pending';
+      statusCell.appendChild(status);
+      row.append(emailCell, roleCell, statusCell);
+      document.getElementById('member-list').appendChild(row);
+      document.getElementById('invitation-note').textContent = '1 pending invitation.';
+      showMessage('success', `Invitation sent to ${email} as ${role}`);
+      emailInput.value = '';
+      roleSelect.value = 'viewer';
+    }
+
+    document.getElementById('send-invite-btn').addEventListener('click', sendInvitation);
+  </script>
+</body>
+</html>

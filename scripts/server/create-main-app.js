@@ -31,6 +31,7 @@ export function createMainApp({ root, uiTestRepository = null, featureSessionSer
   app.get('/dashboard', (_, res) => res.sendFile(path.join(root, 'public', 'dashboard.html')));
   app.get('/projects', (_, res) => res.sendFile(path.join(root, 'public', 'projects.html')));
   app.get('/profile', (_, res) => res.sendFile(path.join(root, 'public', 'profile.html')));
+  app.get('/team', (_, res) => res.sendFile(path.join(root, 'public', 'team-access.html')));
 
   app.get('/api/apps', (_, res) => res.json(loadApps()));
   app.get('/api/modules/:appId', (req, res) => {

@@ -6,6 +6,7 @@
  */
 
 import { canonicalUiAction } from '../shared/ui-actions.js';
+import { resolveApplicationUrl } from '../shared/app-url.js';
 
 async function smartClick(page, step) {
   try {
@@ -60,7 +61,7 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
         switch (step.action.toLowerCase()) {
           case 'navigate':
           {
-            const url = step.value.startsWith('http') ? step.value : `${baseUrl}${step.value}`;
+            const url = resolveApplicationUrl(step.value, baseUrl);
             await page.goto(url, { waitUntil: 'networkidle' });
             break;
           }
@@ -84,11 +85,11 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
             break;
           case 'expecturl':
           {
-            const expected = step.value.startsWith('http') ? step.value : `${baseUrl}${step.value}`;
+            const expected = resolveApplicationUrl(step.value, baseUrl);
             await page.waitForURL(url => {
-              const cur = url.toString().toLowerCase();
-              const tgt = expected.toLowerCase();
-              return cur.includes(tgt) || tgt.includes(cur);
+              const current = new URL(url.toString());
+              const target = new URL(expected);
+              return current.origin === target.origin && current.pathname === target.pathname && current.search === target.search;
             }, { timeout: 7000 });
             break;
           }

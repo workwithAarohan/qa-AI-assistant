@@ -7,6 +7,8 @@ import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
 import { ingestArtifact, MAX_SESSION_FILES, MAX_UPLOAD_BYTES, sanitizeUploadName, validateUpload } from '../../scripts/ui-testing/artifact-service.js';
 import { validatePlan } from '../../scripts/validator.js';
 import { createFeatureSessionService } from '../../scripts/ui-testing/feature-session-service.js';
+import { resolveApplicationUrl } from '../../shared/app-url.js';
+import { canonicalUiAction, normalizeGeneratedUiAction } from '../../shared/ui-actions.js';
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-ui-testing-'));
@@ -62,6 +64,7 @@ test('feature sessions stay app-isolated and promotion creates Draft cases only'
 
   const promoted = repository.promoteDraftCases('testapp', session.id, { draftCaseIds: ['viewer_access'], featureName: 'Permissions' });
   assert.equal(promoted.testCases[0].status, 'draft');
+  assert.deepEqual(promoted.session.promotedDraftCaseIds, ['viewer_access']);
   assert.equal(repository.listSessions('dataapp').length, 0);
   assert.equal(repository.getLibrary('dataapp').testCases.length, 0);
 });
@@ -82,7 +85,16 @@ test('chat-led feature sessions can start as drafts and receive structured conte
   });
   assert.equal(updated.title, 'Project permissions');
   assert.equal(updated.featureTarget.name, 'Permissions');
-  assert.equal(updated.targetUrl, 'https://staging.example.com/permissions');
+  assert.equal(updated.targetUrl, undefined);
+});
+
+test('feature session navigation remains inside the active application origin', () => {
+  assert.equal(resolveApplicationUrl('/team', 'http://localhost:4000/testapp'), 'http://localhost:4000/team');
+  assert.equal(resolveApplicationUrl('http://localhost:4000/profile', 'http://localhost:4000/testapp'), 'http://localhost:4000/profile');
+  assert.throws(
+    () => resolveApplicationUrl('https://example.com/team', 'http://localhost:4000/testapp'),
+    /outside the active application/,
+  );
 });
 
 test('clean, failed, and healed results use the expected lifecycle transitions', t => {
@@ -122,6 +134,7 @@ test('artifact ingestion sanitizes paths and deduplicates identical files', asyn
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const session = repository.createSession('testapp', { title: 'Upload', goal: 'Verify a documented upload flow', featureName: 'Upload' });
+  repository.updateSession('testapp', session.id, { analysisStatus: 'ready', clarificationQuestions: ['Old question'] });
   const file = { originalname: '../../requirements.md', mimetype: 'text/markdown', buffer: Buffer.from('# Requirements\nThe user can upload a file.') };
 
   const first = await ingestArtifact({ repository, appId: 'testapp', sessionId: session.id, file });
@@ -129,6 +142,18 @@ test('artifact ingestion sanitizes paths and deduplicates identical files', asyn
   assert.equal(first.name, 'requirements.md');
   assert.equal(second.duplicate, true);
   assert.equal(repository.listArtifacts('testapp', session.id).length, 1);
+  assert.equal(repository.getSession('testapp', session.id).analysisStatus, 'not_started');
+  assert.deepEqual(repository.getSession('testapp', session.id).clarificationQuestions, []);
+  const storedFile = path.join(repository.appDir('testapp'), first.storagePath);
+  assert.equal(fs.existsSync(storedFile), true);
+  repository.updateSession('testapp', session.id, { analysisStatus: 'ready' });
+  const removed = repository.removeArtifact('testapp', session.id, first.id);
+  assert.equal(removed.id, first.id);
+  assert.equal(repository.listArtifacts('testapp', session.id).length, 0);
+  assert.equal(repository.getSession('testapp', session.id).artifactIds.length, 0);
+  assert.equal(repository.getSession('testapp', session.id).analysisStatus, 'not_started');
+  assert.equal(fs.existsSync(storedFile), false);
+  assert.equal(repository.removeArtifact('testapp', session.id, first.id), null);
   assert.equal(sanitizeUploadName('../unsafe name.json'), 'unsafe_name.json');
   assert.throws(() => validateUpload({ originalname: 'script.js', buffer: Buffer.from('x') }), /Supported files/);
   assert.throws(() => validateUpload({ originalname: 'requirements.pdf', mimetype: 'text/html', buffer: Buffer.from('x') }), /does not match/);
@@ -180,6 +205,41 @@ test('UI step validation rejects aliases outside the shared action contract', ()
   assert.throws(() => validatePlan({ module: 'table', scenario: 'sort', steps: [{ action: 'expectText', selector: '#result', value: 'Done' }] }), /invalid action/);
   const plan = { module: 'table', scenario: 'sort', steps: [{ action: 'assertText', selector: '#result', value: 'Done' }] };
   assert.equal(validatePlan(plan), true);
+});
+
+test('generated legacy aliases are normalized before strict validation', () => {
+  assert.equal(canonicalUiAction('expectText'), null);
+  assert.equal(normalizeGeneratedUiAction('expectText'), 'assertText');
+  assert.equal(normalizeGeneratedUiAction('page.goto'), 'navigate');
+  const plan = { module: 'team', scenario: 'open_team_access', steps: [
+    { action: normalizeGeneratedUiAction('page.goto'), value: '/team' },
+    { action: normalizeGeneratedUiAction('expectText'), selector: '#team-heading', value: 'Team access' },
+  ] };
+  assert.equal(validatePlan(plan), true);
+  assert.throws(() => validatePlan({ module: 'team', scenario: 'open', steps: [{ action: 'expectUrl', value: 'Team access' }] }), /path beginning/);
+});
+
+test('feature session source URLs are reduced to paths before LLM use', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = repository.createSession('testapp', { title: 'Team', goal: 'Verify the documented team navigation behavior', featureName: 'Team' });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: session.id,
+    file: { originalname: 'team.md', mimetype: 'text/markdown', buffer: Buffer.from('Open http://localhost:4300/team and verify Team access.') },
+  });
+  let prompt = '';
+  const service = createFeatureSessionService({ repository, generate: async value => {
+    prompt = value;
+    return { response: { text: () => JSON.stringify({
+      clarificationQuestions: [],
+      testCases: [{ id: 'open_team', title: 'Open team', objective: 'Verify team opens', expectedResults: ['Team access is visible'] }],
+    }) } };
+  } });
+  await service.analyze('testapp', session.id);
+  assert.match(prompt, /Open \/team/);
+  assert.doesNotMatch(prompt, /localhost:4300/);
 });
 
 test('feature analysis asks for clarification when context is insufficient', async t => {

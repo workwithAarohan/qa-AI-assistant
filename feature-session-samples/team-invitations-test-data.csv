@@ -1,0 +1,7 @@
+case,email,role,expected_message,expected_status
+valid_viewer,qa.viewer@testapp.com,viewer,Invitation sent to qa.viewer@testapp.com as Viewer,Pending
+valid_editor,qa.editor@testapp.com,editor,Invitation sent to qa.editor@testapp.com as Editor,Pending
+valid_admin,qa.admin@testapp.com,admin,Invitation sent to qa.admin@testapp.com as Admin,Pending
+empty_email,,viewer,Email address is required,No new row
+invalid_email,new.member@,editor,Enter a valid email address,No new row
+existing_member,ADMIN@TestApp.com,admin,This person already has access,No new row

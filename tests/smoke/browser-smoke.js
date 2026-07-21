@@ -107,12 +107,43 @@ try {
   await page.locator('#session-chat-files').setInputFiles({ name: 'smoke-requirements.txt', mimeType: 'text/plain', buffer: Buffer.from('The new feature must show an observable success confirmation after submission.') });
   await page.waitForFunction(() => [...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'smoke-requirements.txt'));
   await page.locator('#assistant-panel [data-action="closeAssistant"]').click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('.artifact-row', { hasText: 'smoke-requirements.txt' }).locator('[data-ui-action="delete-session-artifact"]').click();
+  await page.waitForFunction(() => ![...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'smoke-requirements.txt'));
+  await page.locator('#session-add-files').setInputFiles({ name: 'replacement-requirements.md', mimeType: 'text/markdown', buffer: Buffer.from('# Requirement\nThe new feature displays an observable success confirmation after submission.') });
+  await page.waitForFunction(() => [...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'replacement-requirements.md'));
   await page.locator('#session-context-form [name="title"]').fill('Browser smoke feature');
   await page.locator('#session-context-form [name="goal"]').fill('Verify the new browser smoke feature has an observable successful outcome.');
   await page.locator('#session-context-form [name="featureName"]').fill('Browser smoke');
+  if (await page.locator('#session-context-form [name="targetUrl"]').count()) throw new Error('Feature Session still exposes a target URL override');
   await page.locator('#session-context-form button[type="submit"]').click();
   await page.waitForFunction(() => document.querySelector('.session-detail-head h2')?.textContent === 'Browser smoke feature');
   smokeSessionId = await page.evaluate(() => localStorage.getItem('aegis.ui-session.testapp'));
+  await page.evaluate(async id => {
+    await fetch(`/api/apps/testapp/ui-testing/sessions/${id}/draft-cases`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ draftCases: [
+        { id: 'successful_submit', title: 'Successful submit', objective: 'Verify a successful submission', expectedResults: ['Success confirmation is visible'], selected: true },
+        { id: 'required_input', title: 'Required input', objective: 'Verify required input validation', expectedResults: ['Validation feedback is visible'], selected: true },
+      ] }),
+    });
+  }, smokeSessionId);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="cases"]')?.classList.contains('active'));
+  if (!await page.locator('[data-session-content="cases"]').isVisible()) throw new Error('Feature Session Cases step has no dedicated content');
+  if (await page.locator('#session-context-form').count()) throw new Error('Feature Session repeats Context UI inside the Cases step');
+  await page.locator('[data-ui-action="create-session-plan"]').click();
+  await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="plan"]')?.classList.contains('active'));
+  if (!await page.locator('#sessions-panel').isVisible() || await page.locator('#planning-workspace').isVisible()) throw new Error('Feature Session plan escaped into the reusable UI Testing journey');
+  if (await page.locator('.session-plan-row').count() !== 2) throw new Error('Feature Session Plan step did not render its selected cases');
+  const sessionPlanButton = await page.locator('[data-ui-action="session-plan-primary"]').boundingBox();
+  const assistantBubble = await page.locator('#assistant-bubble').boundingBox();
+  if (sessionPlanButton && assistantBubble) {
+    const overlaps = sessionPlanButton.x < assistantBubble.x + assistantBubble.width && sessionPlanButton.x + sessionPlanButton.width > assistantBubble.x
+      && sessionPlanButton.y < assistantBubble.y + assistantBubble.height && sessionPlanButton.y + sessionPlanButton.height > assistantBubble.y;
+    if (overlaps) throw new Error('The QA assistant bubble covers the Feature Session primary action');
+  }
   await page.evaluate(async id => { await fetch(`/api/apps/testapp/ui-testing/sessions/${id}`, { method: 'DELETE' }); localStorage.removeItem('aegis.ui-session.testapp'); }, smokeSessionId);
   smokeSessionId = null;
 
@@ -123,6 +154,34 @@ try {
 
   await page.locator('.workspace-tab[data-workspace-tab="ui_testing"]').click();
   await page.waitForFunction(() => document.querySelector('#dashboard-panel')?.classList.contains('active'));
+
+  const teamPage = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+  teamPage.on('console', message => {
+    if (message.type() === 'error') errors.push(`Team page: ${message.text()}`);
+  });
+  teamPage.on('pageerror', error => errors.push(`Team page: ${error.message}`));
+  await teamPage.goto(`${baseUrl}/team`, { waitUntil: 'domcontentloaded' });
+  if (await teamPage.locator('#team-heading').innerText() !== 'Team access') throw new Error('Team access page did not load');
+  if (await teamPage.locator('#member-list tr').count() !== 2) throw new Error('Team access initial members are incorrect');
+  await teamPage.locator('#send-invite-btn').click();
+  if (await teamPage.locator('#invite-error').innerText() !== 'Email address is required') throw new Error('Team access did not require an email');
+  await teamPage.locator('#invite-email').fill('new.member@');
+  await teamPage.locator('#send-invite-btn').click();
+  if (await teamPage.locator('#invite-error').innerText() !== 'Enter a valid email address') throw new Error('Team access accepted an invalid email');
+  await teamPage.locator('#invite-email').fill('ADMIN@TestApp.com');
+  await teamPage.locator('#send-invite-btn').click();
+  if (await teamPage.locator('#invite-error').innerText() !== 'This person already has access') throw new Error('Team access duplicate comparison is not case-insensitive');
+  await teamPage.locator('#invite-email').fill('qa.editor@testapp.com');
+  await teamPage.locator('#invite-role').selectOption('editor');
+  await teamPage.locator('#send-invite-btn').click();
+  if (await teamPage.locator('#invite-success').innerText() !== 'Invitation sent to qa.editor@testapp.com as Editor') throw new Error('Team access success feedback is incorrect');
+  const pendingRow = teamPage.locator('[data-member-email="qa.editor@testapp.com"]');
+  if (await pendingRow.locator('.role').innerText() !== 'Editor' || await pendingRow.locator('.status').innerText() !== 'Pending') throw new Error('Team access pending row is incorrect');
+  if (await teamPage.locator('#invitation-note').innerText() !== '1 pending invitation.') throw new Error('Team access pending summary was not updated');
+  await teamPage.locator('#invite-email').fill('qa.editor@testapp.com');
+  await teamPage.locator('#send-invite-btn').click();
+  if (await teamPage.locator('#member-list tr').count() !== 3) throw new Error('Team access added a duplicate pending invitation');
+  await teamPage.close();
 
   await page.click('#app-switcher');
   await page.locator('.app-item').nth(1).click();

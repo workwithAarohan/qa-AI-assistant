@@ -24,6 +24,13 @@ function clone(value) {
   return structuredClone(value);
 }
 
+function withoutTargetUrl(value) {
+  if (!value) return value;
+  const result = clone(value);
+  delete result.targetUrl;
+  return result;
+}
+
 export function definitionHash(testCase) {
   const definition = {
     objective: testCase.objective || '',
@@ -36,13 +43,6 @@ export function definitionHash(testCase) {
 
 function defaultDocument(kind) {
   return { schemaVersion: SCHEMA_VERSION, [kind]: [] };
-}
-
-function validateUrl(value) {
-  if (!value) return null;
-  const parsed = new URL(value);
-  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Target URL must use HTTP or HTTPS.');
-  return parsed.toString();
 }
 
 function normalizeDraftCase(input, index = 0) {
@@ -238,7 +238,6 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       name: String(input.name || `UI plan ${new Date().toLocaleDateString('en-CA')}`).trim(),
       source: input.source || 'library_selection',
       featureSessionId: input.featureSessionId || null,
-      targetUrl: validateUrl(input.targetUrl) || null,
       status: items.every(item => item.steps.length) ? 'ready' : 'draft',
       preparationStatus: items.every(item => item.steps.length) ? 'ready' : 'needs_preparation',
       containsDrafts: items.some(item => item.status !== 'verified'),
@@ -266,7 +265,6 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       name: String(input.name || `${session.title} plan`).trim(),
       source: 'feature_session',
       featureSessionId: session.id,
-      targetUrl: session.targetUrl,
       status: 'draft',
       preparationStatus: 'needs_preparation',
       containsDrafts: true,
@@ -295,7 +293,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   function getPlan(appId, planId) {
-    return clone(readDocument(appId, 'plans').plans.find(plan => plan.id === planId) || null);
+    return withoutTargetUrl(readDocument(appId, 'plans').plans.find(plan => plan.id === planId) || null);
   }
 
   function updatePlan(appId, planId, changes) {
@@ -308,7 +306,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     if (changes.name) plan.name = String(changes.name).trim();
     plan.updatedAt = now();
     writeDocument(appId, 'plans', plans);
-    return clone(plan);
+    return withoutTargetUrl(plan);
   }
 
   function reorderPlan(appId, planId, orderedIds) {
@@ -340,7 +338,6 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       title: title || 'Untitled feature session',
       goal,
       featureTarget: input.featureId ? { mode: 'existing', id: safeId(input.featureId) } : { mode: 'new', name: String(input.featureName || title).trim() },
-      targetUrl: validateUrl(input.targetUrl) || null,
       type: 'feature',
       status: 'active',
       analysisStatus: 'not_started',
@@ -350,6 +347,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       draftCases: [],
       planId: null,
       runIds: [],
+      promotedDraftCaseIds: [],
       createdAt,
       updatedAt: createdAt,
     };
@@ -360,7 +358,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
 
   function listSessions(appId, status = null) {
     const sessions = readDocument(appId, 'sessions').sessions;
-    return clone(status ? sessions.filter(session => session.status === status) : sessions);
+    return (status ? sessions.filter(session => session.status === status) : sessions).map(withoutTargetUrl);
   }
 
   function deleteSession(appId, sessionId) {
@@ -387,7 +385,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   function getSession(appId, sessionId) {
-    return clone(readDocument(appId, 'sessions').sessions.find(session => session.id === sessionId) || null);
+    return withoutTargetUrl(readDocument(appId, 'sessions').sessions.find(session => session.id === sessionId) || null);
   }
 
   function updateSession(appId, sessionId, changes) {
@@ -401,13 +399,13 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       session.title = title.slice(0, 100);
     }
     if (changes.goal !== undefined) session.goal = String(changes.goal).trim().slice(0, 2000);
-    if (changes.targetUrl !== undefined) session.targetUrl = validateUrl(changes.targetUrl) || null;
+    delete session.targetUrl;
     if (changes.featureId !== undefined || changes.featureName !== undefined) {
       session.featureTarget = changes.featureId
         ? { mode: 'existing', id: safeId(changes.featureId) }
         : { mode: 'new', name: String(changes.featureName || session.title).trim().slice(0, 80) };
     }
-    const allowed = ['status', 'analysisStatus', 'clarificationQuestions', 'draftCases', 'planId', 'runIds', 'artifactIds', 'conversation'];
+    const allowed = ['status', 'analysisStatus', 'clarificationQuestions', 'draftCases', 'planId', 'runIds', 'promotedDraftCaseIds', 'artifactIds', 'conversation'];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
     session.updatedAt = now();
     writeDocument(appId, 'sessions', sessions);
@@ -426,12 +424,39 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     artifacts.artifacts.push(artifact);
     writeDocument(appId, 'artifacts', artifacts);
     const session = getSession(appId, sessionId);
-    updateSession(appId, sessionId, { artifactIds: [...session.artifactIds, artifact.id] });
+    updateSession(appId, sessionId, {
+      artifactIds: [...session.artifactIds, artifact.id],
+      analysisStatus: 'not_started',
+      clarificationQuestions: [],
+    });
     return clone(artifact);
   }
 
   function listArtifacts(appId, sessionId) {
     return clone(readDocument(appId, 'artifacts').artifacts.filter(artifact => artifact.sessionId === sessionId));
+  }
+
+  function removeArtifact(appId, sessionId, artifactId) {
+    const session = getSession(appId, sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    const artifacts = readDocument(appId, 'artifacts');
+    const artifact = artifacts.artifacts.find(item => item.id === artifactId && item.sessionId === sessionId);
+    if (!artifact) return null;
+
+    artifacts.artifacts = artifacts.artifacts.filter(item => item.id !== artifact.id);
+    writeDocument(appId, 'artifacts', artifacts);
+    updateSession(appId, sessionId, {
+      artifactIds: session.artifactIds.filter(id => id !== artifact.id),
+      analysisStatus: 'not_started',
+      clarificationQuestions: [],
+    });
+
+    const artifactRoot = path.resolve(appDir(appId), 'artifacts');
+    const storageDir = path.resolve(artifactRoot, safeId(sessionId), safeId(artifact.id));
+    if (storageDir.startsWith(`${artifactRoot}${path.sep}`) && fs.existsSync(storageDir)) {
+      fs.rmSync(storageDir, { recursive: true, force: true });
+    }
+    return clone(artifact);
   }
 
   function setDraftCases(appId, sessionId, draftCases, analysisStatus = 'ready') {
@@ -501,7 +526,10 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       return testCase;
     });
     writeDocument(appId, 'library', library);
-    return clone({ feature, testCases: promoted });
+    const updatedSession = updateSession(appId, sessionId, {
+      promotedDraftCaseIds: [...new Set([...(session.promotedDraftCaseIds || []), ...selected.map(testCase => testCase.id)])],
+    });
+    return clone({ feature, testCases: promoted, session: updatedSession });
   }
 
   function recordRun(appId, input) {
@@ -591,6 +619,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     promoteDraftCases,
     recordRun,
     recordTestCaseResult,
+    removeArtifact,
     reorderPlan,
     setDraftCases,
     updatePlan,

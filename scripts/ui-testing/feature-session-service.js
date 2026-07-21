@@ -3,6 +3,17 @@ import { readArtifactText } from './artifact-service.js';
 
 const MAX_CONTEXT_CHARS = 80_000;
 
+function isolateSourceUrls(text) {
+  return String(text || '').replace(/https?:\/\/[^\s`]+/gi, value => {
+    try {
+      const parsed = new URL(value);
+      return `${parsed.pathname}${parsed.search}${parsed.hash}` || '/';
+    } catch {
+      return value;
+    }
+  });
+}
+
 function extractJson(text) {
   const cleaned = String(text || '').replace(/```json|```/g, '').trim();
   const match = cleaned.match(/\{[\s\S]*\}/);
@@ -25,7 +36,7 @@ function normalizeCases(cases) {
 function sessionContext(repository, appId, session) {
   const sources = repository.listArtifacts(appId, session.id)
     .filter(artifact => artifact.extractionStatus === 'ready')
-    .map(artifact => `## Source: ${artifact.name}\n${readArtifactText(repository, appId, artifact)}`);
+    .map(artifact => `## Source: ${artifact.name}\n${isolateSourceUrls(readArtifactText(repository, appId, artifact))}`);
   const conversation = session.conversation
     .slice(-20)
     .map(message => `${message.role === 'user' ? 'QA' : 'Assistant'}: ${message.text}`)
@@ -54,7 +65,6 @@ export function createFeatureSessionService({ repository, generate = llm } = {})
     const prompt = `You are a senior UI QA analyst. Create focused browser test case definitions from the supplied feature goal and grounded source material.
 
 Feature goal: ${session.goal}
-Target URL: ${session.targetUrl || 'Use the configured application URL'}
 Feature: ${session.featureTarget?.id || session.featureTarget?.name || 'New feature'}
 
 Grounded context:
@@ -62,6 +72,7 @@ ${context || 'No uploaded documents. Use only the feature goal.'}
 
 Rules:
 - Do not invent business rules, credentials, expected messages, or acceptance criteria.
+- Keep every proposed case inside the active application environment.
 - If required behavior is unclear, return clarificationQuestions and no testCases.
 - Cover positive, validation, boundary, and navigation behavior only when supported by the context.
 - Return test definitions, not Playwright steps.

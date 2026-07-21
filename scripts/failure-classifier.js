@@ -66,7 +66,11 @@ export const HEAL_DECISION = {
   ASK:        'ASK',
 };
 
-export function classifyFailure(step, errorMessage, results = []) {
+function expectedAssertionText(errorMessage) {
+  return String(errorMessage || '').match(/Expected\s+["']([^"']+)["']/i)?.[1] || null;
+}
+
+export function classifyFailure(step, errorMessage, results = [], context = {}) {
   const err    = errorMessage || '';
   const action = (step?.action || '').toLowerCase();
 
@@ -82,6 +86,23 @@ export function classifyFailure(step, errorMessage, results = []) {
 
   // expect/assert/verify steps
   if (['expect', 'assert', 'asserttext', 'verify'].includes(action)) {
+    if (context.unverifiedPlan) {
+      const expected = expectedAssertionText(err);
+      if (expected && String(context.liveDom || '').includes(expected)) {
+        return {
+          type: FAILURE_TYPE.AUTOMATION,
+          decision: HEAL_DECISION.HEAL,
+          confidence: 'high',
+          reason: 'The expected text exists elsewhere in the live page, so the generated assertion selector is incorrect.',
+        };
+      }
+      return {
+        type: FAILURE_TYPE.UNKNOWN,
+        decision: HEAL_DECISION.ASK,
+        confidence: 'medium',
+        reason: 'An unverified generated assertion failed. Review the test steps and application behavior before classifying this as a product bug.',
+      };
+    }
     if (AUTOMATION_PATTERNS.some(p => p.test(err))) {
       return { type: FAILURE_TYPE.AUTOMATION, decision: HEAL_DECISION.HEAL, confidence: 'high', reason: 'Expected element was not found in the DOM — likely a selector or timing issue.' };
     }
