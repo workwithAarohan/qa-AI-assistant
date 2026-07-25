@@ -23,11 +23,18 @@ try {
   await page.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
   if ((await page.locator('#main-workspace').boundingBox())?.width !== workspaceWidth) throw new Error('Assistant panel resized the testing workspace');
   await page.locator('#assistant-panel [data-action="closeAssistant"]').click();
-  await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'UI Testing');
+  await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Quality Overview');
+  if (!await page.locator('#overview-panel').isVisible()) throw new Error('Overview is not the default workspace');
+  await page.locator('#ask-context-btn').click();
+  await page.waitForSelector('.chat-grounding .source-label.current_evidence');
+  if (!await page.locator('.chat-grounding .source-label.aegis_help').count()) throw new Error('Contextual copilot omitted AEGIS Help sources');
+  await page.locator('#assistant-panel [data-action="closeAssistant"]').click();
+  await page.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
+  await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Test Assets');
   await page.waitForSelector('.library-feature', { timeout: 10_000 });
   const testCaseCount = await page.locator('.test-case-row:not(.table-head)').count();
   if (!testCaseCount) throw new Error('UI Test Library rendered no test cases');
-  if (!await page.locator('#library-run-all').isVisible()) throw new Error('Run all is not available in the Test Library');
+  if (!await page.locator('.suite-actions summary').isVisible()) throw new Error('Suite actions are not available in Test Assets');
   if (await page.locator('[data-ui-action="run-case"]').count() !== testCaseCount) throw new Error('Every library case must expose a Run action');
 
   const preview = page.locator('[data-ui-action="preview-case"]:not([disabled])').first();
@@ -41,7 +48,6 @@ try {
   await page.locator('[data-ui-select-case]').nth(0).check();
   await page.locator('[data-ui-select-case]').nth(1).check();
   await page.waitForFunction(() => document.querySelector('#library-selection-bar')?.classList.contains('visible'));
-  if (!await page.locator('[data-ui-action="run-selected-cases"]').isVisible()) throw new Error('Run selected is not available');
   await page.locator('[data-ui-action="create-library-plan"]').click();
   await page.waitForFunction(() => document.querySelector('#planning-workspace')?.classList.contains('active'));
   if (await page.locator('.journey-step[data-journey-stage="plan"]').isDisabled()) throw new Error('Review Plan step stayed disabled after plan creation');
@@ -91,10 +97,12 @@ try {
   await page.locator('[data-ui-action="clear-selection"]').click();
   await page.waitForFunction(() => !document.querySelector('#library-selection-bar')?.classList.contains('visible'));
 
-  await page.locator('.workspace-tab[data-workspace-tab="feature_sessions"]').click();
+  await page.locator('.workspace-tab[data-workspace-tab="test_design"]').click();
   await page.waitForFunction(() => document.querySelector('#sessions-panel')?.classList.contains('active'));
   await page.locator('[data-ui-action="open-new-session"]').first().click();
   await page.waitForSelector('#session-context-form');
+  if (await page.locator('#assistant-panel').isVisible()) throw new Error('Creating a Test Design opened chat automatically');
+  await page.locator('[data-ui-action="discuss-session"]').click();
   await page.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
   await page.waitForSelector('#session-chat-actions', { state: 'visible' });
   if (!await page.locator('#session-chat-actions').isVisible()) {
@@ -102,8 +110,7 @@ try {
     throw new Error(`Feature Session chat does not expose attachment and analysis actions: ${JSON.stringify(actionState)}`);
   }
   if (await page.locator('#new-session-dialog').count()) throw new Error('Feature Session still uses a creation dialog');
-  await page.locator('#session-chat-actions [data-action="analyzeActiveFeatureSession"]').click();
-  await page.waitForSelector('.clarification-box');
+  if (!await page.locator('#session-chat-actions [data-action="analyzeActiveFeatureSession"]').isDisabled()) throw new Error('Test Design analysis is enabled without a meaningful title and goal');
   await page.locator('#session-chat-files').setInputFiles({ name: 'smoke-requirements.txt', mimeType: 'text/plain', buffer: Buffer.from('The new feature must show an observable success confirmation after submission.') });
   await page.waitForFunction(() => [...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'smoke-requirements.txt'));
   await page.locator('#assistant-panel [data-action="closeAssistant"]').click();
@@ -147,12 +154,13 @@ try {
   await page.evaluate(async id => { await fetch(`/api/apps/testapp/ui-testing/sessions/${id}`, { method: 'DELETE' }); localStorage.removeItem('aegis.ui-session.testapp'); }, smokeSessionId);
   smokeSessionId = null;
 
-  await page.locator('.workspace-tab[data-workspace-tab="run_history"]').click();
+  await page.locator('.workspace-tab[data-workspace-tab="executions"]').click();
+  await page.locator('[data-execution-tab="history"]').click();
   await page.waitForFunction(() => document.querySelector('#run-history-panel')?.classList.contains('active'));
-  await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Run History');
-  if (!await page.locator('#run-history-search').isVisible()) throw new Error('Run History search is unavailable');
+  await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Executions');
+  if (!await page.locator('#run-history-search').isVisible()) throw new Error('Execution history search is unavailable');
 
-  await page.locator('.workspace-tab[data-workspace-tab="ui_testing"]').click();
+  await page.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
   await page.waitForFunction(() => document.querySelector('#dashboard-panel')?.classList.contains('active'));
 
   const teamPage = await browser.newPage({ viewport: { width: 1100, height: 760 } });
@@ -186,22 +194,29 @@ try {
   await page.click('#app-switcher');
   await page.locator('.app-item').nth(1).click();
   await page.waitForFunction(() => document.querySelector('#app-switcher-name')?.textContent === 'DataApp');
+  await page.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
   await page.waitForSelector('.library-feature');
 
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await mobile.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await mobile.waitForSelector('#overview-panel');
+  await mobile.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
   await mobile.waitForSelector('.library-feature');
-  if (!await mobile.locator('#journey-nav').isVisible()) throw new Error('UI testing journey is unavailable on mobile');
+  if (await mobile.locator('#journey-nav').isVisible()) throw new Error('The test journey should remain hidden until selection begins');
+  await mobile.locator('[data-ui-select-case]').first().check();
+  if (!await mobile.locator('#journey-nav').isVisible()) throw new Error('The test journey did not appear after selection');
   if (await mobile.locator('#assistant-panel').isVisible()) throw new Error('Assistant obscures the mobile workspace');
   await mobile.locator('#assistant-bubble').click();
   await mobile.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
   const mobilePanel = await mobile.locator('#assistant-panel').boundingBox();
   if (!mobilePanel || mobilePanel.width < 385 || mobilePanel.height > 676) throw new Error('Assistant did not render as the expected mobile bottom sheet');
   await mobile.locator('.assistant-close').click();
-  await mobile.locator('.workspace-tab[data-workspace-tab="feature_sessions"]').click();
+  await mobile.locator('.workspace-tab[data-workspace-tab="test_design"]').click();
   await mobile.waitForFunction(() => document.querySelector('#sessions-panel')?.classList.contains('active'));
   await mobile.locator('[data-ui-action="open-new-session"]:visible').first().click();
   await mobile.waitForSelector('#session-context-form');
+  if (await mobile.locator('#assistant-panel').evaluate(element => element.classList.contains('open'))) throw new Error('Creating a mobile Test Design opened chat automatically');
+  await mobile.locator('[data-ui-action="discuss-session"]').click();
   await mobile.waitForSelector('#session-chat-actions', { state: 'visible' });
   mobileSmokeSessionId = await mobile.evaluate(() => localStorage.getItem('aegis.ui-session.testapp'));
   const mobileSessionPanel = await mobile.locator('#assistant-panel').boundingBox();

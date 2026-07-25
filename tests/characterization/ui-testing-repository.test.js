@@ -34,6 +34,7 @@ test('UI library migration is idempotent and cached steps do not imply verificat
   assert.equal(library.features.length, 1);
   assert.equal(library.testCases.length, 2);
   assert.equal(library.testCases.find(item => item.scenarioId === 'valid_login').stepReadiness, 'ready');
+  assert.ok(library.testCases.every(item => item.type === 'ui'));
   assert.ok(library.testCases.every(item => item.status === 'draft'));
 });
 

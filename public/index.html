@@ -26,14 +26,20 @@
     </button>
 
     <nav class="side-nav" aria-label="Workspace">
-      <button class="workspace-tab active" data-workspace-tab="ui_testing" data-action="switchWorkspaceTab" data-args="%5B%22ui_testing%22%5D">
-        <span>▤</span><span>UI Testing</span>
+      <button class="workspace-tab active" data-workspace-tab="overview" data-action="switchWorkspaceTab" data-args="%5B%22overview%22%5D">
+        <span>⌂</span><span>Overview</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="feature_sessions" data-action="switchWorkspaceTab" data-args="%5B%22feature_sessions%22%5D">
-        <span>◇</span><span>Feature Sessions</span>
+      <button class="workspace-tab" data-workspace-tab="test_assets" data-action="switchWorkspaceTab" data-args="%5B%22test_assets%22%5D">
+        <span>▤</span><span>Test Assets</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="run_history" data-action="switchWorkspaceTab" data-args="%5B%22run_history%22%5D">
-        <span>◷</span><span>Run History</span>
+      <button class="workspace-tab" data-workspace-tab="test_design" data-action="switchWorkspaceTab" data-args="%5B%22test_design%22%5D">
+        <span>◇</span><span>Test Design</span>
+      </button>
+      <button class="workspace-tab" data-workspace-tab="executions" data-action="switchWorkspaceTab" data-args="%5B%22executions%22%5D">
+        <span>▶</span><span>Executions</span>
+      </button>
+      <button class="workspace-tab" data-workspace-tab="quality_insights" data-action="switchWorkspaceTab" data-args="%5B%22quality_insights%22%5D">
+        <span>⌁</span><span>Quality Insights</span>
       </button>
     </nav>
 
@@ -50,11 +56,12 @@
     <header id="workspace-header">
       <div>
         <div class="eyebrow" id="dash-app-badge">TestApp</div>
-        <h1 id="workspace-title">UI Testing</h1>
-        <p id="workspace-subtitle">Select reusable tests, review the exact plan, and follow execution in one workflow.</p>
+        <h1 id="workspace-title">Quality Overview</h1>
+        <p id="workspace-subtitle">Start work, review attention items, and understand the current application quality state.</p>
       </div>
       <div class="header-actions">
-        <button class="btn primary" id="new-session-header" data-ui-action="open-new-session" hidden>New feature session</button>
+        <button class="btn ghost" id="ask-context-btn" data-action="askWorkspaceContext">Ask AEGIS</button>
+        <button class="btn primary" id="new-session-header" data-ui-action="open-new-session" hidden>New test design</button>
         <button id="run-regression-btn" hidden data-action="runRegression">Run All</button>
       </div>
     </header>
@@ -66,7 +73,7 @@
       <button class="btn compact" data-action="viewActiveRun">View run</button>
     </div>
 
-    <nav id="journey-nav" aria-label="UI testing workflow">
+    <nav id="journey-nav" aria-label="UI testing workflow" hidden>
       <button class="journey-step active" data-journey-stage="select" data-action="switchJourneyStage" data-args="%5B%22select%22%5D">
         <span class="journey-index">1</span><span><strong>Select tests</strong><small>Choose reusable coverage</small></span>
       </button>
@@ -80,8 +87,28 @@
       </button>
     </nav>
 
+    <nav id="execution-tabs" class="workspace-subtabs" aria-label="Execution views" hidden>
+      <button class="active" data-execution-tab="active" data-action="switchExecutionTab" data-args="%5B%22active%22%5D">Active</button>
+      <button data-execution-tab="history" data-action="switchExecutionTab" data-args="%5B%22history%22%5D">History</button>
+    </nav>
+
     <div id="workspace-scroll">
-      <section id="dashboard-panel" class="workspace-panel active" data-panel="select">
+      <section id="overview-panel" class="workspace-panel active" data-panel="overview">
+        <div class="overview-start">
+          <div class="section-heading">
+            <div><span class="eyebrow">Start here</span><h2>What do you need to do?</h2></div>
+            <button class="btn ghost" data-action="askAegis" data-args="%5B%22What%20needs%20attention%3F%22%5D">Ask AEGIS</button>
+          </div>
+          <div class="start-task-grid">
+            <button class="start-task" data-action="openStartTask" data-args="%5B%22coverage%22%5D"><span>▤</span><strong>Run existing coverage</strong><small>Select reusable assets or start a quick run.</small></button>
+            <button class="start-task" data-action="openStartTask" data-args="%5B%22design%22%5D"><span>◇</span><strong>Design tests for a feature</strong><small>Use requirements and QA context to propose cases.</small></button>
+            <button class="start-task" data-action="openStartTask" data-args="%5B%22result%22%5D"><span>◷</span><strong>Investigate a result</strong><small>Review failures, healing, and recorded evidence.</small></button>
+          </div>
+        </div>
+        <div id="overview-content"><div class="library-loading">Loading quality overview...</div></div>
+      </section>
+
+      <section id="dashboard-panel" class="workspace-panel" data-panel="select">
         <div class="library-summary">
           <div><span class="summary-value" id="library-total">0</span><span class="summary-label">test cases</span></div>
           <div><span class="summary-value verified" id="library-verified">0</span><span class="summary-label">verified</span></div>
@@ -90,6 +117,13 @@
         </div>
         <div class="library-toolbar">
           <label class="search-field"><span>⌕</span><input id="library-search" type="search" placeholder="Search test cases or features"></label>
+          <select id="library-type-filter" aria-label="Filter by test type">
+            <option value="all">All types</option>
+            <option value="ui">UI</option>
+          </select>
+          <select id="library-feature-filter" aria-label="Filter by application feature">
+            <option value="all">All features</option>
+          </select>
           <select id="library-status-filter" aria-label="Filter by lifecycle status">
             <option value="all">All statuses</option>
             <option value="draft">Draft</option>
@@ -101,25 +135,34 @@
             <option value="ready">Steps ready</option>
             <option value="needs_preparation">Needs preparation</option>
           </select>
-          <button class="btn primary" id="library-run-all" data-ui-action="run-all-cases">Run all</button>
+          <select id="library-result-filter" aria-label="Filter by last result">
+            <option value="all">All results</option>
+            <option value="passed">Passed</option>
+            <option value="failed">Failed</option>
+            <option value="not_run">Not run</option>
+          </select>
+          <button class="btn ghost" id="library-view-toggle" data-ui-action="toggle-asset-view">Flat view</button>
+          <details class="suite-actions">
+            <summary class="btn ghost">Suite actions</summary>
+            <div><strong>Configured UI suite</strong><span id="library-suite-count">0 tests</span><button class="btn primary" id="library-run-all" data-ui-action="run-all-cases">Run all UI assets</button></div>
+          </details>
         </div>
         <div id="ui-library-groups"><div class="library-loading">Loading the UI test library...</div></div>
         <div id="library-selection-bar">
           <strong><span id="library-selected-count">0</span> selected</strong>
           <span id="library-selection-note">Choose cases from any feature.</span>
           <button class="btn ghost" data-ui-action="clear-selection">Clear</button>
-          <button class="btn primary" data-ui-action="create-library-plan">Create plan</button>
-          <button class="btn primary" data-ui-action="run-selected-cases">Run selected</button>
+          <button class="btn primary" data-ui-action="create-library-plan">Review &amp; run</button>
         </div>
         <div class="legacy-dashboard-data" hidden>
           <span id="reg-total">0</span><span id="reg-cached">0</span><div id="modules-grid"></div><div id="custom-section"><div id="custom-list"></div></div>
         </div>
       </section>
 
-      <section id="sessions-panel" class="workspace-panel" data-panel="feature_sessions">
+      <section id="sessions-panel" class="workspace-panel" data-panel="test_design">
         <div class="sessions-layout">
           <aside class="session-index">
-            <div class="session-index-head"><strong>Feature sessions</strong><button class="icon-command" title="Create feature session" data-ui-action="open-new-session">＋</button></div>
+            <div class="session-index-head"><strong>Test designs</strong></div>
             <div class="session-filters" id="session-filters">
               <button class="active" data-ui-action="filter-sessions" data-status="active">Active</button>
               <button data-ui-action="filter-sessions" data-status="completed">Completed</button>
@@ -128,7 +171,7 @@
             <div id="session-list"></div>
           </aside>
           <div id="session-detail" class="session-detail-empty">
-            <div><strong>No feature session selected</strong><p>Create a session to test new functionality without adding it to the permanent library.</p><button class="btn primary" data-ui-action="open-new-session">New feature session</button></div>
+            <div><strong>No test design selected</strong><p>Create a design to test new functionality without adding it to permanent Test Assets.</p><button class="btn primary" data-ui-action="open-new-session">New test design</button></div>
           </div>
         </div>
       </section>
@@ -196,7 +239,7 @@
         </div>
       </section>
 
-      <section id="run-history-panel" class="workspace-panel" data-panel="run_history">
+      <section id="run-history-panel" class="workspace-panel" data-panel="execution_history">
         <div class="history-toolbar">
           <label class="search-field"><span>⌕</span><input id="run-history-search" type="search" placeholder="Search plans, features, or scenarios"></label>
           <select id="run-history-status" aria-label="Filter run history by status">
@@ -209,6 +252,22 @@
           <div id="run-history-list"><div class="library-loading">Loading run history...</div></div>
           <aside id="run-history-detail" class="history-detail-empty"><div><strong>Select a run</strong><p>Inspect its plan snapshot, scenario outcomes, errors, and healing changes.</p></div></aside>
         </div>
+      </section>
+
+      <section id="quality-insights-panel" class="workspace-panel" data-panel="quality_insights">
+        <div class="insights-toolbar">
+          <div><span class="eyebrow">Recorded evidence only</span><h2>Quality health and coverage</h2></div>
+          <div>
+            <select id="insights-range" aria-label="Quality insight date range">
+              <option value="7d">Last 7 days</option>
+              <option value="30d" selected>Last 30 days</option>
+              <option value="90d">Last 90 days</option>
+              <option value="all">All time</option>
+            </select>
+            <button class="btn ghost" data-action="askAegis" data-args="%5B%22Which%20failures%20are%20recurring%3F%22%5D">Ask AEGIS about insights</button>
+          </div>
+        </div>
+        <div id="quality-insights-content"><div class="library-loading">Loading quality insights...</div></div>
       </section>
 
     </div>
@@ -226,7 +285,7 @@
     </div>
     <div id="chat-msgs">
       <div class="msg-wrap agent">
-        <div class="bubble agent">Hi. Select reusable cases from the library, or open a feature session to test new functionality before deciding what belongs in regression coverage.</div>
+        <div class="bubble agent">Hi. Ask about AEGIS workflows, application behavior, or the evidence visible in your current quality workspace.</div>
         <span class="msg-ts">now</span>
       </div>
     </div>
