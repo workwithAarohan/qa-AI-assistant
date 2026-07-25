@@ -112,7 +112,7 @@
         "selector": "#welcome-msg"
       }
     ],
-    "savedAt": "2026-07-21T09:47:51.250Z"
+    "savedAt": "2026-07-25T06:25:09.755Z"
   },
   "dashboard__navigate_to_projects": {
     "id": "navigate_to_projects",
@@ -155,7 +155,7 @@
         "value": "http://localhost:4000/projects"
       }
     ],
-    "savedAt": "2026-07-21T09:47:54.909Z"
+    "savedAt": "2026-07-21T09:54:37.611Z"
   },
   "navigation__full_login_flow": {
     "id": "full_login_flow",
@@ -769,6 +769,6 @@
         "selector": "#error"
       }
     ],
-    "savedAt": "2026-07-21T09:49:19.140Z"
+    "savedAt": "2026-07-25T15:55:28.720Z"
   }
 }

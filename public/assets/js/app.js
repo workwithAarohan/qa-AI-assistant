@@ -11,6 +11,7 @@ import { planHasRunnableScenarios, resultToPlanState, scenarioKey } from './feat
 import { applicationDisplay } from './features/applications.js';
 import { healingPresentation } from './features/healing.js';
 import { initUiTesting } from './features/ui-testing.js';
+import { initQualityWorkspace } from './features/quality-workspace.js';
 
 // ── State ─────────────────────────────────────────────────────────────────────
 const SESSION_ID = getSessionId();
@@ -25,12 +26,15 @@ let apiConsole = { open:false, meta:null, steps:[], selected:0, summary:null, fi
 let previewedScenarioKey = null;
 let uiWorkspaces = {};
 let suppressNextWorkspaceChatReply = false;
-let activeWorkspace = 'ui_testing';
+let activeWorkspace = 'overview';
 let activeJourneyStage = 'select';
+let executionTab = 'history';
+let activeEntity = { type: null, id: null };
 let activeUiRun = null;
 let runElapsedTimer = null;
 let activeRunRecoveryTimer = null;
 let uiTesting = null;
+let qualityWorkspace = null;
 let generalChatHtml = null;
 let activeSessionChatId = null;
 let assistantOpen = false;
@@ -43,30 +47,41 @@ let assistantBaseHtml = null;
 let assistantNotificationTimer = null;
 
 const DEFAULT_CHAT = `<div class="msg-wrap agent">
-  <div class="bubble agent">Hi. Select reusable cases from the library, or open a feature session to test new functionality before deciding what belongs in regression coverage.</div>
+  <div class="bubble agent">Hi. Ask about AEGIS workflows, application behavior, or the evidence visible in your current quality workspace.</div>
   <span class="msg-ts">now</span>
 </div>`;
 
 const WORKSPACE_META = {
-  ui_testing: {
-    title: 'UI Testing',
-    subtitle: 'Select reusable tests, review the exact plan, and follow execution in one workflow.',
+  overview: {
+    title: 'Quality Overview',
+    subtitle: 'Start work, review attention items, and understand the current application quality state.',
   },
-  feature_sessions: {
-    title: 'Feature Test Sessions',
-    subtitle: 'Test new functionality privately, then promote only the cases QA approves.',
+  test_assets: {
+    title: 'Test Assets',
+    subtitle: 'Find, prepare, and run reusable coverage across application features.',
   },
-  run_history: {
-    title: 'Run History',
-    subtitle: 'Search previous executions and inspect their immutable plan and result details.',
+  test_design: {
+    title: 'Test Design',
+    subtitle: 'Design new coverage privately, then promote only the cases QA approves.',
+  },
+  executions: {
+    title: 'Executions',
+    subtitle: 'Follow active testing and inspect immutable historical evidence.',
+  },
+  quality_insights: {
+    title: 'Quality Insights',
+    subtitle: 'Use recorded evidence to find recurring failures, stale assets, and coverage gaps.',
   },
 };
 
 const LEGACY_VIEW_MAP = {
-  library: { workspace: 'ui_testing', stage: 'select' },
-  plan: { workspace: 'ui_testing', stage: 'plan' },
-  runs: { workspace: 'ui_testing', stage: 'run' },
-  sessions: { workspace: 'feature_sessions' },
+  ui_testing: { workspace: 'test_assets', stage: 'select' },
+  feature_sessions: { workspace: 'test_design' },
+  run_history: { workspace: 'executions', executionTab: 'history' },
+  library: { workspace: 'test_assets', stage: 'select' },
+  plan: { workspace: 'test_assets', stage: 'plan' },
+  runs: { workspace: 'executions', executionTab: 'active' },
+  sessions: { workspace: 'test_design' },
 };
 
 ws.onopen = () => {
@@ -116,8 +131,9 @@ ws.onmessage = ({ data }) => {
 
 function switchWorkspaceTab(tab) {
   const legacy = LEGACY_VIEW_MAP[tab];
-  const next = legacy?.workspace || (WORKSPACE_META[tab] ? tab : 'ui_testing');
+  const next = legacy?.workspace || (WORKSPACE_META[tab] ? tab : 'overview');
   if (legacy?.stage) activeJourneyStage = legacy.stage;
+  if (legacy?.executionTab) executionTab = legacy.executionTab;
   activeWorkspace = next;
   renderWorkspaceNavigation();
   saveCurrentUiWorkspace();
@@ -126,20 +142,35 @@ function switchWorkspaceTab(tab) {
 function switchJourneyStage(stage) {
   const button = document.querySelector(`.journey-step[data-journey-stage="${stage}"]`);
   if (!button || button.disabled) return;
-  activeWorkspace = 'ui_testing';
+  activeWorkspace = 'test_assets';
   activeJourneyStage = stage;
+  renderWorkspaceNavigation();
+  saveCurrentUiWorkspace();
+}
+
+function switchExecutionTab(tab) {
+  if (!['active', 'history'].includes(tab)) return;
+  executionTab = tab;
+  activeWorkspace = 'executions';
   renderWorkspaceNavigation();
   saveCurrentUiWorkspace();
 }
 
 function renderWorkspaceNavigation() {
   document.querySelectorAll('.workspace-tab').forEach(button => button.classList.toggle('active', button.dataset.workspaceTab === activeWorkspace));
+  const activePanel = activeWorkspace === 'test_assets'
+    ? activeJourneyStage
+    : activeWorkspace === 'executions'
+      ? (executionTab === 'active' ? 'run' : 'execution_history')
+      : activeWorkspace;
   document.querySelectorAll('.workspace-panel').forEach(panel => {
-    const activePanel = activeWorkspace === 'ui_testing' ? activeJourneyStage : activeWorkspace;
     panel.classList.toggle('active', panel.dataset.panel === activePanel);
   });
   const journey = document.getElementById('journey-nav');
-  if (journey) journey.hidden = activeWorkspace !== 'ui_testing';
+  if (journey) journey.hidden = activeWorkspace !== 'test_assets' || (!uiTesting?.hasSelection?.() && !uiTesting?.getActivePlanId?.());
+  const executionTabs = document.getElementById('execution-tabs');
+  if (executionTabs) executionTabs.hidden = activeWorkspace !== 'executions';
+  document.querySelectorAll('[data-execution-tab]').forEach(button => button.classList.toggle('active', button.dataset.executionTab === executionTab));
   document.querySelectorAll('.journey-step').forEach(button => button.classList.toggle('active', button.dataset.journeyStage === activeJourneyStage));
   const meta = WORKSPACE_META[activeWorkspace];
   const title = document.getElementById('workspace-title');
@@ -147,9 +178,11 @@ function renderWorkspaceNavigation() {
   if (title) title.textContent = meta.title;
   if (subtitle) subtitle.textContent = meta.subtitle;
   const sessionButton = document.getElementById('new-session-header');
-  if (sessionButton) sessionButton.hidden = activeWorkspace !== 'feature_sessions';
+  if (sessionButton) sessionButton.hidden = activeWorkspace !== 'test_design';
   uiTesting?.setWorkspace(activeWorkspace);
-  if (activeWorkspace === 'run_history') uiTesting?.loadRunHistory();
+  if (activeWorkspace === 'executions' && executionTab === 'history') uiTesting?.loadRunHistory();
+  if (activeWorkspace === 'overview') qualityWorkspace?.loadOverview();
+  if (activeWorkspace === 'quality_insights') qualityWorkspace?.loadInsights();
   updateJourneyNavigation();
 }
 
@@ -208,14 +241,14 @@ function handleUiRunState(runState, { restore = false } = {}) {
   updateJourneyNavigation();
   uiTesting?.handleRunState?.(runState);
   if (starting && !restore && !featureSessionRun) {
-    activeWorkspace = 'ui_testing';
-    activeJourneyStage = 'run';
+    activeWorkspace = 'executions';
+    executionTab = 'active';
     renderWorkspaceNavigation();
   } else if (starting && !restore && featureSessionRun) {
-    activeWorkspace = 'feature_sessions';
+    activeWorkspace = 'test_design';
     renderWorkspaceNavigation();
-  } else if (!restore && runState?.status !== 'running' && activeWorkspace === 'ui_testing' && !featureSessionRun) {
-    activeJourneyStage = 'run';
+  } else if (!restore && runState?.status !== 'running' && activeWorkspace === 'executions' && !featureSessionRun) {
+    executionTab = 'active';
     renderWorkspaceNavigation();
   }
   if (!restore) saveCurrentUiWorkspace();
@@ -277,14 +310,14 @@ function recoverActiveRun(appId, runId) {
 
 function viewActiveRun() {
   if (uiTesting?.isFeatureSessionPlanId?.(activeUiRun?.planId)) {
-    activeWorkspace = 'feature_sessions';
+    activeWorkspace = 'test_design';
     renderWorkspaceNavigation();
     uiTesting.showActiveFeatureSessionRun?.();
     saveCurrentUiWorkspace();
     return;
   }
-  activeWorkspace = 'ui_testing';
-  activeJourneyStage = 'run';
+  activeWorkspace = 'executions';
+  executionTab = 'active';
   renderWorkspaceNavigation();
   saveCurrentUiWorkspace();
 }
@@ -344,6 +377,8 @@ function saveCurrentUiWorkspace() {
   uiWorkspaces[currentApp.id] = {
     activeRunner,
     workspace: activeWorkspace,
+    executionTab,
+    activeEntity,
     uiJourney: {
       stage: activeJourneyStage,
       activePlanId: uiTesting?.getActivePlanId?.() || currentPlan?.uiPlanId || null,
@@ -425,8 +460,11 @@ function resetWorkspaceUi() {
   document.getElementById('drawer').classList.remove('open');
   renderAssistantState();
   renderActiveRunBar();
-  activeWorkspace = 'ui_testing';
+  activeWorkspace = 'overview';
   activeJourneyStage = 'select';
+  executionTab = 'history';
+  activeEntity = { type: null, id: null };
+  qualityWorkspace?.reset();
   renderWorkspaceNavigation();
 }
 
@@ -491,10 +529,14 @@ function restoreWorkspaceState(state = {}) {
   }
 
   if (modules.length) renderModules(modules);
-  const legacy = LEGACY_VIEW_MAP[local.activeWorkspace];
+  const legacy = LEGACY_VIEW_MAP[local.workspace || local.activeWorkspace];
   activeWorkspace = local.workspace && WORKSPACE_META[local.workspace]
     ? local.workspace
-    : legacy?.workspace || 'ui_testing';
+    : legacy?.workspace || 'overview';
+  executionTab = ['active', 'history'].includes(local.executionTab)
+    ? local.executionTab
+    : legacy?.executionTab || (activeUiRun?.status === 'running' ? 'active' : 'history');
+  activeEntity = local.activeEntity || { type: null, id: null };
   activeJourneyStage = local.uiJourney?.stage || legacy?.stage || (state.currentPlan ? 'plan' : 'select');
   const hasRestorablePlan = !!(state.currentPlan || local.uiJourney?.activePlanId);
   if (activeJourneyStage === 'plan' && !hasRestorablePlan) activeJourneyStage = 'select';
@@ -836,6 +878,7 @@ async function runAssistantAction(item) {
   if (item.mode === 'confirm' && !window.confirm(`${item.label}?`)) return;
   try {
     if (item.id === 'view_plan') await uiTesting?.openPlanById?.(item.payload?.planId);
+    else if (item.id === 'navigate_workspace') switchWorkspaceTab(item.payload?.workspace);
     else if (item.id === 'modify_plan') await uiTesting?.modifyPlanById?.(item.payload?.planId);
     else if (item.id === 'run_again') await uiTesting?.runPlanById?.(item.payload?.planId);
     else if (item.id === 'approve_heal') await uiTesting?.approveHealById?.(item.payload?.testCaseId);
@@ -884,7 +927,78 @@ function sendChat() {
   const featureSessionId = uiTesting?.getActiveSessionId();
   ws.send(JSON.stringify(featureSessionId
     ? { type: 'feature_session_chat', data: { sessionId: featureSessionId, text: val } }
-    : { type: 'chat', data: val }));
+    : { type: 'chat', data: { text: val, context: currentChatContext() } }));
+}
+
+function currentChatContext() {
+  const context = {
+    workspace: activeWorkspace,
+    entityType: activeEntity.type || undefined,
+    entityId: activeEntity.id || undefined,
+  };
+  if (activeWorkspace === 'test_assets' && activeJourneyStage === 'plan' && uiTesting?.getActivePlanId?.()) {
+    context.entityType = 'plan';
+    context.entityId = uiTesting.getActivePlanId();
+  } else if (activeWorkspace === 'test_design' && uiTesting?.getActiveSessionId?.()) {
+    context.entityType = 'design';
+    context.entityId = uiTesting.getActiveSessionId();
+  } else if (activeWorkspace === 'executions' && executionTab === 'history' && uiTesting?.getActiveHistoryRunId?.()) {
+    context.entityType = 'execution';
+    context.entityId = uiTesting.getActiveHistoryRunId();
+  }
+  if (activeWorkspace === 'quality_insights') context.range = document.getElementById('insights-range')?.value || '30d';
+  return context;
+}
+
+function askAegis(question) {
+  const text = String(question || '').trim();
+  if (!text) return;
+  activeExplanationContext = null;
+  activeAssistantContextKey = null;
+  if (activeSessionChatId) showFeatureSessionConversation(null);
+  assistantOpen = true;
+  renderAssistantState();
+  addChatMsg(text, 'user');
+  showTyping();
+  ws.send(JSON.stringify({ type: 'chat', data: { text, context: currentChatContext() } }));
+}
+
+function askWorkspaceContext() {
+  const prompts = {
+    overview: 'What needs attention?',
+    test_assets: 'Help me choose a smoke suite.',
+    test_design: 'What requirements are unclear?',
+    executions: 'What should I investigate in the current execution evidence?',
+    quality_insights: 'Which failures are recurring?',
+  };
+  askAegis(prompts[activeWorkspace] || 'What should I do next?');
+}
+
+function askInsight(topic) {
+  askAegis(`Explain the current ${topic} insight. Use only the recorded evidence and tell me the next QA action.`);
+}
+
+function openStartTask(task) {
+  if (task === 'coverage') switchWorkspaceTab('test_assets');
+  else if (task === 'design') switchWorkspaceTab('test_design');
+  else if (task === 'result') {
+    executionTab = 'history';
+    switchWorkspaceTab('executions');
+  }
+}
+
+async function openQualityTarget(target = {}) {
+  if (!target.workspace) return;
+  activeEntity = { type: target.entityType || null, id: target.entityId || null };
+  if (target.executionTab) executionTab = target.executionTab;
+  switchWorkspaceTab(target.workspace);
+  try {
+    if (target.entityType === 'execution' && target.entityId) await uiTesting?.openHistoryRunById?.(target.entityId);
+    else if (target.entityType === 'design' && target.entityId) await uiTesting?.openSessionById?.(target.entityId);
+    else if (target.entityType === 'test_asset' && target.entityId) uiTesting?.focusAssetById?.(target.entityId);
+  } catch (error) {
+    toast(error.message);
+  }
 }
 
 function addChatMsg(text, who, intent) {
@@ -914,7 +1028,7 @@ function restoreConversation(history = []) {
   history.slice(-12).forEach(turn => addChatMsg(turn.text, turn.role === 'user' ? 'user' : 'agent', turn.role === 'agent' ? 'memory' : null));
 }
 
-function renderChatReply({ text, intent, scenarios }) {
+function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuestions = [], actions = [], technicalDetails = null }) {
   removeTyping();
   const suppress = suppressNextWorkspaceChatReply && intent === 'system' && /^Switched to/i.test(text || '');
   suppressNextWorkspaceChatReply = false;
@@ -922,6 +1036,7 @@ function renderChatReply({ text, intent, scenarios }) {
     // The workspace chrome already confirms the switch; avoid duplicating it in chat.
   } else if (intent !== 'SESSION') {
     addChatMsg(text, 'agent', intent);
+    renderChatGrounding({ sources, suggestedQuestions, actions, technicalDetails });
   }
   if (intent === 'TEMP_SAVE' && pendingTemporarySavePrompt?.scenarios?.length) {
     addTemporarySaveActions();
@@ -935,6 +1050,20 @@ function renderChatReply({ text, intent, scenarios }) {
   }
   if (!assistantOpen && !suppress) setAssistantBadge('answer');
   updateChatPlaceholder(intent === 'PLAN' ? 'planning' : 'idle');
+}
+
+function renderChatGrounding({ sources = [], suggestedQuestions = [], actions = [], technicalDetails = null }) {
+  if (!sources.length && !suggestedQuestions.length && !actions.length && !technicalDetails) return;
+  const messages = document.getElementById('chat-msgs');
+  const wrap = document.createElement('div');
+  wrap.className = 'chat-grounding';
+  wrap.innerHTML = `
+    ${sources.length ? `<div class="chat-sources"><span>Sources</span>${sources.map(source => `<span class="source-label ${esc(source.type || '')}">${esc(source.label)}${source.section ? ` · ${esc(source.section)}` : ''}</span>`).join('')}</div>` : ''}
+    ${technicalDetails ? `<details><summary>QA evidence and technical details</summary><pre>${esc(technicalDetails)}</pre></details>` : ''}
+    ${actions.length ? `<div class="explanation-actions">${actions.map(item => `<button ${actionAttrs('runAssistantAction', [item])}>${esc(item.label)}</button>`).join('')}</div>` : ''}
+    ${suggestedQuestions.length ? `<div class="assistant-followups">${suggestedQuestions.map(question => `<button ${actionAttrs('askAegis', [question])}>${esc(question)}</button>`).join('')}</div>` : ''}`;
+  messages.appendChild(wrap);
+  messages.scrollTop = messages.scrollHeight;
 }
 
 function showTemporaryScenarioSavePrompt(data) {
@@ -1360,8 +1489,10 @@ function renderReportState(data, { silent = false } = {}) {
   allScenarioData = data.scenarios || [];
   if (!silent) finishApiConsoleFromReport(data);
   if (!silent) {
-    activeJourneyStage = 'run';
-    if (activeWorkspace === 'ui_testing') renderWorkspaceNavigation();
+    if (activeWorkspace === 'executions') {
+      executionTab = 'active';
+      renderWorkspaceNavigation();
+    }
   }
   document.getElementById('m-total').textContent  = s.total  ?? 0;
   document.getElementById('m-pass').textContent   = s.passed ?? 0;
@@ -1730,7 +1861,7 @@ function setAgentState(state) {
   dot.style.background=s.c; dot.className='status-dot '+s.cls; lbl.textContent=s.l;
   if (state === 'running') updateChatPlaceholder('running');
   else if (state === 'thinking') updateChatPlaceholder('thinking');
-  else if (currentPlan && activeWorkspace === 'ui_testing' && activeJourneyStage === 'plan') updateChatPlaceholder('planning');
+  else if (currentPlan && activeWorkspace === 'test_assets' && activeJourneyStage === 'plan') updateChatPlaceholder('planning');
   else updateChatPlaceholder(lastReportData?.summary?.failed > 0 ? 'failed' : 'idle');
 }
 function resetExec() {
@@ -1836,14 +1967,20 @@ function showFeatureSessionConversation(session) {
   if (!activeSessionChatId) generalChatHtml = msgs.innerHTML;
   activeSessionChatId = session.id;
   sessionActions.hidden = false;
+  const analyzeButton = sessionActions.querySelector('[data-action="analyzeActiveFeatureSession"]');
+  if (analyzeButton) {
+    const ready = session.title?.trim().length >= 4 && !/^untitled\b/i.test(session.title) && session.goal?.trim().length >= 12;
+    analyzeButton.disabled = !ready;
+    analyzeButton.title = ready ? 'Analyze the saved design context' : 'Save a meaningful title and testing goal before analysis';
+  }
   msgs.innerHTML = '';
   if (!(session.conversation || []).length) {
     addChatMsg(`This is a private workspace for **${session.title}**. Describe the new behavior and expected outcome here, or attach requirements and test cases. I will ask for missing details before proposing coverage.`, 'agent', 'session');
   } else {
     session.conversation.slice(-30).forEach(message => addChatMsg(message.text, message.role === 'user' ? 'user' : 'agent', message.role === 'agent' ? 'session' : null));
   }
-  document.getElementById('chat-intent-badge').textContent = 'feature session';
-  document.getElementById('assistant-context-label').textContent = 'Feature session';
+  document.getElementById('chat-intent-badge').textContent = 'test design';
+  document.getElementById('assistant-context-label').textContent = 'Test design';
   document.getElementById('assistant-title').textContent = session.title;
   document.getElementById('chat-input').placeholder = `Add context for ${session.title}...`;
 }
@@ -1854,7 +1991,7 @@ function discussFeatureSession(session) {
 }
 
 function triggerSessionAttachment() {
-  if (!activeSessionChatId) return toast('Open a feature session before attaching documents.');
+  if (!activeSessionChatId) return toast('Open a test design before attaching documents.');
   document.getElementById('session-chat-files')?.click();
 }
 
@@ -1873,12 +2010,23 @@ uiTesting = initUiTesting({
   onSessionConversation: showFeatureSessionConversation,
   onExplain: openExplanation,
   onDiscuss: discussFeatureSession,
-  onStateChange: saveCurrentUiWorkspace,
+  onStateChange: () => {
+    renderWorkspaceNavigation();
+    saveCurrentUiWorkspace();
+  },
+});
+
+qualityWorkspace = initQualityWorkspace({
+  getApp: () => currentApp,
+  onError: error => toast(error.message || 'Quality evidence could not be loaded.'),
 });
 
 bindActions({
   addScenarioToPlan,
+  askAegis,
   askExplanation,
+  askInsight,
+  askWorkspaceContext,
   answerTemporaryScenarioSave,
   closeAssistant,
   closeApiConsole,
@@ -1893,6 +2041,8 @@ bindActions({
   handlePlanOverlayClick,
   markLayerSkipped,
   openDrawer,
+  openQualityTarget,
+  openStartTask,
   openReportFromApiConsole,
   previewScenario,
   previewScenarioFromPlan,
@@ -1909,6 +2059,7 @@ bindActions({
   setActiveRunner,
   switchTab,
   switchJourneyStage,
+  switchExecutionTab,
   switchWorkspaceTab,
   triggerSessionAttachment,
   analyzeActiveFeatureSession,

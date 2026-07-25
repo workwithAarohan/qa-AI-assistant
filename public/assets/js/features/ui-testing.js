@@ -82,7 +82,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     draggedPlanItemId: null,
     editingPlan: false,
     previewedCaseId: null,
-    workspace: 'library',
+    assetView: 'grouped',
+    workspace: 'test_assets',
   };
 
   const base = () => `/api/apps/${encodeURIComponent(state.appId)}/ui-testing`;
@@ -113,6 +114,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     state.library = library;
     state.sessions = sessionData.sessions || [];
     state.runs = runData.runs || [];
+    if (!state.activeHistoryRun && state.runs.length) state.activeHistoryRun = state.runs[0];
     renderLibrary();
     renderSessions();
     renderRunHistory();
@@ -139,6 +141,12 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     const savedSessionId = localStorage.getItem(`aegis.ui-session.${state.appId}`);
     if (savedSessionId && state.sessions.some(session => session.id === savedSessionId)) await openSession(savedSessionId);
+    else if (!state.activeSession) {
+      const latestActive = [...state.sessions]
+        .filter(session => session.status === 'active')
+        .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0))[0];
+      if (latestActive) await openSession(latestActive.id);
+    }
   }
 
   function renderLibrary() {
@@ -146,13 +154,30 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const features = state.library.features || [];
     const featureMap = new Map(features.map(feature => [feature.id, feature]));
     const search = document.getElementById('library-search')?.value?.trim()?.toLowerCase() || '';
+    const type = document.getElementById('library-type-filter')?.value || 'all';
+    const featureFilter = document.getElementById('library-feature-filter')?.value || 'all';
     const status = document.getElementById('library-status-filter')?.value || 'all';
     const readiness = document.getElementById('library-readiness-filter')?.value || 'all';
+    const result = document.getElementById('library-result-filter')?.value || 'all';
     const filtered = cases.filter(testCase => {
       const feature = featureMap.get(testCase.featureId);
       const haystack = `${testCase.title} ${testCase.objective} ${feature?.name || ''}`.toLowerCase();
-      return (!search || haystack.includes(search)) && (status === 'all' || testCase.status === status) && (readiness === 'all' || testCase.stepReadiness === readiness);
+      const resultMatches = result === 'all'
+        || (result === 'not_run' ? !testCase.lastResult : testCase.lastResult === result);
+      return (!search || haystack.includes(search))
+        && (type === 'all' || (testCase.type || 'ui') === type)
+        && (featureFilter === 'all' || testCase.featureId === featureFilter)
+        && (status === 'all' || testCase.status === status)
+        && (readiness === 'all' || testCase.stepReadiness === readiness)
+        && resultMatches;
     });
+
+    const featureSelect = document.getElementById('library-feature-filter');
+    if (featureSelect) {
+      const selectedFeature = featureSelect.value;
+      featureSelect.innerHTML = '<option value="all">All features</option>' + features.map(feature => `<option value="${attr(feature.id)}">${esc(feature.name)}</option>`).join('');
+      featureSelect.value = features.some(feature => feature.id === selectedFeature) ? selectedFeature : 'all';
+    }
 
     document.getElementById('library-total').textContent = cases.length;
     document.getElementById('library-verified').textContent = cases.filter(testCase => testCase.status === 'verified').length;
@@ -161,15 +186,18 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
 
     const grouped = new Map();
     for (const testCase of filtered) {
-      if (!grouped.has(testCase.featureId)) grouped.set(testCase.featureId, []);
-      grouped.get(testCase.featureId).push(testCase);
+      const groupId = state.assetView === 'flat' ? '__all__' : testCase.featureId;
+      if (!grouped.has(groupId)) grouped.set(groupId, []);
+      grouped.get(groupId).push(testCase);
     }
     const host = document.getElementById('ui-library-groups');
     if (!grouped.size) {
-      host.innerHTML = '<div class="quiet-empty"><strong>No matching test cases</strong><span>Change the filters or create a feature session for new coverage.</span></div>';
+      host.innerHTML = '<div class="quiet-empty"><strong>No matching test assets</strong><span>Change the filters or create a Test Design for new coverage.</span></div>';
     } else {
       host.innerHTML = [...grouped.entries()].map(([featureId, testCases]) => {
-        const feature = featureMap.get(featureId) || { name: humanStatus(featureId), description: '' };
+        const feature = featureId === '__all__'
+          ? { name: 'All Test Assets', description: 'A flat view across every configured application feature.' }
+          : featureMap.get(featureId) || { name: humanStatus(featureId), description: '' };
         return `<section class="library-feature">
           <div class="library-feature-head">
             <div><h2>${esc(feature.name)}</h2><p>${esc(feature.description || `${testCases.length} reusable UI cases`)}</p></div>
@@ -179,14 +207,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
             <div class="test-case-row table-head"><span></span><span>Test case</span><span>Lifecycle</span><span>Steps</span><span>Last result</span><span>Actions</span></div>
             ${testCases.map(testCase => `<div class="test-case-row" data-test-case-id="${esc(testCase.id)}">
               <label class="case-check"><input type="checkbox" data-ui-select-case="${esc(testCase.id)}" ${state.selectedCases.has(testCase.id) ? 'checked' : ''}><span></span></label>
-              <div class="case-main"><strong>${esc(testCase.title)}</strong><p>${esc(testCase.objective)}</p>${testCase.autoAdded ? '<small>Dependency added</small>' : ''}</div>
+              <div class="case-main"><strong>${esc(testCase.title)} <span class="asset-type">${esc(String(testCase.type || 'ui').toUpperCase())}</span></strong><p>${esc(testCase.objective)}</p>${testCase.autoAdded ? '<small>Dependency added</small>' : ''}</div>
               <span class="state-pill ${esc(testCase.status)}">${esc(humanStatus(testCase.status))}</span>
               <span class="readiness ${esc(testCase.stepReadiness)}">${testCase.stepReadiness === 'ready' ? 'Ready' : 'Needs preparation'}</span>
               <div class="last-result"><strong class="${esc(testCase.lastResult || '')}">${esc(humanStatus(testCase.lastResult || 'Not run'))}</strong><small>${esc(formatDate(testCase.lastRunAt))}</small></div>
               <div class="case-actions">
                 ${testCase.status === 'review_required' ? `<button class="text-command" data-ui-action="approve-heal" data-id="${esc(testCase.id)}">Review heal</button>` : ''}
-                <button class="icon-command" title="Preview saved steps" data-ui-action="preview-case" data-id="${esc(testCase.id)}" ${testCase.previewSteps?.length ? '' : 'disabled'}>›</button>
-                <button class="btn compact" data-ui-action="run-case" data-id="${esc(testCase.id)}">Run</button>
+                <button class="text-command" data-ui-action="preview-case" data-id="${esc(testCase.id)}" ${testCase.previewSteps?.length ? '' : 'disabled'}>Preview steps</button>
+                <button class="text-command" data-ui-action="add-case-to-plan" data-id="${esc(testCase.id)}">${state.selectedCases.has(testCase.id) ? 'Added' : 'Add to plan'}</button>
+                <button class="btn compact" data-ui-action="run-case" data-id="${esc(testCase.id)}">${testCase.stepReadiness === 'ready' ? 'Quick run' : 'Run now'}</button>
               </div>
             </div>`).join('')}
           </div>
@@ -194,6 +223,10 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       }).join('');
     }
     renderSelectionBar();
+    const viewToggle = document.getElementById('library-view-toggle');
+    if (viewToggle) viewToggle.textContent = state.assetView === 'grouped' ? 'Flat view' : 'Group by feature';
+    const suiteCount = document.getElementById('library-suite-count');
+    if (suiteCount) suiteCount.textContent = `${cases.length} test${cases.length === 1 ? '' : 's'}`;
   }
 
   function renderSelectionBar() {
@@ -205,8 +238,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       : (count ? 'The plan will contain only this selection and declared dependencies.' : 'Choose cases from any feature.');
     bar.classList.toggle('visible', count > 0 || state.editingPlan);
     bar.querySelector('[data-ui-action="create-library-plan"]').disabled = count === 0;
-    bar.querySelector('[data-ui-action="create-library-plan"]').textContent = state.editingPlan ? 'Update plan' : 'Create plan';
-    bar.querySelector('[data-ui-action="run-selected-cases"]').disabled = count === 0;
+    bar.querySelector('[data-ui-action="create-library-plan"]').textContent = state.editingPlan ? 'Update plan' : 'Review & run';
     document.getElementById('library-run-all').disabled = !(state.library.testCases || []).length;
   }
 
@@ -283,7 +315,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         <span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps` : 'Needs preparation'}</span>
         <div class="order-actions">
           ${item.autoAdded ? `<button class="text-command" data-ui-action="explain-plan-item" data-id="${esc(item.testCaseId || item.draftCaseId || item.scenarioId)}">Why included?</button>` : ''}
-          ${item.steps?.length ? `<button class="icon-command" title="Preview saved steps" data-ui-action="preview-plan-case" data-id="${esc(item.testCaseId || item.draftCaseId)}">›</button>` : ''}
+          ${item.steps?.length ? `<button class="text-command" data-ui-action="preview-plan-case" data-id="${esc(item.testCaseId || item.draftCaseId)}">Preview steps</button>` : ''}
           ${editableLibraryPlan && !item.autoAdded ? `<button class="text-command danger" data-ui-action="remove-plan-item" data-id="${esc(item.testCaseId)}" ${explicitItemCount <= 1 ? 'disabled title="A plan requires at least one selected case"' : ''}>Remove</button>` : ''}
         </div>
       </div>`; }).join('')}
@@ -391,8 +423,18 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const sessions = state.sessions.filter(session => session.status === state.sessionFilter);
     const host = document.getElementById('session-list');
     host.innerHTML = sessions.length ? sessions.map(session => `<button class="session-list-item ${state.activeSession?.id === session.id ? 'active' : ''}" data-ui-action="open-session" data-id="${esc(session.id)}">
-      <strong>${esc(session.title)}</strong><span>${esc(humanStatus(session.analysisStatus))}</span><small>${esc(formatDate(session.updatedAt))}</small>
+      <strong>${esc(session.title)}</strong><span>${esc(designProgress(session))}</span><small>${esc(formatDate(session.updatedAt))}</small>
     </button>`).join('') : '<div class="session-list-empty">No sessions in this state.</div>';
+  }
+
+  function designProgress(session) {
+    const latestRun = state.sessionRun && state.activeSession?.id === session.id ? state.sessionRun : null;
+    if (latestRun && ['failed', 'error'].includes(String(latestRun.status).toLowerCase())) return 'Run failed';
+    if (latestRun && ['success', 'pass', 'passed'].includes(String(latestRun.status).toLowerCase())) return 'Run complete';
+    if (session.planId) return 'Plan ready';
+    if (session.draftCases?.length) return `${session.draftCases.length} cases proposed`;
+    if (session.analysisStatus === 'needs_clarification') return 'Needs clarification';
+    return 'Needs context';
   }
 
   async function loadRunHistory() {
@@ -402,23 +444,37 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const data = await request(`${base()}/runs?query=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}&limit=200`);
     state.runs = data.runs || [];
     if (state.activeHistoryRun && !state.runs.some(run => run.id === state.activeHistoryRun.id)) state.activeHistoryRun = null;
+    if (!state.activeHistoryRun && state.runs.length) {
+      state.activeHistoryRun = await request(`${base()}/runs/${encodeURIComponent(state.runs[0].id)}`).catch(() => state.runs[0]);
+    }
     renderRunHistory();
   }
 
   function renderRunHistory() {
     const host = document.getElementById('run-history-list');
     if (!host) return;
-    host.innerHTML = state.runs.length ? state.runs.map(run => {
+    const rows = state.runs.map(run => {
       const summary = run.summary || {};
       const status = runStatus(run.status);
-      return `<button class="history-row ${state.activeHistoryRun?.id === run.id ? 'active' : ''}" data-ui-action="open-history-run" data-id="${esc(run.id)}">
+      return { run, html: `<button class="history-row ${state.activeHistoryRun?.id === run.id ? 'active' : ''}" data-ui-action="open-history-run" data-id="${esc(run.id)}">
         <span class="history-status ${status}"></span>
-        <span class="history-main"><strong>${esc(run.planName || `UI plan ${String(run.planId || run.id).slice(0, 8)}`)}</strong><small>${esc((run.results || []).map(result => result.scenarioName || result.scenarioId).filter(Boolean).slice(0, 3).join(', ') || `${summary.total || 0} test cases`)}</small></span>
+        <span class="history-main"><strong>${esc(run.planName || `Execution ${String(run.planId || run.id).slice(0, 8)}`)}</strong><small>${esc((run.results || []).map(result => result.scenarioName || result.scenarioId).filter(Boolean).slice(0, 3).join(', ') || `${summary.total || 0} test cases`)}</small></span>
         <span class="history-outcome ${status}">${status === 'success' ? 'Passed' : 'Failed'}</span>
-        <span class="history-counts">${summary.passed || 0} passed · ${summary.failed || 0} failed${summary.healed ? ` · ${summary.healed} healed` : ''}</span>
+        <span class="history-counts">${Math.max(0, (summary.passed || 0) - (summary.healed || 0))} clean · ${summary.failed || 0} failed${summary.healed ? ` · ${summary.healed} healed` : ''}</span>
         <span class="history-time">${esc(formatDuration(run.durationMs))}<small>${esc(formatDate(run.completedAt || run.createdAt))}</small></span>
-      </button>`;
-    }).join('') : '<div class="quiet-empty"><strong>No matching runs</strong><span>Completed UI plans will appear here.</span></div>';
+      </button>` };
+    });
+    const groups = [['Today', []], ['Yesterday', []], ['Earlier', []]];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    for (const row of rows) {
+      const at = new Date(row.run.completedAt || row.run.createdAt || 0);
+      const age = Math.floor((today.getTime() - new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime()) / 86400000);
+      groups[age <= 0 ? 0 : age === 1 ? 1 : 2][1].push(row.html);
+    }
+    host.innerHTML = rows.length
+      ? groups.filter(([, items]) => items.length).map(([label, items]) => `<div class="history-group"><div class="history-group-label">${label}</div>${items.join('')}</div>`).join('')
+      : '<div class="quiet-empty"><strong>No matching runs</strong><span>Completed test executions will appear here.</span></div>';
     renderRunHistoryDetail();
   }
 
@@ -436,7 +492,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     host.className = 'history-detail';
     host.innerHTML = `<div class="history-detail-head">
       <div><span class="state-pill ${status === 'success' ? 'verified' : 'review_required'}">${status === 'success' ? 'Passed' : 'Failed'}</span><h2>${esc(run.planName || 'UI test plan')}</h2><p>${esc(formatDate(run.completedAt || run.createdAt))} · ${esc(formatDuration(run.durationMs))}</p></div>
-      <div class="history-detail-actions"><button class="btn ghost" data-ui-action="explain-history-run" data-id="${esc(run.id)}">Explain result</button>${run.planId ? `<button class="btn ghost" data-ui-action="open-history-plan" data-id="${esc(run.id)}">View plan</button>` : ''}</div>
+      <div class="history-detail-actions"><button class="btn ghost" data-ui-action="explain-history-run" data-id="${esc(run.id)}">Explain result</button>${run.planId ? `<button class="btn ghost" data-ui-action="open-history-plan" data-id="${esc(run.id)}">View plan</button><button class="btn primary" data-ui-action="run-history-again" data-id="${esc(run.planId)}">Run again</button>` : ''}</div>
     </div>
     <div class="history-summary-strip"><span><strong>${summary.total || run.results?.length || 0}</strong>Total</span><span class="passed"><strong>${summary.passed || 0}</strong>Passed</span><span class="failed"><strong>${summary.failed || 0}</strong>Failed</span><span class="healed"><strong>${summary.healed || 0}</strong>Healed</span></div>
     <div class="history-results">${(run.results || []).length ? run.results.map(result => {
@@ -557,7 +613,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     localStorage.setItem(`aegis.ui-session.${state.appId}`, session.id);
     renderSessions();
     renderSessionDetail();
-    if (state.workspace === 'feature_sessions') onSessionConversation(session);
+    if (state.workspace === 'test_design') onSessionConversation(session);
   }
 
   function draftCaseMarkup(testCase) {
@@ -587,14 +643,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           <label class="session-goal-field">Testing goal<textarea name="goal" rows="3" maxlength="2000" placeholder="Describe the behavior and observable outcome QA should validate.">${esc(session.goal || '')}</textarea></label>
           <label data-new-feature-field>New feature name<input name="featureName" maxlength="80" value="${attr(newFeatureName)}" placeholder="Permissions"></label>
         </div>
-        <div class="session-context-footer"><span>Changes and files stay private to this feature session.</span><button class="btn primary" type="submit">Save context</button></div>
+      <div class="session-context-footer"><span>Changes and files stay private to this test design.</span><button class="btn primary" type="submit">Save context</button></div>
       </form>
       <section class="session-section session-upload-dropzone">
         <div class="session-section-head"><div><h3>Source material</h3><p>Requirements and test cases used only inside this session.</p></div><label class="btn ghost upload-button">${artifacts.length ? 'Upload more' : 'Upload files'}<input id="session-add-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json"></label></div>
         <div class="artifact-list">${artifactListMarkup(artifacts)}</div>
       </section>
       ${questions.length ? `<div class="clarification-box"><strong>More information needed</strong>${questions.map(question => `<p>${esc(question)}</p>`).join('')}</div>` : ''}
-      <div class="session-stage-actions"><span>Analysis uses only this session's goal, conversation, and uploaded sources.</span><button class="btn primary" data-ui-action="analyze-session" ${session.analysisStatus === 'analyzing' ? 'disabled' : ''}>${session.analysisStatus === 'analyzing' ? 'Analyzing...' : session.draftCases?.length ? 'Analyze again' : 'Analyze context'}</button></div>
+      <div class="session-stage-actions"><span>Analysis requires a meaningful title and goal, and uses only this design's conversation and sources.</span><button class="btn primary" data-ui-action="analyze-session" ${session.analysisStatus === 'analyzing' || !contextReady ? 'disabled' : ''}>${session.analysisStatus === 'analyzing' ? 'Analyzing...' : session.draftCases?.length ? 'Analyze again' : 'Analyze context'}</button></div>
     </div>`;
   }
 
@@ -614,7 +670,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       <div class="session-stage-heading"><div><span>Step 3</span><h3>${esc(plan.name)}</h3><p>Review the exact session-only scope and prepare supported browser actions before execution.</p></div><span class="readiness ${ready ? 'ready' : 'needs_preparation'}">${esc(humanStatus(plan.preparationStatus))}</span></div>
       <div class="session-plan-list">${plan.items.map((item, index) => `<article class="session-plan-row">
         <span class="session-plan-order">${index + 1}</span><div><strong>${esc(item.title)}</strong><p>${esc(item.objective)}</p></div><span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps` : 'Needs preparation'}</span>
-        ${item.steps?.length ? `<button class="icon-command" title="Preview prepared steps" data-ui-action="preview-session-plan-case" data-id="${esc(item.draftCaseId || item.scenarioId)}">›</button>` : '<span></span>'}
+        ${item.steps?.length ? `<button class="text-command" data-ui-action="preview-session-plan-case" data-id="${esc(item.draftCaseId || item.scenarioId)}">Preview steps</button>` : '<span></span>'}
       </article>`).join('')}</div>
       <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="cases">Modify cases</button><span>${ready ? 'The ordered steps are ready for QA execution.' : 'Preparation validates every generated action before Run is enabled.'}</span><button class="btn primary" data-ui-action="session-plan-primary" ${preparing ? 'disabled' : ''}>${preparing ? 'Preparing...' : ready ? 'Run plan' : 'Prepare plan'}</button></div>
     </div>`;
@@ -631,7 +687,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       <div class="session-stage-heading"><div><span>Step 4</span><h3>${running ? 'Executing session plan' : passed ? 'Session run passed' : 'Session run needs review'}</h3><p>${running ? `${completed} of ${total} test cases complete. The visible browser continues running.` : `${summary.passed || 0} passed · ${summary.failed || 0} failed · ${summary.healed || 0} healed`}</p></div><span class="state-pill ${running ? 'running' : passed ? 'verified' : 'review_required'}">${running ? 'Running' : passed ? 'Passed' : 'Failed'}</span></div>
       ${running ? `<div class="session-run-progress"><span style="width:${total ? Math.round((completed / total) * 100) : 0}%"></span></div>` : ''}
       <div class="session-run-results">${run.results?.length ? run.results.map(result => `<article><span class="history-status ${runStatus(result.status)}"></span><div><strong>${esc(result.scenarioName || humanStatus(result.scenarioId))}</strong><p>${result.error ? esc(result.error) : result.healCount ? `Passed after ${result.healCount} heal` : 'Execution completed'}</p></div><span class="history-outcome ${runStatus(result.status)}">${runStatus(result.status) === 'success' ? 'Passed' : 'Failed'}</span></article>`).join('') : `<div class="inline-empty">${running ? 'Scenario results will appear here after execution.' : 'Detailed results are unavailable for this run.'}</div>`}</div>
-      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="plan">View plan</button><span>${running ? 'You can leave this section; execution continues in the active application workspace.' : 'Review the outcome before choosing permanent coverage.'}</span>${!running ? '<button class="btn primary" data-ui-action="session-stage" data-stage="promote">Review promotion</button>' : ''}</div>
+      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="plan">View plan</button><button class="btn ghost" data-ui-action="open-live-execution">Open live execution</button><span>${running ? 'You can leave this section; execution continues in Executions.' : 'Review the outcome before choosing permanent coverage.'}</span>${!running ? '<button class="btn primary" data-ui-action="session-stage" data-stage="promote">Review promotion</button>' : ''}</div>
     </div>`;
   }
 
@@ -640,7 +696,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const resultMap = new Map((run?.results || []).map(result => [result.draftCaseId || result.scenarioId, result]));
     const remaining = session.draftCases.filter(testCase => !promoted.has(testCase.id));
     return `<div class="session-stage-content" data-session-content="promote">
-      <div class="session-stage-heading"><div><span>Step 5</span><h3>Choose reusable coverage</h3><p>Promotion is explicit. Selected cases enter the Test Library as Draft and remain linked to this session.</p></div><span class="session-stage-count">${promoted.size} promoted</span></div>
+      <div class="session-stage-heading"><div><span>Step 5</span><h3>Choose reusable coverage</h3><p>Promotion is explicit. Selected cases enter Test Assets as Draft and remain linked to this design.</p></div><span class="session-stage-count">${promoted.size} promoted</span></div>
       <div class="session-promotion-list">${session.draftCases.map(testCase => {
         const result = resultMap.get(testCase.id);
         const isPromoted = promoted.has(testCase.id);
@@ -656,7 +712,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const host = document.getElementById('session-detail');
     if (!session) {
       host.className = 'session-detail-empty';
-      host.innerHTML = '<div><strong>No feature session selected</strong><p>Create a session to test new functionality without adding it to the permanent library.</p><button class="btn primary" data-ui-action="open-new-session">New feature session</button></div>';
+      host.innerHTML = '<div><strong>No test design selected</strong><p>Create a design to test new functionality without adding it to permanent Test Assets.</p><button class="btn primary" data-ui-action="open-new-session">New test design</button></div>';
       return;
     }
     const artifacts = session.artifacts || [];
@@ -664,7 +720,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const existingFeatureId = session.featureTarget?.mode === 'existing' ? session.featureTarget.id : '';
     const newFeatureName = session.featureTarget?.mode === 'new' ? session.featureTarget.name : '';
     const featureOptions = (state.library.features || []).map(feature => `<option value="${attr(feature.id)}" ${feature.id === existingFeatureId ? 'selected' : ''}>${esc(feature.name)}</option>`).join('');
-    const contextReady = session.goal?.trim().length >= 12 || session.conversation?.some(message => message.role === 'user' && message.text?.trim().length >= 20);
+    const meaningfulTitle = session.title?.trim().length >= 4 && !/^untitled\b/i.test(session.title);
+    const contextReady = meaningfulTitle && session.goal?.trim().length >= 12;
     const stages = [['context','Context'],['cases','Cases'],['plan','Plan'],['run','Run'],['promote','Promote']];
     if (!sessionStageEnabled(state.activeSessionStage)) state.activeSessionStage = inferredSessionStage(session);
     const currentStageIndex = stages.findIndex(([id]) => id === state.activeSessionStage);
@@ -676,7 +733,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
             : sessionPromoteMarkup(session, state.sessionRun);
     host.className = 'session-detail';
     host.innerHTML = `<div class="session-detail-head">
-      <div><span class="eyebrow">${esc(humanStatus(session.status))} session</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Describe the new behavior in chat or complete the session context below.')}</p></div>
+      <div><span class="eyebrow">${esc(humanStatus(session.status))} test design</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Describe the new behavior in chat or complete the design context below.')}</p></div>
       <div class="session-head-actions"><button class="btn ghost" data-ui-action="discuss-session">Discuss</button>${session.status === 'active' ? '<button class="btn ghost" data-ui-action="complete-session">Complete</button>' : ''}${session.status !== 'archived' ? '<button class="btn ghost" data-ui-action="archive-session">Archive</button>' : '<button class="btn danger" data-ui-action="delete-session">Delete</button>'}</div>
     </div>
     <div class="session-stage-strip">${stages.map(([id, label], index) => `<button data-ui-action="session-stage" data-stage="${id}" class="${index < currentStageIndex && sessionStageEnabled(id) ? 'complete' : index === currentStageIndex ? 'active' : ''}" ${sessionStageEnabled(id) ? '' : 'disabled'}><i>${index + 1}</i>${label}</button>`).join('')}</div>
@@ -781,7 +838,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     await loadSessions();
     onNavigate('sessions');
     await openSession(session.id);
-    onDiscuss(state.activeSession);
   }
 
   async function loadSessions() {
@@ -801,10 +857,22 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     try {
       if (action === 'open-new-session') await createDraftSession();
       else if (action === 'close-preview') clearPreviewAction();
-      else if (action === 'clear-selection') { state.selectedCases.clear(); state.editingPlan = false; renderLibrary(); }
+      else if (action === 'clear-selection') { state.selectedCases.clear(); state.editingPlan = false; renderLibrary(); onStateChange(); }
       else if (action === 'create-library-plan') await createLibraryPlan();
-      else if (action === 'run-selected-cases') await createLibraryPlan([...state.selectedCases], { runWhenReady: true });
-      else if (action === 'run-all-cases') await createLibraryPlan(state.library.testCases.map(testCase => testCase.id), { runWhenReady: true });
+      else if (action === 'add-case-to-plan') {
+        state.selectedCases.add(button.dataset.id);
+        renderLibrary();
+        onStateChange();
+      }
+      else if (action === 'toggle-asset-view') {
+        state.assetView = state.assetView === 'grouped' ? 'flat' : 'grouped';
+        renderLibrary();
+      }
+      else if (action === 'run-all-cases') {
+        const count = state.library.testCases.length;
+        if (!window.confirm(`Run the complete configured UI suite containing ${count} test${count === 1 ? '' : 's'}?`)) return;
+        await createLibraryPlan(state.library.testCases.map(testCase => testCase.id), { runWhenReady: true });
+      }
       else if (action === 'run-case') await createLibraryPlan([button.dataset.id], { runWhenReady: true });
       else if (action === 'preview-case') {
         const testCase = state.library.testCases.find(item => item.id === button.dataset.id);
@@ -843,6 +911,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       else if (action === 'remove-plan-item') await removePlanItem(button.dataset.id);
       else if (action === 'open-history-run') await openHistoryRun(button.dataset.id);
       else if (action === 'open-history-plan') await openHistoryPlan(button.dataset.id);
+      else if (action === 'run-history-again') await runPlanById(button.dataset.id);
       else if (action === 'explain-history-run') onExplain({ type: 'run', runId: button.dataset.id });
       else if (action === 'explain-history-scenario') onExplain({ type: button.dataset.kind || 'scenario_result', runId: button.dataset.id, scenarioId: button.dataset.scenarioId });
       else if (action === 'discuss-session' && state.activeSession) onDiscuss(state.activeSession);
@@ -850,6 +919,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       else if (action === 'filter-sessions') { state.sessionFilter = button.dataset.status; renderSessions(); }
       else if (action === 'open-session') await openSession(button.dataset.id);
       else if (action === 'session-stage') setSessionStage(button.dataset.stage);
+      else if (action === 'open-live-execution') onNavigate('runs');
       else if (action === 'archive-session') {
         await request(`${base()}/sessions/${state.activeSession.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'archived' }) });
         localStorage.removeItem(`aegis.ui-session.${state.appId}`); state.activeSession = null; onSessionConversation(null); await loadSessions(); renderSessionDetail();
@@ -913,6 +983,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       if (event.target.checked) state.selectedCases.add(event.target.dataset.uiSelectCase);
       else state.selectedCases.delete(event.target.dataset.uiSelectCase);
       renderSelectionBar();
+      onStateChange();
     }
   });
   document.addEventListener('submit', event => {
@@ -1004,8 +1075,11 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     uploadFiles(state.activeSession.id, event.dataTransfer.files).catch(error => toast(error.message));
   });
   document.getElementById('library-search')?.addEventListener('input', renderLibrary);
+  document.getElementById('library-type-filter')?.addEventListener('change', renderLibrary);
+  document.getElementById('library-feature-filter')?.addEventListener('change', renderLibrary);
   document.getElementById('library-status-filter')?.addEventListener('change', renderLibrary);
   document.getElementById('library-readiness-filter')?.addEventListener('change', renderLibrary);
+  document.getElementById('library-result-filter')?.addEventListener('change', renderLibrary);
   let historySearchTimer = null;
   document.getElementById('run-history-search')?.addEventListener('input', () => {
     clearTimeout(historySearchTimer);
@@ -1065,7 +1139,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         }).catch(() => {});
       }
       renderSessionDetail();
-      if (state.workspace === 'feature_sessions') onSessionConversation(data);
+      if (state.workspace === 'test_design') onSessionConversation(data);
       return true;
     }
     if (type === 'ui_testing_error') {
@@ -1084,14 +1158,18 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   return {
+    hasSelection: () => state.selectedCases.size > 0 || state.editingPlan,
     getActivePlanId: () => state.activePlan?.id || null,
-    getActiveSessionId: () => state.workspace === 'feature_sessions' ? state.activeSession?.id || null : null,
+    getActiveSessionId: () => state.workspace === 'test_design' ? state.activeSession?.id || null : null,
+    getActiveHistoryRunId: () => state.activeHistoryRun?.id || null,
     getEditingPlanId: () => state.editingPlan ? state.activePlan?.id || null : null,
     getPreviewCaseId: () => state.previewedCaseId,
     approveHealById: approveHeal,
     handleRunState,
     handleEvent,
     loadRunHistory,
+    openHistoryRunById: openHistoryRun,
+    openSessionById: openSession,
     modifyPlanById,
     openPlanById,
     refresh,
@@ -1099,7 +1177,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     isFeatureSessionPlanId: planId => !!planId && state.sessionPlan?.id === planId,
     showActiveFeatureSessionRun() {
       if (!state.activeSession || !state.sessionPlan) return false;
-      state.workspace = 'feature_sessions';
+      state.workspace = 'test_design';
       if (state.sessionRun) setSessionStage('run');
       return true;
     },
@@ -1113,8 +1191,16 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     },
     setWorkspace(workspace) {
       state.workspace = workspace;
-      if (workspace !== 'feature_sessions' && state.activeSession) onSessionConversation(null);
-      else if (workspace === 'feature_sessions' && state.activeSession) onSessionConversation(state.activeSession);
+      if (workspace !== 'test_design' && state.activeSession) onSessionConversation(null);
+      else if (workspace === 'test_design' && state.activeSession) onSessionConversation(state.activeSession);
+    },
+    focusAssetById(testCaseId) {
+      const testCase = state.library.testCases.find(item => item.id === testCaseId);
+      if (!testCase) return;
+      const search = document.getElementById('library-search');
+      if (search) search.value = testCase.title;
+      renderLibrary();
+      requestAnimationFrame(() => document.querySelector(`[data-test-case-id="${CSS.escape(testCaseId)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
     },
   };
 }

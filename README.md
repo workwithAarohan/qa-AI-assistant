@@ -1,6 +1,6 @@
-# QA Assistant
+# AEGIS Quality Workspace
 
-QA Assistant is an in-app UI testing workspace for planning, running, healing, and reviewing browser tests across multiple demo applications. It combines a reusable test library, document-grounded feature test sessions, Playwright browser automation, app-isolated storage, and a contextual QA assistant.
+AEGIS is an application-isolated quality workspace for designing, running, healing, and understanding automated tests. It combines canonical Test Assets, requirements-grounded Test Designs, Playwright execution, deterministic Quality Insights, and a contextual QA copilot.
 
 The app is built as a local Node/Express application with a WebSocket-driven frontend.
 
@@ -22,10 +22,10 @@ production concerns later.
   - "Plan login tests only for valid and empty fields"
   - "Why did the last test fail?"
   - "What did the auto-heal change?"
-- Selects reusable test cases across features and creates an exact, dependency-aware execution plan.
-- Creates persistent feature test sessions for new functionality without adding generated cases to regression coverage automatically.
-- Accepts PDF, DOCX, Markdown, TXT, CSV, and JSON source documents inside private feature sessions.
-- Keeps generated cases as session drafts until QA explicitly promotes selected cases into the Test Library.
+- Selects reusable Test Assets across features and creates an exact, dependency-aware execution plan.
+- Creates persistent Test Designs for new functionality without adding generated cases to regression coverage automatically.
+- Accepts PDF, DOCX, Markdown, TXT, CSV, and JSON source documents inside private Test Designs.
+- Keeps generated cases temporary until QA explicitly promotes selected cases into Test Assets.
 - Tracks Draft, Verified, and Review Required test-case lifecycle states.
 - Runs visible UI tests with Playwright.
 - Opens a visible browser for UI runs.
@@ -111,6 +111,13 @@ http://localhost:4001/validation
 
 `localhost:4000` hosts the QA Assistant UI and mock API routes. `localhost:4001` makes DataApp feel like a separate target application.
 
+Quality projections are available at:
+
+```text
+GET /api/apps/:appId/quality-overview
+GET /api/apps/:appId/quality-insights?range=7d|30d|90d|all
+```
+
 ## Useful Commands
 
 ```bash
@@ -188,27 +195,37 @@ Short user-facing description.
 
 The initial migration imports documented scenarios into the structured Test Library as Draft cases. The documents remain grounding material for plan preparation; they are not the canonical lifecycle store.
 
-## UI Test Library And Sessions
+## Quality Workspaces
 
-The reusable UI-testing workflow is a connected three-stage journey:
+AEGIS exposes five durable product areas:
 
-1. **Select tests** - search and filter the Test Library, then select cases from any feature.
-2. **Review plan** - inspect the exact scope, dependencies, lifecycle states, and prepared browser steps.
-3. **Run** - follow live execution and inspect the completed result without leaving the journey.
+1. **Overview** - start common tasks, review the attention queue, capability configuration, recent executions, and active designs.
+2. **Test Assets** - search and filter canonical reusable coverage by type, feature, lifecycle, readiness, and last result.
+3. **Test Design** - isolate new-feature requirements, documents, conversations, proposed cases, plans, runs, and explicit promotion.
+4. **Executions** - follow the active run or search grouped historical evidence, immutable plans, failures, and healing changes.
+5. **Quality Insights** - inspect evidence-based outcome trends, lifecycle/readiness distribution, recurring failures, classifications, duration, stale assets, and coverage gaps.
 
-The stepper preserves this context while QA moves between stages. Saved-step previews open in a right-side drawer and do not change the active stage. A direct run creates a one-case plan automatically; cached cases start immediately, while cases that need preparation stop in Review plan for approval. Review Plan uses mouse, touch, and keyboard drag handles with dependency validation and a short Undo action. Completed plans are read-only except for Preview and Run again, and their library selections are cleared after execution.
+Overview is the default after selecting an application. Capabilities that are not product-ready are shown as **Not configured** without dead-end controls.
 
-An active-run bar remains visible when QA navigates to Feature Sessions or Run History. It shows progress and elapsed time and returns directly to the running test. Run History is application-isolated, searchable, and filterable. Each record includes result counts, duration, scenario details, healing information, and the immutable plan snapshot when available.
+The reusable Test Assets workflow is **Select tests → Review plan → Run**. The stepper appears when a multi-selection begins. Saved-step previews stay in a side drawer. **Quick run** creates a one-case immutable plan; ready assets start immediately, while unprepared assets stop for exact-step review. Plan ordering supports mouse, touch, and keyboard drag handles with dependency validation and Undo.
 
-The Test Library is the canonical reusable-case view. Imported memory steps are considered execution-ready only when they satisfy the strict action contract; cached steps do not imply that a test case is Verified.
+Test Design preserves **Context → Cases → Plan → Run → Promote**. A meaningful title and testing goal are required before analysis. Proposed cases remain temporary and private until QA promotes selected cases as Draft Test Assets.
 
-Feature Test Sessions isolate new work from regression coverage. Creating one opens a private draft and scoped chat immediately instead of presenting a modal. QA can describe the behavior conversationally, attach or drop private source files in chat, and maintain explicit title, goal, and feature fields in the session workspace. Context, Cases, Plan, Run, and Promote are separate stage views with their own controls and persisted position. Analysis starts only when QA selects **Analyze context**, and promotion is always explicit and creates Draft library cases.
+An active-run bar remains visible outside Executions and returns to the canonical live run. History groups records under Today, Yesterday, and Earlier and uses safe fallbacks for older evidence.
 
-A complete local experiment is available in `feature-session-samples/`. Create a new TestApp session for **Team invitations** and attach both `team-invitations-requirements.md` and `team-invitations-test-data.csv`. The feature itself is available at `/team`. Feature Sessions are locked to the selected application's configured environment; they do not accept URL overrides. Analyze creates session-only draft cases, and they enter the Test Library only after QA explicitly promotes them.
+Quality Insights is deterministic. It never creates AI risk scores, and it requires at least five applicable runs before showing percentile or trend conclusions.
 
-## Contextual QA Assistant
+## Contextual QA Copilot
 
-The assistant is a floating chat bubble rather than a permanent workspace column. It stays closed until QA opens it or selects an **Explain** action, so testing remains the primary interface.
+The copilot stays closed until QA opens it, selects **Ask AEGIS**, **Discuss**, or an **Explain** action. Core workflows remain fully usable without chat.
+
+Grounded answers use three labeled layers:
+
+- **AEGIS Help** from curated workflow documentation in `knowledge/aegis/`
+- **Application Knowledge** from the active application's Markdown documents
+- **Current Evidence** from the selected asset, plan, design, execution, overview, or insight
+
+The browser sends workspace and entity context with chat messages. The server resolves sources and action payloads; model-generated actions remain disabled.
 
 When a plan, failure explanation, heal review, or assistant response becomes ready while the panel is minimized, a short contextual callout appears beside the launcher and the status dot animates briefly. The callout dismisses automatically; the dot remains until QA views the context. Motion is disabled when the browser requests reduced motion.
 
@@ -290,8 +307,17 @@ scripts/execution/
   Execution waits, specialist suites, and healing helpers
 
 scripts/ui-testing/
-  Canonical repository, document ingestion, feature-session analysis,
+  Canonical repository, document ingestion, Test Design analysis,
   and REST resources
+
+scripts/quality/
+  Deterministic Overview and Quality Insights projections
+
+scripts/knowledge/
+  Curated help retrieval and grounded copilot response construction
+
+knowledge/aegis/
+  Version-controlled AEGIS product and workflow manual
 
 shared/protocol.js
   Shared WebSocket command and event names
@@ -358,7 +384,7 @@ tests/integration/ and tests/smoke/
 2. The UI connects to `scripts/server.js` over WebSocket.
 3. The server loads apps from `apps.json`.
 4. The selected app's docs are parsed into dashboard modules and scenarios.
-5. The user can chat, preview saved scenarios, create a plan, or run tests.
+5. The user starts from Overview, selects Test Assets, creates a Test Design, or investigates execution evidence.
 6. For UI runs:
    - the server resolves a cached plan or asks the LLM to generate steps
    - `validator.js` validates the plan
@@ -368,7 +394,7 @@ tests/integration/ and tests/smoke/
    - `api-runner.js` runs scenario-specific HTTP checks
    - the API console shows live request/check progress
    - multi-scenario API runs wait for the user to close the console before continuing
-8. Results are sent back as reports and rendered in the right panel/report drawer.
+8. Results are sent back to Executions and persisted for Overview and Quality Insights.
 9. Successful reusable plans are saved to the active app memory.
 
 ## Supported UI Step Actions
@@ -385,7 +411,6 @@ assertText
 expectUrl
 wait
 waitForNavigation
-press
 select
 ```
 

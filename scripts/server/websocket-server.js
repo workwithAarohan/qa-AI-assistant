@@ -73,12 +73,21 @@ import { createUiTestRepository } from '../ui-testing/repository.js';
 import { createFeatureSessionService } from '../ui-testing/feature-session-service.js';
 import { createExplanationService } from '../explanations/explanation-service.js';
 import { createExplanationHandler } from '../websocket-handlers/explanation-handler.js';
+import { createQualityService } from '../quality/quality-service.js';
+import { createHelpService } from '../knowledge/help-service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '../..');
 const uiTestRepository = createUiTestRepository({ root: ROOT });
 const featureSessionService = createFeatureSessionService({ repository: uiTestRepository });
 const explanationService = createExplanationService({ repository: uiTestRepository });
+const qualityService = createQualityService({ repository: uiTestRepository });
+const helpService = createHelpService({
+  root: ROOT,
+  repository: uiTestRepository,
+  qualityService,
+  loadDocs: loadAllDocs,
+});
 
 async function launchChromium(options) {
   const { chromium } = await import('playwright');
@@ -149,7 +158,7 @@ const commandHandlers = new Map([
 ]);
 
 // ── Express ───────────────────────────────────────────────────────────────────
-const app = createMainApp({ root: ROOT, uiTestRepository, featureSessionService });
+const app = createMainApp({ root: ROOT, uiTestRepository, featureSessionService, qualityService });
 const server = createServer(app);
 const wss = new WebSocketServer({ server });
 
@@ -606,7 +615,10 @@ wss.on('connection', ws => {
 
     // ── Chat — powered by think() ─────────────────────────────────────────────
     if (type === 'chat') {
-      const text = (data||'').trim(); if (!text) return;
+      const chatPayload = typeof data === 'string' ? { text: data, context: {} } : (data || {});
+      const text = String(chatPayload.text || '').trim();
+      const chatContext = chatPayload.context && typeof chatPayload.context === 'object' ? chatPayload.context : {};
+      if (!text) return;
       const g = guardCheck(text);
       if (!g.safe) { send(ws, 'chat_reply', { text: g.reason, intent: 'error' }); return; }
 
@@ -617,6 +629,14 @@ wss.on('connection', ws => {
       const docs       = loadAllDocs(st.currentApp.docsDir);
       const appContext = { ...st.currentApp, docs };
       const sessionCtx = { lastRun: st.lastRun, history: st.history.slice(-10), appId: st.currentApp.id };
+
+      if (helpService.shouldHandle(text, chatContext)) {
+        const reply = helpService.answer({ app: st.currentApp, text, context: chatContext });
+        pushHistory(st, 'agent', reply.text);
+        send(ws, 'chat_reply', reply);
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
 
       if (st.currentPlan && isPlanRefinementRequest(text)) {
         let refinement;

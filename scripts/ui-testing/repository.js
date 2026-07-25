@@ -131,6 +131,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
           const testCase = {
             id,
             appId: app.id,
+            type: 'ui',
             featureId,
             scenarioId: scenario.id,
             title: titleCase(scenario.name),
@@ -152,13 +153,25 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
           library.testCases.push(testCase);
           changed = true;
         } else {
+          if (!existing.type) {
+            existing.type = 'ui';
+            changed = true;
+          }
           const readiness = cachedPlanIsUsable(cached, existing.definitionHash) ? 'ready' : 'needs_preparation';
-          if (existing.stepReadiness === readiness) continue;
-          existing.stepReadiness = readiness;
-          existing.updatedAt = now();
-          changed = true;
+          if (existing.stepReadiness !== readiness) {
+            existing.stepReadiness = readiness;
+            existing.updatedAt = now();
+            changed = true;
+          }
         }
       }
+    }
+
+    for (const testCase of library.testCases) {
+      if (testCase.type) continue;
+      testCase.type = 'ui';
+      testCase.updatedAt = now();
+      changed = true;
     }
 
     if (changed) writeDocument(app.id, 'library', library);
@@ -232,10 +245,14 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         steps: cacheMatches ? cached.steps : [],
       };
     });
+    const commonFeature = new Set(items.map(item => item.featureId)).size === 1 ? titleCase(items[0].featureId) : null;
+    const generatedName = items.length === 1
+      ? items[0].title
+      : commonFeature ? `${commonFeature} regression: ${items.length} tests` : `Cross-feature plan: ${items.length} tests`;
     const plan = {
       id: crypto.randomUUID(),
       appId,
-      name: String(input.name || `UI plan ${new Date().toLocaleDateString('en-CA')}`).trim(),
+      name: String(input.name || generatedName).trim(),
       source: input.source || 'library_selection',
       featureSessionId: input.featureSessionId || null,
       status: items.every(item => item.steps.length) ? 'ready' : 'draft',
@@ -502,6 +519,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       const testCase = {
         id,
         appId,
+        type: 'ui',
         featureId,
         scenarioId: id.slice(featureId.length + 2),
         title: draftCase.title,

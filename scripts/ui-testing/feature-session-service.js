@@ -53,11 +53,17 @@ export function createFeatureSessionService({ repository, generate = llm } = {})
   async function analyze(appId, sessionId) {
     const session = repository.getSession(appId, sessionId);
     if (!session) throw new Error('Feature test session not found.');
-    const context = sessionContext(repository, appId, session);
-    if (session.goal.trim().length < 12 && context.trim().length < 60) {
+    if (session.title.trim().length < 4 || /^untitled\b/i.test(session.title)) {
       return repository.updateSession(appId, sessionId, {
         analysisStatus: 'needs_clarification',
-        clarificationQuestions: ['What user behavior and expected outcome should this feature provide?'],
+        clarificationQuestions: ['Give this test design a meaningful title before analysis.'],
+      });
+    }
+    const context = sessionContext(repository, appId, session);
+    if (session.goal.trim().length < 12) {
+      return repository.updateSession(appId, sessionId, {
+        analysisStatus: 'needs_clarification',
+        clarificationQuestions: ['Add a meaningful testing goal describing the user behavior and expected outcome.'],
       });
     }
 
