@@ -33,16 +33,17 @@ socket.on('message', raw => {
     socket.send(JSON.stringify({ type: 'resolve_feature_session_gap', data: { sessionId: 'missing-session', analysisId: 'missing-analysis', gapId: 'missing-gap', optionId: 'missing-option' } }));
     socket.send(JSON.stringify({ type: 'approve_feature_session_cases', data: { sessionId: 'missing-session', analysisId: 'missing-analysis' } }));
     socket.send(JSON.stringify({ type: 'feature_session_chat', data: { sessionId: 'missing-session', text: 'Change the priority of the missing case.' } }));
+    socket.send(JSON.stringify({ type: 'design_intake_chat', data: { intakeId: 'missing-intake', text: 'Test team invitations.' } }));
     socket.send(JSON.stringify({ type: 'undo_feature_session_change', data: { sessionId: 'missing-session', changeId: 'missing-change' } }));
     socket.send(JSON.stringify({ type: 'assistant_message', data: { text: 'What does the Projects module do?', context: { type: 'plan', entityId: 'missing-plan' }, workspaceContext: { workspace: 'overview' } } }));
     socket.send(JSON.stringify({ type: 'set_app', data: 'dataapp' }));
   }
 
-  const routedNewCommands = ['session_analysis', 'session_case_approval', 'session_chat', 'session_case_change'].every(area => commandErrors.has(area));
+  const routedNewCommands = ['session_analysis', 'session_case_approval', 'session_chat', 'session_case_change', 'design_intake'].every(area => commandErrors.has(area));
   if (!finished && initialized && routedNewCommands && assistantGeneralReply && workspaceApps.has('testapp') && workspaceApps.has('dataapp')) {
     finished = true;
     clearTimeout(timeout);
-    console.log(`WebSocket protocol passed initialization, unified assistant routing, TestApp/DataApp isolation, gap resolution, session chat, and undo routing.`);
+    console.log(`WebSocket protocol passed initialization, unified assistant routing, TestApp/DataApp isolation, design intake, gap resolution, session chat, and undo routing.`);
     socket.close();
   }
 });

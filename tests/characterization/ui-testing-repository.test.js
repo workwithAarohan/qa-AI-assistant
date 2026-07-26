@@ -91,6 +91,82 @@ test('chat-led feature sessions can start as drafts and receive structured conte
   assert.equal(updated.targetUrl, undefined);
 });
 
+test('provisional design intake stays out of the session list until conversion', t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Team invitations',
+    goal: 'Verify that a successful invitation appears in the pending member list.',
+    featureName: 'Team invitations',
+  });
+  repository.addIntakeConversation('testapp', intake.id, 'user', 'Test successful team invitations.');
+  assert.equal(repository.listSessions('testapp').length, 0);
+
+  const session = repository.convertIntake('testapp', intake.id);
+  assert.equal(repository.listSessions('testapp').length, 1);
+  assert.equal(session.title, 'Team invitations');
+  assert.equal(session.conversation.length, 1);
+  assert.equal(repository.getIntake('testapp', intake.id), null);
+});
+
+test('intake conversion transfers private artifacts to the canonical session', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Notification preferences',
+    goal: 'Verify that saved notification preferences remain selected after reloading.',
+    featureName: 'Notifications',
+  });
+  const artifact = await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: intake.id,
+    file: {
+      originalname: 'notification-requirements.md',
+      mimetype: 'text/markdown',
+      buffer: Buffer.from('# Requirement\nSaved preferences persist after reload.'),
+    },
+  });
+  const intakePath = path.join(repository.appDir('testapp'), artifact.storagePath);
+  assert.equal(fs.existsSync(intakePath), true);
+
+  const session = repository.convertIntake('testapp', intake.id);
+  const transferred = repository.listArtifacts('testapp', session.id);
+  assert.equal(transferred.length, 1);
+  assert.equal(transferred[0].sessionId, session.id);
+  assert.deepEqual(repository.getSession('testapp', session.id).artifactIds, [artifact.id]);
+  assert.equal(fs.existsSync(intakePath), false);
+  assert.equal(fs.existsSync(path.join(repository.appDir('testapp'), transferred[0].storagePath)), true);
+});
+
+test('intake chat collects context without creating a canonical session', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify({
+      contextPatch: {
+        title: 'Team invitations',
+        goal: 'Verify that a successful invite appears in the pending member list.',
+        featureName: 'Team invitations',
+      },
+    }) } }),
+  });
+
+  const result = await service.chatIntake(
+    'testapp',
+    intake.id,
+    'Test team invitations and verify that a successful invite appears in the pending member list.',
+  );
+  assert.equal(result.readyForCreation, true);
+  assert.equal(result.intake.title, 'Team invitations');
+  assert.equal(repository.listSessions('testapp').length, 0);
+  assert.match(result.reply, /create "Team invitations"/i);
+});
+
 test('feature session navigation remains inside the active application origin', () => {
   assert.equal(resolveApplicationUrl('/team', 'http://localhost:4000/testapp'), 'http://localhost:4000/team');
   assert.equal(resolveApplicationUrl('http://localhost:4000/profile', 'http://localhost:4000/testapp'), 'http://localhost:4000/profile');

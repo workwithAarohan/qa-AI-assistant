@@ -35,3 +35,9 @@ test('incomplete Test Design intake stays scoped while general knowledge remains
   }).route, 'general');
 });
 
+test('provisional Test Design intake messages remain in the hidden intake workflow', () => {
+  assert.equal(routeAssistantMessage({
+    text: 'Test team invitations and verify a visible pending invitation.',
+    context: { type: 'test_design_intake', entityId: 'intake-1' },
+  }).route, 'test_design_intake');
+});

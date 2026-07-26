@@ -74,13 +74,15 @@ function executionPlanFromStored(plan) {
   };
 }
 
-export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onExplain = () => {}, onDiscuss = () => {}, onAssistantReady = () => {}, onStateChange = () => {} }) {
+export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onDesignIntake = () => {}, onExplain = () => {}, onDiscuss = () => {}, onAssistantReady = () => {}, onStateChange = () => {} }) {
   const state = {
     appId: null,
     library: { features: [], testCases: [] },
     sessions: [],
     sessionFilter: 'active',
     activeSession: null,
+    designIntake: null,
+    designIntakeMode: false,
     activeSessionStage: 'context',
     sessionPlan: null,
     sessionRun: null,
@@ -110,6 +112,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       state.editingPlan = false;
       state.previewedCaseId = null;
       state.activeSession = null;
+      state.designIntake = null;
+      state.designIntakeMode = false;
       state.activeSessionStage = 'context';
       state.sessionPlan = null;
       state.sessionRun = null;
@@ -618,6 +622,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
 
   async function openSession(id) {
     const session = await request(`${base()}/sessions/${encodeURIComponent(id)}`);
+    state.designIntakeMode = false;
+    state.designIntake = null;
     state.activeSession = session;
     await loadSessionPlanAndRun(session);
     const savedStage = localStorage.getItem(sessionStageStorageKey(session.id));
@@ -779,6 +785,11 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   function renderSessionDetail() {
     const session = state.activeSession;
     const host = document.getElementById('session-detail');
+    if (state.designIntakeMode) {
+      host.className = 'session-detail-empty design-intake-placeholder';
+      host.innerHTML = '<div><span class="eyebrow">Conversation-first intake</span><strong>No Test Design has been created</strong><p>Describe the feature and attach supporting files in AEGIS. A form and list entry will appear only after you approve the intake summary.</p></div>';
+      return;
+    }
     if (!session) {
       host.className = 'session-detail-empty';
       host.innerHTML = '<div><strong>No test design selected</strong><p>Create a design to test new functionality without adding it to permanent Test Assets.</p><button class="btn primary" data-ui-action="open-new-session">New test design</button></div>';
@@ -904,14 +915,55 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     toast(`${result.testCases.length} test case${result.testCases.length === 1 ? '' : 's'} promoted as Draft.`);
   }
 
-  async function createDraftSession() {
-    const session = await request(`${base()}/sessions`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ draft: true }),
-    });
-    await loadSessions();
+  async function createDesignIntake() {
+    const storageKey = `aegis.design-intake.${state.appId}`;
+    const savedId = sessionStorage.getItem(storageKey);
+    let intake = null;
+    if (savedId) {
+      intake = await request(`${base()}/intakes/${encodeURIComponent(savedId)}`).catch(() => null);
+      if (!intake) sessionStorage.removeItem(storageKey);
+    }
+    if (!intake) {
+      intake = await request(`${base()}/intakes`, { method: 'POST' });
+      sessionStorage.setItem(storageKey, intake.id);
+    }
+    state.activeSession = null;
+    state.sessionPlan = null;
+    state.sessionRun = null;
+    state.designIntake = intake;
+    state.designIntakeMode = true;
     onNavigate('sessions');
+    renderSessions();
+    renderSessionDetail();
+    return intake;
+  }
+
+  async function uploadIntakeFiles(intakeId, files) {
+    if (!files?.length) return [];
+    const form = new FormData();
+    [...files].forEach(file => form.append('files', file));
+    const result = await request(`${base()}/intakes/${encodeURIComponent(intakeId)}/artifacts`, { method: 'POST', body: form });
+    const intake = await request(`${base()}/intakes/${encodeURIComponent(intakeId)}`);
+    state.designIntake = intake;
+    return result.artifacts || [];
+  }
+
+  async function convertDesignIntake(intakeId) {
+    const session = await request(`${base()}/intakes/${encodeURIComponent(intakeId)}/convert`, { method: 'POST' });
+    sessionStorage.removeItem(`aegis.design-intake.${state.appId}`);
+    state.designIntake = null;
+    state.designIntakeMode = false;
+    await loadSessions();
     await openSession(session.id);
     return state.activeSession;
+  }
+
+  async function discardDesignIntake(intakeId) {
+    await request(`${base()}/intakes/${encodeURIComponent(intakeId)}`, { method: 'DELETE' });
+    sessionStorage.removeItem(`aegis.design-intake.${state.appId}`);
+    state.designIntake = null;
+    state.designIntakeMode = false;
+    renderSessionDetail();
   }
 
   async function loadSessions() {
@@ -930,8 +982,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const action = button.dataset.uiAction;
     try {
       if (action === 'open-new-session') {
-        const session = await createDraftSession();
-        onDiscuss(session, { creation: true });
+        const intake = await createDesignIntake();
+        onDesignIntake(intake, { creation: true });
       }
       else if (action === 'close-preview') clearPreviewAction();
       else if (action === 'clear-selection') { state.selectedCases.clear(); state.editingPlan = false; renderLibrary(); onStateChange(); }
@@ -1239,6 +1291,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       onSessionConversation(data, { passive: true });
       return true;
     }
+    if (type === 'design_intake_state') {
+      state.designIntake = data;
+      state.designIntakeMode = true;
+      state.activeSession = null;
+      renderSessions();
+      renderSessionDetail();
+      onDesignIntake(data, { passive: true });
+      return true;
+    }
     if (type === 'feature_session_case_change') {
       if (!state.activeSession || data.sessionId !== state.activeSession.id) return true;
       clearTimeout(state.caseHighlightTimer);
@@ -1301,7 +1362,26 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       if (!state.activeSession) throw new Error('Open a feature session before attaching files.');
       return uploadFiles(state.activeSession.id, files);
     },
-    createChatDraft: createDraftSession,
+    createDesignIntake,
+    convertDesignIntake,
+    discardDesignIntake,
+    uploadIntakeFiles,
+    async resumeDesignIntake(intakeId) {
+      const intake = await request(`${base()}/intakes/${encodeURIComponent(intakeId)}`);
+      state.designIntake = intake;
+      state.designIntakeMode = true;
+      state.activeSession = null;
+      renderSessions();
+      renderSessionDetail();
+      return intake;
+    },
+    showDesignIntake(intake) {
+      state.designIntake = intake;
+      state.designIntakeMode = true;
+      state.activeSession = null;
+      renderSessions();
+      renderSessionDetail();
+    },
     flushActiveDraftCases() {
       if (!state.activeSession || state.activeSessionStage !== 'cases') return Promise.resolve(state.activeSession);
       return saveDraftCases({ silent: true });

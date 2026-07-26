@@ -47,8 +47,8 @@ async function extractText(file, extension) {
 }
 
 export async function ingestArtifact({ repository, appId, sessionId, file }) {
-  const session = repository.getSession(appId, sessionId);
-  if (!session) throw new Error('Feature test session not found.');
+  const owner = repository.getSession(appId, sessionId) || repository.getIntake?.(appId, sessionId);
+  if (!owner) throw new Error('Test design context not found.');
   const existing = repository.listArtifacts(appId, sessionId);
   if (existing.length >= MAX_SESSION_FILES) throw new Error(`A session can contain at most ${MAX_SESSION_FILES} files.`);
 

@@ -6,6 +6,8 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors = [];
 let smokeSessionId = null;
 let mobileSmokeSessionId = null;
+let smokeIntakeId = null;
+let mobileSmokeIntakeId = null;
 
 page.on('console', message => {
   if (message.type() === 'error') errors.push(message.text());
@@ -18,6 +20,17 @@ try {
   await page.waitForSelector('#assistant-panel', { state: 'attached', timeout: 10_000 });
   if (await page.locator('#assistant-panel').isVisible()) throw new Error('Contextual assistant opened automatically');
   if (await page.locator('#assistant-bubble').count()) throw new Error('The retired floating QA chat bubble is still present');
+  const expandedWorkspaceWidth = (await page.locator('#main-workspace').boundingBox())?.width;
+  await page.locator('#sidebar-collapse').click();
+  await page.waitForFunction(() => document.querySelector('#root')?.classList.contains('sidebar-collapsed'));
+  await page.waitForFunction(width => document.querySelector('#main-workspace')?.getBoundingClientRect().width > width + 100, expandedWorkspaceWidth);
+  const collapsedWorkspaceWidth = (await page.locator('#main-workspace').boundingBox())?.width;
+  if (!expandedWorkspaceWidth || !collapsedWorkspaceWidth || collapsedWorkspaceWidth <= expandedWorkspaceWidth) throw new Error('Collapsing navigation did not recover workspace width');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.querySelector('#root')?.classList.contains('sidebar-collapsed'));
+  if (await page.locator('#sidebar-collapse').getAttribute('aria-label') !== 'Expand navigation') throw new Error('Collapsed navigation state was not restored after refresh');
+  await page.locator('#sidebar-collapse').click();
+  await page.waitForFunction(() => !document.querySelector('#root')?.classList.contains('sidebar-collapsed'));
   const workspaceWidth = (await page.locator('#main-workspace').boundingBox())?.width;
   await page.locator('#ask-context-btn').click();
   await page.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
@@ -109,32 +122,95 @@ try {
 
   await page.locator('.workspace-tab[data-workspace-tab="test_design"]').click();
   await page.waitForFunction(() => document.querySelector('#sessions-panel')?.classList.contains('active'));
+  const sessionCountBeforeIntake = await page.locator('.session-list-item').count();
   await page.locator('[data-ui-action="open-new-session"]').first().click();
-  await page.waitForSelector('#session-context-form');
   await page.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
+  await page.waitForSelector('.design-intake-placeholder');
+  if (await page.locator('#session-context-form').count()) throw new Error('A Test Design form was created before conversational approval');
+  if (await page.locator('.session-list-item').count() !== sessionCountBeforeIntake) throw new Error('Provisional intake appeared in the Test Design list');
+  smokeIntakeId = await page.evaluate(() => sessionStorage.getItem('aegis.design-intake.testapp'));
+  if (!smokeIntakeId) throw new Error('Chat-first Test Design did not create a private intake context');
   if (!await page.locator('#assistant-context-chip').getByText(/new test design/i).count()) throw new Error('New Test Design did not attach its context to chat');
+  const composerContextPosition = await page.evaluate(() => {
+    const context = document.querySelector('#assistant-context-bar')?.getBoundingClientRect();
+    const composer = document.querySelector('#chat-bar')?.getBoundingClientRect();
+    return context && composer ? { contextBottom: context.bottom, composerTop: composer.top } : null;
+  });
+  if (!composerContextPosition || Math.abs(composerContextPosition.contextBottom - composerContextPosition.composerTop) > 2) throw new Error('Attached context is not positioned directly above the assistant composer');
+  await page.waitForFunction(() => {
+    const messages = document.querySelector('#chat-msgs');
+    const items = messages?.querySelectorAll('[data-assistant-context-key^="intake:"]');
+    const item = items?.[items.length - 1]?.getBoundingClientRect();
+    const viewport = messages?.getBoundingClientRect();
+    return item && viewport && item.bottom > viewport.top && item.top < viewport.bottom;
+  });
   await page.waitForSelector('#session-chat-actions', { state: 'visible' });
   if (!await page.locator('#session-chat-actions').isVisible()) {
     const actionState = await page.locator('#session-chat-actions').evaluate(element => ({ display: getComputedStyle(element).display, height: element.getBoundingClientRect().height, panel: element.closest('#assistant-panel')?.className }));
     throw new Error(`Feature Session chat does not expose attachment and analysis actions: ${JSON.stringify(actionState)}`);
   }
   if (await page.locator('#new-session-dialog').count()) throw new Error('Feature Session still uses a creation dialog');
-  if (!await page.locator('#session-chat-actions [data-action="analyzeActiveFeatureSession"]').isDisabled()) throw new Error('Test Design analysis is enabled without a meaningful title and goal');
+  if (!await page.locator('#session-chat-actions [data-action="analyzeActiveFeatureSession"]').isHidden()) throw new Error('Analyze context is visible before a Test Design exists');
   await page.locator('#session-chat-files').setInputFiles({ name: 'smoke-requirements.txt', mimeType: 'text/plain', buffer: Buffer.from('The new feature must show an observable success confirmation after submission.') });
   await page.waitForSelector('.pending-chat-file', { state: 'visible' });
-  if (await page.locator('.artifact-row', { hasText: 'smoke-requirements.txt' }).count()) throw new Error('Chat attachment was uploaded before the user sent its context');
   await page.locator('#chat-input').fill('Browser smoke feature: verify that submission shows an observable success confirmation.');
   await page.locator('#send-btn').click();
+  await page.waitForFunction(async id => {
+    const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
+    if (!response.ok) return false;
+    return (await response.json()).artifacts?.some(artifact => artifact.name === 'smoke-requirements.txt');
+  }, smokeIntakeId);
+  await page.evaluate(async id => {
+    await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Browser smoke feature',
+        goal: 'Verify the new browser smoke feature has an observable successful outcome.',
+        featureName: 'Browser smoke',
+      }),
+    });
+  }, smokeIntakeId);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.design-intake-review');
+  if (await page.locator('#session-context-form').count()) throw new Error('Ready intake rendered the Test Design form before approval');
+  if (await page.locator('.session-list-item').count() !== sessionCountBeforeIntake) throw new Error('Ready intake appeared in the Test Design list before approval');
+  await page.locator('[data-action="confirmDesignIntake"]').click();
+  await page.waitForSelector('#session-context-form');
+  await page.waitForFunction(count => document.querySelectorAll('.session-list-item').length === count + 1, sessionCountBeforeIntake);
+  smokeIntakeId = null;
   await page.waitForFunction(() => [...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'smoke-requirements.txt'));
+  const contextActionAlignment = await page.evaluate(() => {
+    const row = document.querySelector('.session-stage-actions')?.getBoundingClientRect();
+    const action = document.querySelector('.session-stage-actions [data-ui-action="analyze-session"]')?.getBoundingClientRect();
+    return row && action ? row.right - action.right : null;
+  });
+  if (contextActionAlignment === null || Math.abs(contextActionAlignment) > 2) throw new Error('Analyze context still reserves space for the retired floating assistant');
+  if (await page.locator('.session-detail').evaluate(element => element.scrollWidth > element.clientWidth)) throw new Error('Constrained Test Design content overflows horizontally with assistant open');
+  await page.locator('#ask-context-btn').click();
+  const contextSummariesBeforeDiscuss = await page.locator('.assistant-context-summary').count();
+  await page.locator('[data-ui-action="discuss-session"]').click();
+  await page.waitForFunction(count => document.querySelectorAll('.assistant-context-summary').length === count + 1, contextSummariesBeforeDiscuss);
+  if (!await page.locator('#chat-msgs').evaluate(element => (
+    element.lastElementChild?.classList.contains('assistant-context-reset-space')
+    && element.lastElementChild?.previousElementSibling?.classList.contains('assistant-context-summary')
+  ))) {
+    throw new Error('Discuss reused an old Test Design attachment instead of starting a fresh context boundary');
+  }
+  await page.waitForFunction(() => {
+    const messages = document.querySelector('#chat-msgs');
+    const summary = messages?.querySelector('.assistant-context-reset-space')?.previousElementSibling;
+    if (!messages || !summary) return false;
+    return Math.abs(summary.getBoundingClientRect().top - messages.getBoundingClientRect().top - 14) < 18;
+  });
+  await page.locator('#assistant-context-chip').click();
+  if (await page.locator('.assistant-context-reset-space').count()) throw new Error('Discuss focus space remained after detaching Test Design context');
   await page.locator('#ask-context-btn').click();
   page.once('dialog', dialog => dialog.accept());
   await page.locator('.artifact-row', { hasText: 'smoke-requirements.txt' }).locator('[data-ui-action="delete-session-artifact"]').click();
   await page.waitForFunction(() => ![...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'smoke-requirements.txt'));
   await page.locator('#session-add-files').setInputFiles({ name: 'replacement-requirements.md', mimeType: 'text/markdown', buffer: Buffer.from('# Requirement\nThe new feature displays an observable success confirmation after submission.') });
   await page.waitForFunction(() => [...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'replacement-requirements.md'));
-  await page.locator('#session-context-form [name="title"]').fill('Browser smoke feature');
-  await page.locator('#session-context-form [name="goal"]').fill('Verify the new browser smoke feature has an observable successful outcome.');
-  await page.locator('#session-context-form [name="featureName"]').fill('Browser smoke');
   if (await page.locator('#session-context-form [name="targetUrl"]').count()) throw new Error('Feature Session still exposes a target URL override');
   await page.locator('#session-context-form button[type="submit"]').click();
   await page.waitForFunction(() => document.querySelector('.session-detail-head h2')?.textContent === 'Browser smoke feature');
@@ -228,6 +304,7 @@ try {
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await mobile.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await mobile.waitForSelector('#overview-panel');
+  if (await mobile.locator('#sidebar-collapse').isVisible()) throw new Error('Desktop navigation collapse control is visible in the mobile rail');
   await mobile.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
   await mobile.waitForSelector('.library-feature');
   if (await mobile.locator('#journey-nav').isVisible()) throw new Error('The test journey should remain hidden until selection begins');
@@ -243,27 +320,39 @@ try {
   await mobile.locator('#ask-context-btn').click();
   await mobile.locator('.workspace-tab[data-workspace-tab="test_design"]').click();
   await mobile.waitForFunction(() => document.querySelector('#sessions-panel')?.classList.contains('active'));
+  const mobileSessionCountBeforeIntake = await mobile.locator('.session-list-item').count();
   await mobile.locator('[data-ui-action="open-new-session"]:visible').first().click();
-  await mobile.waitForSelector('#session-context-form', { state: 'attached' });
+  await mobile.waitForSelector('.design-intake-placeholder', { state: 'attached' });
   await mobile.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
   if (!await mobile.locator('#assistant-panel').isVisible()) throw new Error('Creating a mobile Test Design did not open chat-first intake');
   await mobile.waitForSelector('#session-chat-actions', { state: 'visible' });
-  mobileSmokeSessionId = await mobile.evaluate(() => localStorage.getItem('aegis.ui-session.testapp'));
+  mobileSmokeIntakeId = await mobile.evaluate(() => sessionStorage.getItem('aegis.design-intake.testapp'));
+  if (!mobileSmokeIntakeId) throw new Error('Mobile chat-first Test Design did not create a provisional intake');
+  if (await mobile.locator('#session-context-form').count()) throw new Error('Mobile Test Design rendered a form before conversational approval');
+  if (await mobile.locator('.session-list-item').count() !== mobileSessionCountBeforeIntake) throw new Error('Mobile provisional intake appeared in the Test Design list');
+  if (!await mobile.locator('#session-chat-actions [data-action="analyzeActiveFeatureSession"]').isHidden()) throw new Error('Mobile intake exposes Analyze before a Test Design exists');
   const mobileSessionPanel = await mobile.locator('#assistant-panel').boundingBox();
   if (!mobileSessionPanel || mobileSessionPanel.x < 63) throw new Error('Feature Session chat does not use the mobile shell content area');
   await mobile.locator('#ask-context-btn').click();
-  await mobile.locator('[data-ui-action="discuss-session"]').click();
-  if (!await mobile.locator('#assistant-panel').isVisible()) throw new Error('Mobile Discuss did not open the shared assistant with context');
+  if (!await mobile.locator('.design-intake-placeholder').isVisible()) throw new Error('Mobile provisional Test Design state is unavailable after minimizing chat');
   await mobile.locator('#ask-context-btn').click();
-  if (await mobile.locator('#session-context-form').evaluate(element => element.scrollWidth > element.clientWidth)) throw new Error('Feature Session context overflows on mobile');
-  await mobile.evaluate(async id => { await fetch(`/api/apps/testapp/ui-testing/sessions/${id}`, { method: 'DELETE' }); localStorage.removeItem('aegis.ui-session.testapp'); }, mobileSmokeSessionId);
-  mobileSmokeSessionId = null;
+  if (!await mobile.locator('#assistant-panel').isVisible()) throw new Error('Mobile Ask AEGIS did not restore the provisional intake conversation');
+  if (!await mobile.locator('#assistant-context-chip').getByText(/new test design/i).count()) throw new Error('Mobile assistant lost the provisional intake context');
+  await mobile.locator('#ask-context-btn').click();
+  if (await mobile.locator('.design-intake-placeholder').evaluate(element => element.scrollWidth > element.clientWidth)) throw new Error('Provisional Test Design state overflows on mobile');
+  await mobile.evaluate(async id => {
+    await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`, { method: 'DELETE' });
+    sessionStorage.removeItem('aegis.design-intake.testapp');
+  }, mobileSmokeIntakeId);
+  mobileSmokeIntakeId = null;
   await mobile.close();
 
   if (errors.length) throw new Error(`Browser errors:\n${errors.join('\n')}`);
-  console.log(`Browser smoke passed with ${testCaseCount} cases, docked chat, journey navigation, inline preview, plan editing, history, app isolation, and mobile navigation.`);
+  console.log(`Browser smoke passed with ${testCaseCount} cases, provisional Test Design intake, docked chat, journey navigation, inline preview, plan editing, history, app isolation, and mobile navigation.`);
 } finally {
   if (smokeSessionId) await page.request.delete(`${baseUrl}/api/apps/testapp/ui-testing/sessions/${smokeSessionId}`).catch(() => {});
   if (mobileSmokeSessionId) await page.request.delete(`${baseUrl}/api/apps/testapp/ui-testing/sessions/${mobileSmokeSessionId}`).catch(() => {});
+  if (smokeIntakeId) await page.request.delete(`${baseUrl}/api/apps/testapp/ui-testing/intakes/${smokeIntakeId}`).catch(() => {});
+  if (mobileSmokeIntakeId) await page.request.delete(`${baseUrl}/api/apps/testapp/ui-testing/intakes/${mobileSmokeIntakeId}`).catch(() => {});
   await browser.close();
 }
