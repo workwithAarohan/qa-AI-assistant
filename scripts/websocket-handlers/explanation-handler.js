@@ -16,7 +16,7 @@ export function createExplanationHandler({ explanationService, send, guardCheck 
       const facts = explanationService.buildFacts(app.id, data?.context || {}, workspace);
       if (question) {
         appendAssistantMessage(workspace, facts.threadKey, facts.context, {
-          id: crypto.randomUUID(), role: 'user', kind: 'text', text: question, createdAt: new Date().toISOString(),
+          id: data?.messageId || crypto.randomUUID(), role: 'user', kind: 'text', text: question, createdAt: new Date().toISOString(),
         });
       }
       const factMessage = {

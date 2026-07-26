@@ -43,13 +43,18 @@ function sectionsFromMarkdown(content, source) {
 function scoreSection(section, queryTokens, workspace) {
   const heading = section.heading.toLowerCase();
   const text = section.text.toLowerCase();
+  const sourceLabel = String(section.source.label || '').toLowerCase();
   let score = 0;
   for (const token of queryTokens) {
     if (heading.includes(token)) score += 5;
+    if (sourceLabel.includes(token)) {
+      score += 4;
+      if (heading === 'description') score += 4;
+    }
     if (text.includes(token)) score += 1;
   }
   if (section.source.type === 'aegis_help') score += 2;
-  if (workspace && `${heading} ${text}`.includes(String(workspace).replace(/_/g, ' '))) score += 2;
+  if (score > 0 && workspace && `${heading} ${text}`.includes(String(workspace).replace(/_/g, ' '))) score += 1;
   return score;
 }
 
@@ -120,23 +125,29 @@ export function createHelpService({ root, repository, qualityService, loadDocs }
 
   function shouldHandle(text, context = {}) {
     const normalized = String(text || '').toLowerCase();
-    if (['overview', 'quality_insights'].includes(context.workspace)) return true;
-    return /\b(aegis|help|manual|workflow|how do|how can|what is|what does|needs preparation|verified|draft|test asset|test design|quality insight|application knowledge)\b/i.test(normalized);
+    if (context.workspace === 'quality_insights' && /\b(insight|trend|recurring|stale|coverage|failure)\b/i.test(normalized)) return true;
+    return /\b(aegis|help|manual|workflow|how do|how can|what is|what does|tell me about|needs preparation|verified|draft|test asset|test design|quality insight|application|module)\b/i.test(normalized);
   }
 
   function answer({ app, text, context = {} }) {
-    const queryTokens = tokens(`${text} ${String(context.workspace || '').replace(/_/g, ' ')}`);
-    const candidates = [...manualSections(), ...applicationSections(app)]
+    const queryTokens = tokens(text);
+    const appSections = applicationSections(app);
+    const candidates = [...manualSections(), ...appSections]
       .map(section => ({ ...section, score: scoreSection(section, queryTokens, context.workspace) }))
       .filter(section => section.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 3);
     const evidence = currentEvidence(app.id, context);
     const primary = candidates[0];
-    const plainAnswer = primary
+    const applicationOverviewRequested = new RegExp(`\\b(?:tell me about|what is|describe)\\b[\\s\\S]*\\b(?:${app.name}|application|app)\\b`, 'i').test(text);
+    const moduleDescriptions = appSections.filter(section => section.heading.toLowerCase() === 'description');
+    const plainAnswer = applicationOverviewRequested && moduleDescriptions.length
+      ? `${app.name} includes ${moduleDescriptions.map(section => `${section.source.label.replace(`${app.name}: `, '')}: ${section.text.replace(/\s+/g, ' ').slice(0, 160)}`).join(' ')}`
+      : primary
       ? `${primary.heading}: ${primary.text.replace(/\s+/g, ' ').slice(0, 520)}`
       : `AEGIS keeps reusable coverage, new-feature design, execution evidence, and quality insights separate so each decision can be traced to the active application.`;
-    const sources = candidates.map(section => ({
+    const sourceSections = applicationOverviewRequested ? moduleDescriptions.slice(0, 6) : candidates;
+    const sources = sourceSections.map(section => ({
       id: section.id,
       type: section.source.type,
       label: section.source.label,

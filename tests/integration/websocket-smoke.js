@@ -8,9 +8,10 @@ const commandErrors = new Set();
 const workspaceApps = new Set();
 let finished = false;
 let commandsSent = false;
+let assistantGeneralReply = false;
 
 const timeout = setTimeout(() => {
-  console.error(`Timed out waiting for WebSocket protocol coverage. Received: ${[...received].join(', ')}; command errors: ${[...commandErrors].join(', ')}; apps: ${[...workspaceApps].join(', ')}`);
+  console.error(`Timed out waiting for WebSocket protocol coverage. Received: ${[...received].join(', ')}; command errors: ${[...commandErrors].join(', ')}; apps: ${[...workspaceApps].join(', ')}; assistant reply: ${assistantGeneralReply}`);
   socket.close();
   process.exitCode = 1;
 }, 10_000);
@@ -24,6 +25,7 @@ socket.on('message', raw => {
   received.add(message.type);
   if (message.type === 'workspace_state' && message.data?.appId) workspaceApps.add(message.data.appId);
   if (message.type === 'ui_testing_error' && message.data?.area) commandErrors.add(message.data.area);
+  if (message.type === 'chat_reply' && /lists all projects/i.test(message.data?.text || '')) assistantGeneralReply = true;
 
   const initialized = received.has('apps') && received.has('modules') && received.has('workspace_state') && received.has('agent_state');
   if (initialized && !commandsSent) {
@@ -32,14 +34,15 @@ socket.on('message', raw => {
     socket.send(JSON.stringify({ type: 'approve_feature_session_cases', data: { sessionId: 'missing-session', analysisId: 'missing-analysis' } }));
     socket.send(JSON.stringify({ type: 'feature_session_chat', data: { sessionId: 'missing-session', text: 'Change the priority of the missing case.' } }));
     socket.send(JSON.stringify({ type: 'undo_feature_session_change', data: { sessionId: 'missing-session', changeId: 'missing-change' } }));
+    socket.send(JSON.stringify({ type: 'assistant_message', data: { text: 'What does the Projects module do?', context: { type: 'plan', entityId: 'missing-plan' }, workspaceContext: { workspace: 'overview' } } }));
     socket.send(JSON.stringify({ type: 'set_app', data: 'dataapp' }));
   }
 
   const routedNewCommands = ['session_analysis', 'session_case_approval', 'session_chat', 'session_case_change'].every(area => commandErrors.has(area));
-  if (!finished && initialized && routedNewCommands && workspaceApps.has('testapp') && workspaceApps.has('dataapp')) {
+  if (!finished && initialized && routedNewCommands && assistantGeneralReply && workspaceApps.has('testapp') && workspaceApps.has('dataapp')) {
     finished = true;
     clearTimeout(timeout);
-    console.log(`WebSocket protocol passed initialization, TestApp/DataApp isolation, gap resolution, session chat, and undo routing.`);
+    console.log(`WebSocket protocol passed initialization, unified assistant routing, TestApp/DataApp isolation, gap resolution, session chat, and undo routing.`);
     socket.close();
   }
 });

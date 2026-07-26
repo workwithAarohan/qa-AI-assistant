@@ -60,8 +60,11 @@
         <p id="workspace-subtitle">Start work, review attention items, and understand the current application quality state.</p>
       </div>
       <div class="header-actions">
-        <button class="btn ghost icon-only" id="ask-context-btn" data-action="toggleAssistant" aria-controls="assistant-panel" aria-expanded="false" aria-label="Open Ask AEGIS" title="Ask AEGIS">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 9h8M8 13h5"/></svg><span id="assistant-header-ready" aria-hidden="true" hidden></span>
+        <button class="assistant-launcher" id="ask-context-btn" data-action="toggleAssistant" aria-controls="assistant-panel" aria-expanded="false" aria-label="Open AEGIS QA Assistant" title="Ask AEGIS">
+          <span class="assistant-launcher-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h8"/><path d="M8 9h5M8 13h7"/><path d="m18 2 .7 1.8L20.5 4.5l-1.8.7L18 7l-.7-1.8-1.8-.7 1.8-.7z"/></svg>
+          </span>
+          <span id="assistant-header-ready" aria-hidden="true" hidden></span>
         </button>
         <button class="btn primary icon-only" id="new-session-header" data-ui-action="open-new-session" aria-label="Create a new test design" title="New test design" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -279,20 +282,36 @@
 
 <aside id="assistant-panel" aria-label="Contextual QA assistant" aria-hidden="true">
     <div class="assistant-header">
-      <div>
-        <div class="eyebrow" id="assistant-context-label">Assistant</div>
-        <h2 id="assistant-title">QA Partner</h2>
+      <div class="assistant-identity">
+        <span class="assistant-avatar" aria-hidden="true">A</span>
+        <div>
+          <div class="eyebrow" id="assistant-context-label">General assistant</div>
+          <h2 id="assistant-title">AEGIS QA Assistant</h2>
+        </div>
       </div>
       <span class="col-badge" id="chat-intent-badge">ready</span>
+    </div>
+    <div id="assistant-context-bar" hidden>
+      <span>Attached context</span>
+      <button id="assistant-context-chip" data-action="clearAssistantContext" aria-label="Remove attached assistant context" title="Return to general assistant">
+        <span id="assistant-context-chip-label">Context</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+      </button>
     </div>
     <div id="chat-msgs">
       <div class="msg-wrap agent">
         <div class="bubble agent">Hi. Ask about AEGIS workflows, application behavior, or the evidence visible in your current quality workspace.</div>
         <span class="msg-ts">now</span>
       </div>
+      <div class="assistant-starters" aria-label="Suggested questions">
+        <button data-action="askAegis" data-args="%5B%22Tell%20me%20about%20this%20application.%22%5D"><span>⌕</span><strong>Explore the application</strong></button>
+        <button data-action="askAegis" data-args="%5B%22Summarize%20the%20latest%20QA%20result.%22%5D"><span>◷</span><strong>Review the latest result</strong></button>
+        <button data-action="askAegis" data-args="%5B%22Help%20me%20plan%20a%20focused%20UI%20test.%22%5D"><span>＋</span><strong>Plan a test</strong></button>
+      </div>
     </div>
     <div id="quick-chips" class="quick-chips" style="display:none"></div>
     <div id="heal-card"></div>
+    <div id="chat-pending-files" hidden></div>
     <div id="session-chat-actions" hidden>
       <button class="session-chat-action icon-only" data-action="triggerSessionAttachment" aria-label="Attach feature documents" title="Attach requirements or test data">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.6-9.6a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9"/></svg>
@@ -305,7 +324,7 @@
     <div id="chat-bar">
       <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
       <button id="send-btn" data-action="sendChat" aria-label="Send message" title="Send message">
-        <span>→</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z"/><path d="m12 13 7-8"/></svg>
       </button>
     </div>
 </aside>

@@ -75,6 +75,7 @@ import { createExplanationService } from '../explanations/explanation-service.js
 import { createExplanationHandler } from '../websocket-handlers/explanation-handler.js';
 import { createQualityService } from '../quality/quality-service.js';
 import { createHelpService } from '../knowledge/help-service.js';
+import { routeAssistantMessage } from '../assistant/assistant-router.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '../..');
@@ -512,9 +513,51 @@ wss.on('connection', ws => {
 
   ws.on('message', async raw => {
     let msg; try { msg = JSON.parse(raw); } catch { return; }
-    const { type, data } = msg;
+    let { type, data } = msg;
     const rootState = getState(ws);
     let { app: currentApp, workspace: st } = getActiveContext(rootState);
+
+    if (type === 'assistant_message') {
+      const text = String(data?.text || '').trim();
+      const context = data?.context || { type: 'general' };
+      const session = context.type === 'test_design' && context.entityId
+        ? uiTestRepository.getSession(currentApp.id, context.entityId)
+        : null;
+      const decision = routeAssistantMessage({ text, context, session });
+      if (decision.route === 'test_design') {
+        type = 'feature_session_chat';
+        data = {
+          sessionId: context.entityId,
+          text,
+          messageId: data?.messageId,
+          autoAnalyze: !!data?.autoAnalyze,
+        };
+      } else if (decision.route === 'explanation') {
+        const explanationContext = {
+          type: context.type,
+          planId: context.type === 'plan' ? context.entityId : undefined,
+          runId: ['run', 'scenario_result', 'heal'].includes(context.type) ? context.entityId : undefined,
+          scenarioId: context.scenarioId || undefined,
+        };
+        await explanationHandler({
+          ws,
+          data: { context: explanationContext, question: text, messageId: data?.messageId },
+          rootState,
+          workspace: st,
+          app: currentApp,
+        });
+        return;
+      } else {
+        type = 'chat';
+        data = {
+          text,
+          context: {
+            ...(data?.workspaceContext || {}),
+            attachedContext: decision.context.type === 'general' ? null : decision.context,
+          },
+        };
+      }
+    }
 
     const commandHandler = commandHandlers.get(type);
     if (commandHandler) {
@@ -603,7 +646,12 @@ wss.on('connection', ws => {
       try {
         const response = featureSessionService.approveProposedCases(currentApp.id, data?.sessionId, data || {});
         send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
-        send(ws, 'chat_reply', { text: response.reply, intent: 'SESSION', featureSessionId: response.session.id });
+        send(ws, 'chat_reply', {
+          text: response.reply,
+          intent: 'SESSION',
+          featureSessionId: response.session.id,
+          messageId: response.session.conversation?.at(-1)?.id || null,
+        });
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_case_approval' });
       }
@@ -626,7 +674,24 @@ wss.on('connection', ws => {
     if (type === 'feature_session_chat') {
       try {
         send(ws, 'agent_state', 'thinking');
-        const response = await featureSessionService.chat(currentApp.id, data?.sessionId, String(data?.text || '').trim());
+        let response = await featureSessionService.chat(
+          currentApp.id,
+          data?.sessionId,
+          String(data?.text || '').trim(),
+          { messageId: data?.messageId },
+        );
+        const replyMessageId = [...(response.session.conversation || [])].reverse()
+          .find(message => message.role === 'agent' && message.text === response.reply)?.id || null;
+        const hasReadyContext = response.session.title?.trim().length >= 4
+          && !/^untitled\b/i.test(response.session.title)
+          && response.session.goal?.trim().length >= 12;
+        const hasSources = uiTestRepository.listArtifacts(currentApp.id, response.session.id).length > 0;
+        if (data?.autoAnalyze && hasReadyContext && hasSources && response.session.analysis?.status === 'not_started') {
+          response = {
+            ...response,
+            session: await featureSessionService.analyze(currentApp.id, response.session.id),
+          };
+        }
         send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
         send(ws, 'chat_reply', {
           text: response.reply,
@@ -634,6 +699,7 @@ wss.on('connection', ws => {
           featureSessionId: response.session.id,
           caseChange: response.change || null,
           contextPatch: response.contextPatch || null,
+          messageId: replyMessageId,
         });
         if (response.change) send(ws, 'feature_session_case_change', { sessionId: response.session.id, ...response.change });
       } catch (error) {
@@ -649,7 +715,13 @@ wss.on('connection', ws => {
         const response = featureSessionService.undoCaseChange(currentApp.id, data?.sessionId, data?.changeId);
         send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
         send(ws, 'feature_session_case_change', { sessionId: response.session.id, ...response.change });
-        send(ws, 'chat_reply', { text: response.reply, intent: 'SESSION', featureSessionId: response.session.id, caseChange: response.change });
+        send(ws, 'chat_reply', {
+          text: response.reply,
+          intent: 'SESSION',
+          featureSessionId: response.session.id,
+          caseChange: response.change,
+          messageId: response.session.conversation?.at(-1)?.id || null,
+        });
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_case_change' });
       }
