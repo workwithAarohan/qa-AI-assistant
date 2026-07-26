@@ -541,7 +541,7 @@ Return only:
     return { session: updated, reply, contextPatch: patch };
   }
 
-  async function chat(appId, sessionId, text) {
+  async function chat(appId, sessionId, text, options = {}) {
     const existing = repository.getSession(appId, sessionId);
     if (!existing) throw new Error('Feature test session not found.');
     const caseInstruction = existing.draftCases.length
@@ -550,6 +550,7 @@ Return only:
       && existing.analysis?.status !== 'not_started'
       && looksLikeRequirementContext(text);
     let session = repository.addConversation(appId, sessionId, 'user', {
+      id: options.messageId,
       text,
       invalidateAnalysis,
     });

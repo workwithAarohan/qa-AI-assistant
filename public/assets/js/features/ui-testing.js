@@ -625,7 +625,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     localStorage.setItem(`aegis.ui-session.${state.appId}`, session.id);
     renderSessions();
     renderSessionDetail();
-    if (state.workspace === 'test_design') onSessionConversation(session);
   }
 
   function draftCaseMarkup(testCase) {
@@ -864,10 +863,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const form = new FormData();
     [...files].forEach(file => form.append('files', file));
     try {
-      await request(`${base()}/sessions/${sessionId}/artifacts`, { method: 'POST', body: form });
+      const result = await request(`${base()}/sessions/${sessionId}/artifacts`, { method: 'POST', body: form });
       await openSession(sessionId);
       toast('Source documents added to the session.');
-    } catch (error) { toast(error.message); }
+      return result.artifacts || [];
+    } catch (error) {
+      toast(error.message);
+      throw error;
+    }
   }
 
   async function createSessionPlan() {
@@ -926,7 +929,10 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   async function handleAction(button) {
     const action = button.dataset.uiAction;
     try {
-      if (action === 'open-new-session') await createDraftSession();
+      if (action === 'open-new-session') {
+        const session = await createDraftSession();
+        onDiscuss(session, { creation: true });
+      }
       else if (action === 'close-preview') clearPreviewAction();
       else if (action === 'clear-selection') { state.selectedCases.clear(); state.editingPlan = false; renderLibrary(); onStateChange(); }
       else if (action === 'create-library-plan') await createLibraryPlan();
@@ -1230,7 +1236,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         }).catch(() => {});
       }
       renderSessionDetail();
-      if (state.workspace === 'test_design') onSessionConversation(data);
+      onSessionConversation(data, { passive: true });
       return true;
     }
     if (type === 'feature_session_case_change') {
@@ -1302,8 +1308,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     },
     setWorkspace(workspace) {
       state.workspace = workspace;
-      if (workspace !== 'test_design' && state.activeSession) onSessionConversation(null);
-      else if (workspace === 'test_design' && state.activeSession) onSessionConversation(state.activeSession);
     },
     focusAssetById(testCaseId) {
       const testCase = state.library.testCases.find(item => item.id === testCaseId);

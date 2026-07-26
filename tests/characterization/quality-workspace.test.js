@@ -84,6 +84,28 @@ test('grounded help retrieves curated manual, application knowledge, and current
   assert.ok(reply.actions.every(action => action.id === 'navigate_workspace'));
 });
 
+test('general application knowledge is not replaced by the Overview workspace context', t => {
+  const { root, repository, app } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const docs = [{
+    name: 'projects',
+    path: 'projects.md',
+    content: '# Projects Module\n\n## URL\n/projects\n\n## Description\nLists projects and allows users to create a project.\n',
+  }];
+  const help = createHelpService({
+    root,
+    repository,
+    qualityService: createQualityService({ repository }),
+    loadDocs: () => docs,
+  });
+
+  assert.equal(help.shouldHandle('run the valid login test', { workspace: 'overview' }), false);
+  const moduleReply = help.answer({ app, text: 'What does the Projects module do?', context: { workspace: 'overview' } });
+  assert.match(moduleReply.text, /Lists projects and allows users to create a project/i);
+  const appReply = help.answer({ app, text: 'Tell me about the TestApp application', context: { workspace: 'overview' } });
+  assert.match(appReply.text, /TestApp includes Projects/i);
+});
+
 test('manual parser keeps headings attached to deterministic source labels', () => {
   const sections = sectionsFromMarkdown('# Help\n\nIntro\n\n## Plans\n\nSelected assets only.', { id: 'manual', type: 'aegis_help', label: 'AEGIS Help' });
   assert.deepEqual(sections.map(section => section.heading), ['Help', 'Plans']);

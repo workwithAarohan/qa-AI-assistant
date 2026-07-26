@@ -4,6 +4,7 @@ export const COMMANDS = Object.freeze({
   EDIT_PLAN: 'edit_plan',
   SAVE_TEMP_SCENARIO: 'save_temp_scenario',
   CHAT: 'chat',
+  ASSISTANT_MESSAGE: 'assistant_message',
   RUN_PLAN: 'run_plan',
   RUN_WITH_RUNNER: 'run_with_runner',
   RUN_SCENARIO: 'run_scenario',
