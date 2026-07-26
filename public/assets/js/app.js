@@ -36,6 +36,7 @@ let activeRunRecoveryTimer = null;
 let uiTesting = null;
 let qualityWorkspace = null;
 let activeSessionChatId = null;
+let activeDesignIntake = null;
 let assistantOpen = false;
 let assistantBadge = null;
 let activeExplanationContext = null;
@@ -45,6 +46,7 @@ let assistantThreads = {};
 let assistantViewedContexts = new Set();
 let pendingChatFiles = [];
 let renderedSessionMessageIds = new Set();
+let sidebarCollapsed = localStorage.getItem('aegis.sidebar.collapsed') === 'true';
 
 const DEFAULT_CHAT = `<div class="msg-wrap agent">
   <div class="bubble agent">Hi. Ask about AEGIS workflows, application behavior, or the evidence visible in your current quality workspace.</div>
@@ -417,6 +419,7 @@ function saveCurrentUiWorkspace() {
       activeContextKey: activeAssistantContextKey,
       activeContext: activeExplanationContext,
       activeSessionId: activeSessionChatId,
+      activeDesignIntake,
       activeContextLabel: activeAssistantContextLabel,
       threads: assistantThreads,
       viewedContexts: [...assistantViewedContexts],
@@ -448,6 +451,7 @@ function resetWorkspaceUi() {
   assistantThreads = {};
   assistantViewedContexts = new Set();
   activeSessionChatId = null;
+  activeDesignIntake = null;
   pendingChatFiles = [];
   renderedSessionMessageIds = new Set();
   clearInterval(runElapsedTimer);
@@ -517,6 +521,7 @@ function restoreWorkspaceState(state = {}) {
   activeAssistantContextKey = state.assistantState?.activeContextKey || localAssistant.activeContextKey || null;
   activeExplanationContext = assistantThreads[activeAssistantContextKey]?.context || localAssistant.activeContext || null;
   activeSessionChatId = localAssistant.activeSessionId || null;
+  activeDesignIntake = localAssistant.activeDesignIntake || null;
   activeAssistantContextLabel = localAssistant.activeContextLabel || null;
   document.getElementById('log-stream').innerHTML = local.logHtml || '';
   if (local.chatHtml) document.getElementById('chat-msgs').innerHTML = local.chatHtml;
@@ -562,7 +567,17 @@ function restoreWorkspaceState(state = {}) {
   renderWorkspaceNavigation();
   renderAssistantState();
   if (shouldRecoverActiveRun) recoverActiveRun(state.appId, activeUiRun.id);
-  uiTesting?.refresh(state.appId, local.uiJourney || {}).catch(error => toast(error.message));
+  uiTesting?.refresh(state.appId, local.uiJourney || {}).then(() => {
+    if (activeDesignIntake?.id) {
+      uiTesting?.resumeDesignIntake?.(activeDesignIntake.id).then(intake => {
+        activeDesignIntake = intake;
+        showDesignIntakeConversation(intake, { passive: true });
+      }).catch(() => {
+        activeDesignIntake = null;
+        renderAttachedAssistantContext();
+      });
+    }
+  }).catch(error => toast(error.message));
   updateChatPlaceholder(currentPlan ? 'planning' : 'idle');
 }
 
@@ -718,6 +733,7 @@ function runRegression() {
 
 // ── Contextual assistant ─────────────────────────────────────────────────────
 function assistantContextKey(context = {}) {
+  if (context.type === 'test_design_intake') return `intake:${context.entityId || context.intakeId}`;
   if (context.type === 'test_design') return `session:${context.entityId || context.sessionId}`;
   if (context.type === 'plan') return `plan:${context.planId}${context.scenarioId ? `:scenario:${context.scenarioId}` : ''}`;
   const base = `run:${context.runId || 'latest'}`;
@@ -725,6 +741,13 @@ function assistantContextKey(context = {}) {
 }
 
 function attachedAssistantContext() {
+  if (activeDesignIntake?.id) {
+    return {
+      type: 'test_design_intake',
+      entityId: activeDesignIntake.id,
+      label: 'New test design',
+    };
+  }
   if (activeSessionChatId) {
     return {
       type: 'test_design',
@@ -746,9 +769,11 @@ function renderAttachedAssistantContext() {
   const bar = document.getElementById('assistant-context-bar');
   const label = document.getElementById('assistant-context-chip-label');
   const sessionActions = document.getElementById('session-chat-actions');
+  const analyzeAction = sessionActions?.querySelector('[data-action="analyzeActiveFeatureSession"]');
   if (bar) bar.hidden = !contextual;
   if (label) label.textContent = context.label || context.type.replace(/_/g, ' ');
-  if (sessionActions) sessionActions.hidden = context.type !== 'test_design';
+  if (sessionActions) sessionActions.hidden = !['test_design', 'test_design_intake'].includes(context.type);
+  if (analyzeAction) analyzeAction.hidden = context.type === 'test_design_intake';
   document.getElementById('assistant-context-label').textContent = contextual ? 'Context attached' : 'General assistant';
   document.getElementById('assistant-title').textContent = 'AEGIS QA Assistant';
   document.getElementById('chat-input').placeholder = contextual
@@ -757,7 +782,9 @@ function renderAttachedAssistantContext() {
 }
 
 function clearAssistantContext() {
+  document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   activeSessionChatId = null;
+  activeDesignIntake = null;
   activeExplanationContext = null;
   activeAssistantContextKey = null;
   activeAssistantContextLabel = null;
@@ -773,6 +800,23 @@ function setAssistantOpen(open) {
   renderAssistantState();
   saveCurrentUiWorkspace();
   if (assistantOpen) document.getElementById('chat-input')?.focus();
+}
+
+function renderSidebarState() {
+  const root = document.getElementById('root');
+  const toggle = document.getElementById('sidebar-collapse');
+  if (!root || !toggle) return;
+  root.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+  toggle.setAttribute('aria-expanded', String(!sidebarCollapsed));
+  toggle.setAttribute('aria-label', sidebarCollapsed ? 'Expand navigation' : 'Collapse navigation');
+  toggle.title = sidebarCollapsed ? 'Expand navigation' : 'Collapse navigation';
+  toggle.classList.toggle('collapsed', sidebarCollapsed);
+}
+
+function toggleSidebar() {
+  sidebarCollapsed = !sidebarCollapsed;
+  localStorage.setItem('aegis.sidebar.collapsed', String(sidebarCollapsed));
+  renderSidebarState();
 }
 
 function setAssistantBadge(type, context = null) {
@@ -834,28 +878,67 @@ function htmlElement(markup) {
   return template.content.firstElementChild;
 }
 
+function focusAssistantContext(contextKey, block = 'nearest') {
+  if (!contextKey) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const messages = document.getElementById('chat-msgs');
+    const matches = messages?.querySelectorAll(`[data-assistant-context-key="${CSS.escape(contextKey)}"]`);
+    const target = matches?.[matches.length - 1];
+    if (!target) return;
+    target.scrollIntoView({ block, behavior: 'auto' });
+    target.classList.add('assistant-context-focus');
+    window.setTimeout(() => target.classList.remove('assistant-context-focus'), 1400);
+  }));
+}
+
+function ensureSessionContextSummary(session, { fresh = false } = {}) {
+  const messages = document.getElementById('chat-msgs');
+  const contextKey = `session:${session.id}`;
+  if (!fresh && messages.querySelector(`.assistant-context-summary[data-assistant-context-key="${CSS.escape(contextKey)}"]`)) return;
+  if (fresh) messages.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
+  const summary = document.createElement('article');
+  summary.className = 'assistant-context-summary';
+  summary.dataset.assistantContextKey = contextKey;
+  summary.innerHTML = `<span>Test design attached</span>
+    <strong>${esc(/^untitled\b/i.test(session.title || '') ? 'New test design' : session.title)}</strong>
+    <p>${esc(session.goal || 'Add the feature behavior, expected outcome, and supporting files here.')}</p>`;
+  messages.appendChild(summary);
+  if (fresh) {
+    const space = document.createElement('div');
+    space.className = 'assistant-context-reset-space';
+    space.setAttribute('aria-hidden', 'true');
+    messages.appendChild(space);
+  }
+}
+
 function renderExplanationThread(threadKey) {
   const thread = assistantThreads[threadKey];
   if (!thread) return;
   const messages = document.getElementById('chat-msgs');
   document.getElementById('chat-intent-badge').textContent = 'grounded';
   for (const message of thread.messages || []) {
-    if (messages.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`)) continue;
+    const existing = messages.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`);
+    if (existing) {
+      existing.dataset.assistantContextKey = threadKey;
+      continue;
+    }
     if (message.role === 'user') {
-      addChatMsg(message.text || '', 'user', null, { messageId: message.id });
+      addChatMsg(message.text || '', 'user', null, { messageId: message.id, contextKey: threadKey });
       continue;
     }
     const element = htmlElement(message.kind === 'explanation'
       ? explanationMessageHtml(message)
       : `<div class="msg-wrap agent"><div class="bubble agent">${renderMarkdown(message.text || '')}</div></div>`);
     element.dataset.assistantMessageId = message.id;
+    element.dataset.assistantContextKey = threadKey;
     messages.appendChild(element);
   }
-  messages.scrollTop = messages.scrollHeight;
+  focusAssistantContext(threadKey);
 }
 
 function openExplanation(context, question = '') {
   if (!context) return;
+  document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   if (document.getElementById('drawer').classList.contains('open')) closeDrawer();
   activeSessionChatId = null;
   activeExplanationContext = context;
@@ -887,7 +970,12 @@ function handleExplanationResult(data) {
   const message = thread?.messages?.find(item => item.id === data.requestId);
   if (message) message.refinement = data.refinement;
   const card = document.querySelector(`[data-explanation-id="${CSS.escape(data.requestId)}"]`);
-  if (card && message) card.replaceWith(htmlElement(explanationMessageHtml(message)));
+  if (card && message) {
+    const replacement = htmlElement(explanationMessageHtml(message));
+    replacement.dataset.assistantMessageId = message.id;
+    replacement.dataset.assistantContextKey = data.threadKey;
+    card.replaceWith(replacement);
+  }
   if (!assistantOpen) setAssistantBadge('answer');
   saveCurrentUiWorkspace();
 }
@@ -897,7 +985,12 @@ function handleExplanationFallback(data) {
     const message = assistantThreads[data.threadKey]?.messages?.find(item => item.id === data.requestId);
     if (message) message.fallback = true;
     const card = document.querySelector(`[data-explanation-id="${CSS.escape(data.requestId)}"]`);
-    if (card && message) card.replaceWith(htmlElement(explanationMessageHtml(message)));
+    if (card && message) {
+      const replacement = htmlElement(explanationMessageHtml(message));
+      replacement.dataset.assistantMessageId = message.id;
+      replacement.dataset.assistantContextKey = data.threadKey;
+      card.replaceWith(replacement);
+    }
     if (!assistantOpen) setAssistantBadge('answer');
   } else {
     addChatMsg(data.message || 'This context could not be explained.', 'agent', 'error');
@@ -960,22 +1053,26 @@ async function sendChat() {
   const files = [...pendingChatFiles];
   ta.value = ''; ta.style.height = 'auto';
   const featureSessionId = activeSessionChatId;
-  if (files.length && !featureSessionId) {
+  const designIntakeId = activeDesignIntake?.id || null;
+  if (files.length && !featureSessionId && !designIntakeId) {
     addChatMsg('Attach files after starting or discussing a Test Design so they remain isolated from general application knowledge.', 'agent', 'error');
     return;
   }
   showTyping();
   updateChatPlaceholder('thinking');
-  if (featureSessionId) {
+  if (featureSessionId || designIntakeId) {
     try {
-      await uiTesting?.flushActiveDraftCases?.();
-      if (files.length) await uiTesting?.uploadActiveSessionFiles?.(files);
+      if (featureSessionId) await uiTesting?.flushActiveDraftCases?.();
+      if (files.length && featureSessionId) await uiTesting?.uploadActiveSessionFiles?.(files);
+      if (files.length && designIntakeId) await uiTesting?.uploadIntakeFiles?.(designIntakeId, files);
     } catch (error) {
       removeTyping();
       addChatMsg(`I could not save the current design context: ${error.message}`, 'agent', 'error');
       return;
     }
   }
+  document.querySelectorAll('.assistant-intake-start').forEach(element => element.classList.remove('assistant-intake-start'));
+  document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   addChatMsg(val, 'user', null, { messageId, files });
   pendingChatFiles = [];
   renderPendingChatFiles();
@@ -996,11 +1093,11 @@ async function startNewTestDesignFromChat() {
   try {
     activeWorkspace = 'test_design';
     renderWorkspaceNavigation();
-    const session = await uiTesting?.createChatDraft?.();
-    showFeatureSessionConversation(session, { announce: true });
+    const intake = await uiTesting?.createDesignIntake?.();
+    showDesignIntakeConversation(intake, { announce: true });
     setAssistantOpen(true);
   } catch (error) {
-    toast(error.message || 'A private test design could not be created.');
+    toast(error.message || 'A private test design intake could not be started.');
   }
 }
 
@@ -1092,6 +1189,7 @@ function addChatMsg(text, who, intent, options = {}) {
   const msgs = document.getElementById('chat-msgs');
   const w = document.createElement('div'); w.className = `msg-wrap ${who}`;
   if (options.messageId) w.dataset.assistantMessageId = options.messageId;
+  if (options.contextKey) w.dataset.assistantContextKey = options.contextKey;
   if (intent && intent !== 'system' && intent !== 'error') {
     const b = document.createElement('div');
     b.className = `intent-badge intent-${intent.toLowerCase()}`;
@@ -1104,6 +1202,7 @@ function addChatMsg(text, who, intent, options = {}) {
   const ts = document.createElement('span'); ts.className = 'msg-ts'; ts.textContent = now();
   w.appendChild(b); w.appendChild(ts);
   msgs.appendChild(w); msgs.scrollTop = msgs.scrollHeight;
+  return w;
 }
 
 function restoreConversation(history = []) {
@@ -1987,7 +2086,7 @@ function clearExecutionOutput() {
 function updateChatPlaceholder(mode='idle') {
   const input = document.getElementById('chat-input');
   const appName = currentApp?.name || 'this app';
-  if (mode === 'idle' && !activeSessionChatId && !activeExplanationContext) {
+  if (mode === 'idle' && !activeSessionChatId && !activeDesignIntake && !activeExplanationContext) {
     input.placeholder = 'Ask about the application, test plans, or execution evidence...';
     return;
   }
@@ -2037,8 +2136,14 @@ function showLibraryPreview(testCase, steps, { runnable = true } = {}) {
 }
 
 function appendFeatureSessionMessage(message, session) {
-  if (!message?.id || renderedSessionMessageIds.has(message.id)
-    || document.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`)) return;
+  if (!message?.id) return;
+  const existing = document.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`);
+  if (existing) {
+    existing.dataset.assistantContextKey = `session:${session.id}`;
+    renderedSessionMessageIds.add(message.id);
+    return;
+  }
+  if (renderedSessionMessageIds.has(message.id)) return;
   renderedSessionMessageIds.add(message.id);
   if (message.role === 'agent' && message.kind === 'analysis' && message.structured) {
     appendSessionAnalysisMessage(message, session);
@@ -2047,18 +2152,114 @@ function appendFeatureSessionMessage(message, session) {
   } else if (message.role === 'agent' && message.kind === 'context_update' && message.structured) {
     appendSessionContextUpdateMessage(message);
   } else {
-    addChatMsg(message.text, message.role === 'user' ? 'user' : 'agent', message.role === 'agent' ? 'session' : null, { messageId: message.id });
+    addChatMsg(message.text, message.role === 'user' ? 'user' : 'agent', message.role === 'agent' ? 'session' : null, {
+      messageId: message.id,
+      contextKey: `session:${session.id}`,
+    });
   }
   const appended = document.getElementById('chat-msgs').lastElementChild;
   if (appended && !appended.dataset.assistantMessageId) appended.dataset.assistantMessageId = message.id;
+  if (appended) appended.dataset.assistantContextKey = `session:${session.id}`;
 }
 
-function showFeatureSessionConversation(session, { announce = false, passive = false } = {}) {
+function renderDesignIntakeReview(intake) {
+  const messages = document.getElementById('chat-msgs');
+  messages.querySelector(`[data-design-intake-review="${CSS.escape(intake.id)}"]`)?.remove();
+  const ready = intake.title?.trim().length >= 4 && intake.goal?.trim().length >= 12;
+  if (!ready) return;
+  const sourceCount = intake.artifacts?.length || intake.artifactIds?.length || 0;
+  const feature = intake.featureTarget?.mode === 'existing'
+    ? intake.featureTarget.id
+    : intake.featureTarget?.name || 'New feature';
+  const card = document.createElement('article');
+  card.className = 'design-intake-review';
+  card.dataset.designIntakeReview = intake.id;
+  card.dataset.assistantContextKey = `intake:${intake.id}`;
+  card.innerHTML = `<header><span>Ready to create</span><strong>${esc(intake.title)}</strong></header>
+    <div><span>Feature</span><strong>${esc(feature)}</strong></div>
+    <div><span>Testing goal</span><p>${esc(intake.goal)}</p></div>
+    <div><span>Sources</span><strong>${sourceCount} attached file${sourceCount === 1 ? '' : 's'}</strong></div>
+    <footer>
+      <button class="btn ghost compact" data-action="discardDesignIntake">Discard</button>
+      <button class="btn primary compact" data-action="confirmDesignIntake">Create test design</button>
+    </footer>`;
+  messages.appendChild(card);
+}
+
+function appendDesignIntakeMessage(message, intake) {
+  if (!message?.id) return;
+  const contextKey = `intake:${intake.id}`;
+  const existing = document.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`);
+  if (existing) {
+    existing.dataset.assistantContextKey = contextKey;
+    return;
+  }
+  addChatMsg(message.text, message.role === 'user' ? 'user' : 'agent', null, {
+    messageId: message.id,
+    contextKey,
+  });
+}
+
+function showDesignIntakeConversation(intake, { announce = false, passive = false } = {}) {
+  if (!intake?.id) return;
+  if (passive && activeDesignIntake?.id && activeDesignIntake.id !== intake.id) return;
+  document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
+  activeSessionChatId = null;
+  activeExplanationContext = null;
+  activeDesignIntake = intake;
+  activeAssistantContextKey = `intake:${intake.id}`;
+  activeAssistantContextLabel = 'New test design';
+  renderAttachedAssistantContext();
+  (intake.conversation || []).slice(-30).forEach(message => appendDesignIntakeMessage(message, intake));
+  const introId = `intake-intro:${intake.id}`;
+  if (announce && !(intake.conversation || []).length
+    && !document.querySelector(`[data-assistant-message-id="${CSS.escape(introId)}"]`)) {
+    const intro = addChatMsg(
+      'What feature or product change are you testing? Add a brief description and attach requirements or test data in the same message.',
+      'agent',
+      null,
+      { messageId: introId, contextKey: `intake:${intake.id}` },
+    );
+    intro.classList.add('assistant-intake-start');
+  }
+  renderDesignIntakeReview(intake);
+  focusAssistantContext(`intake:${intake.id}`, 'start');
+  document.getElementById('chat-intent-badge').textContent = 'test design intake';
+  saveCurrentUiWorkspace();
+}
+
+async function confirmDesignIntake() {
+  if (!activeDesignIntake?.id) return;
+  try {
+    const session = await uiTesting?.convertDesignIntake?.(activeDesignIntake.id);
+    activeDesignIntake = null;
+    showFeatureSessionConversation(session);
+    toast('Test Design created. Review or refine its context before analysis.');
+  } catch (error) {
+    toast(error.message || 'The Test Design could not be created.');
+  }
+}
+
+async function discardDesignIntake() {
+  if (!activeDesignIntake?.id || !window.confirm('Discard this provisional Test Design conversation and its private files?')) return;
+  const intakeId = activeDesignIntake.id;
+  try {
+    await uiTesting?.discardDesignIntake?.(intakeId);
+    activeDesignIntake = null;
+    clearAssistantContext();
+    addChatMsg('The provisional Test Design was discarded. No Test Design entry was created.', 'agent');
+  } catch (error) {
+    toast(error.message || 'The provisional Test Design could not be discarded.');
+  }
+}
+
+function showFeatureSessionConversation(session, { announce = false, passive = false, freshContext = false } = {}) {
   if (!session) {
     if (activeSessionChatId) clearAssistantContext();
     return;
   }
   if (passive && activeSessionChatId !== session.id) return;
+  activeDesignIntake = null;
   activeExplanationContext = null;
   activeAssistantContextKey = `session:${session.id}`;
   activeAssistantContextLabel = /^untitled\b/i.test(session.title) ? 'New test design' : session.title;
@@ -2075,8 +2276,13 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
   const introId = `session-intro:${session.id}`;
   if (announce && !(session.conversation || []).length
     && !document.querySelector(`[data-assistant-message-id="${CSS.escape(introId)}"]`)) {
-    addChatMsg('What feature or product change are you testing? Add a brief description and attach requirements or test data in the same message.', 'agent', 'session', { messageId: introId });
+    addChatMsg('What feature or product change are you testing? Add a brief description and attach requirements or test data in the same message.', 'agent', 'session', {
+      messageId: introId,
+      contextKey: `session:${session.id}`,
+    });
   }
+  ensureSessionContextSummary(session, { fresh: freshContext });
+  focusAssistantContext(`session:${session.id}`, freshContext ? 'start' : 'nearest');
   document.getElementById('chat-intent-badge').textContent = 'test design';
   saveCurrentUiWorkspace();
 }
@@ -2127,12 +2333,15 @@ function appendSessionAnalysisMessage(message, session = null) {
 
 function discussFeatureSession(session) {
   const needsIntake = !session.title || /^untitled\b/i.test(session.title) || String(session.goal || '').trim().length < 12;
-  showFeatureSessionConversation(session, { announce: needsIntake && !(session.conversation || []).length });
+  showFeatureSessionConversation(session, {
+    announce: needsIntake && !(session.conversation || []).length,
+    freshContext: true,
+  });
   setAssistantOpen(true);
 }
 
 function triggerSessionAttachment() {
-  if (!activeSessionChatId) return toast('Open a test design before attaching documents.');
+  if (!activeSessionChatId && !activeDesignIntake?.id) return toast('Start or discuss a Test Design before attaching documents.');
   document.getElementById('session-chat-files')?.click();
 }
 
@@ -2180,6 +2389,10 @@ uiTesting = initUiTesting({
   onPreview: showLibraryPreview,
   onNavigate: switchWorkspaceTab,
   onSessionConversation: showFeatureSessionConversation,
+  onDesignIntake: (intake, options = {}) => {
+    showDesignIntakeConversation(intake, { announce: !!options.creation, passive: !!options.passive });
+    if (options.creation) setAssistantOpen(true);
+  },
   onExplain: openExplanation,
   onDiscuss: discussFeatureSession,
   onAssistantReady: (_kind, session) => {
@@ -2205,11 +2418,13 @@ bindActions({
   askWorkspaceContext,
   answerTemporaryScenarioSave,
   clearAssistantContext,
+  confirmDesignIntake,
   closeAssistant,
   closeApiConsole,
   closeDrawer,
   closePlanProposal,
   copyReport,
+  discardDesignIntake,
   exportReport,
   explainCurrentPlan,
   explainLatestResult,
@@ -2245,8 +2460,11 @@ bindActions({
   toggleAppOverlay,
   toggleAssistant,
   togglePlan,
+  toggleSidebar,
   viewActiveRun,
 });
+
+renderSidebarState();
 
 document.getElementById('session-chat-files')?.addEventListener('change', event => {
   const files = event.target.files;
@@ -2256,7 +2474,7 @@ document.getElementById('session-chat-files')?.addEventListener('change', event 
 
 const assistantPanel = document.getElementById('assistant-panel');
 assistantPanel?.addEventListener('dragover', event => {
-  if (!activeSessionChatId || !event.dataTransfer?.types?.includes('Files')) return;
+  if ((!activeSessionChatId && !activeDesignIntake?.id) || !event.dataTransfer?.types?.includes('Files')) return;
   event.preventDefault();
   assistantPanel.classList.add('file-drag-active');
 });
@@ -2264,7 +2482,7 @@ assistantPanel?.addEventListener('dragleave', event => {
   if (!assistantPanel.contains(event.relatedTarget)) assistantPanel.classList.remove('file-drag-active');
 });
 assistantPanel?.addEventListener('drop', event => {
-  if (!activeSessionChatId || !event.dataTransfer?.files?.length) return;
+  if ((!activeSessionChatId && !activeDesignIntake?.id) || !event.dataTransfer?.files?.length) return;
   event.preventDefault();
   assistantPanel.classList.remove('file-drag-active');
   stageChatFiles(event.dataTransfer.files);

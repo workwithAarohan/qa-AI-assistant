@@ -11,6 +11,12 @@
 <body>
 <div id="root">
   <aside id="sidebar">
+    <button id="sidebar-collapse" data-action="toggleSidebar" aria-expanded="true" aria-label="Collapse navigation" title="Collapse navigation">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2"/>
+        <path d="M9 4v16M14 9l3 3-3 3"/>
+      </svg>
+    </button>
     <div class="brand-block">
       <div class="logo-mark">QA</div>
       <div>
@@ -19,26 +25,26 @@
       </div>
     </div>
 
-    <button id="app-switcher" data-action="toggleAppOverlay">
+    <button id="app-switcher" data-action="toggleAppOverlay" aria-label="Switch application" title="Switch application">
       <div id="app-switcher-icon" style="background:#4F46E5">T</div>
       <span id="app-switcher-name">TestApp</span>
       <span class="chev">⌄</span>
     </button>
 
     <nav class="side-nav" aria-label="Workspace">
-      <button class="workspace-tab active" data-workspace-tab="overview" data-action="switchWorkspaceTab" data-args="%5B%22overview%22%5D">
+      <button class="workspace-tab active" data-workspace-tab="overview" data-action="switchWorkspaceTab" data-args="%5B%22overview%22%5D" aria-label="Overview" title="Overview">
         <span>⌂</span><span>Overview</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="test_assets" data-action="switchWorkspaceTab" data-args="%5B%22test_assets%22%5D">
+      <button class="workspace-tab" data-workspace-tab="test_assets" data-action="switchWorkspaceTab" data-args="%5B%22test_assets%22%5D" aria-label="Test Assets" title="Test Assets">
         <span>▤</span><span>Test Assets</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="test_design" data-action="switchWorkspaceTab" data-args="%5B%22test_design%22%5D">
+      <button class="workspace-tab" data-workspace-tab="test_design" data-action="switchWorkspaceTab" data-args="%5B%22test_design%22%5D" aria-label="Test Design" title="Test Design">
         <span>◇</span><span>Test Design</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="executions" data-action="switchWorkspaceTab" data-args="%5B%22executions%22%5D">
+      <button class="workspace-tab" data-workspace-tab="executions" data-action="switchWorkspaceTab" data-args="%5B%22executions%22%5D" aria-label="Executions" title="Executions">
         <span>▶</span><span>Executions</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="quality_insights" data-action="switchWorkspaceTab" data-args="%5B%22quality_insights%22%5D">
+      <button class="workspace-tab" data-workspace-tab="quality_insights" data-action="switchWorkspaceTab" data-args="%5B%22quality_insights%22%5D" aria-label="Quality Insights" title="Quality Insights">
         <span>⌁</span><span>Quality Insights</span>
       </button>
     </nav>
@@ -291,13 +297,6 @@
       </div>
       <span class="col-badge" id="chat-intent-badge">ready</span>
     </div>
-    <div id="assistant-context-bar" hidden>
-      <span>Attached context</span>
-      <button id="assistant-context-chip" data-action="clearAssistantContext" aria-label="Remove attached assistant context" title="Return to general assistant">
-        <span id="assistant-context-chip-label">Context</span>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
-      </button>
-    </div>
     <div id="chat-msgs">
       <div class="msg-wrap agent">
         <div class="bubble agent">Hi. Ask about AEGIS workflows, application behavior, or the evidence visible in your current quality workspace.</div>
@@ -320,6 +319,13 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="4"/></svg>
       </button>
       <input id="session-chat-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json" hidden>
+    </div>
+    <div id="assistant-context-bar" hidden>
+      <span>Attached context</span>
+      <button id="assistant-context-chip" data-action="clearAssistantContext" aria-label="Remove attached assistant context" title="Return to general assistant">
+        <span id="assistant-context-chip-label">Context</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+      </button>
     </div>
     <div id="chat-bar">
       <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>

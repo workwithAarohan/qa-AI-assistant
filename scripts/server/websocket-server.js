@@ -524,7 +524,14 @@ wss.on('connection', ws => {
         ? uiTestRepository.getSession(currentApp.id, context.entityId)
         : null;
       const decision = routeAssistantMessage({ text, context, session });
-      if (decision.route === 'test_design') {
+      if (decision.route === 'test_design_intake') {
+        type = 'design_intake_chat';
+        data = {
+          intakeId: context.entityId,
+          text,
+          messageId: data?.messageId,
+        };
+      } else if (decision.route === 'test_design') {
         type = 'feature_session_chat';
         data = {
           sessionId: context.entityId,
@@ -636,6 +643,36 @@ wss.on('connection', ws => {
         send(ws, 'feature_session_state', { ...session, artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id) });
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_analysis' });
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'design_intake_chat') {
+      try {
+        send(ws, 'agent_state', 'thinking');
+        const response = await featureSessionService.chatIntake(
+          currentApp.id,
+          data?.intakeId,
+          String(data?.text || '').trim(),
+          { messageId: data?.messageId },
+        );
+        const intake = {
+          ...response.intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, response.intake.id),
+        };
+        send(ws, 'design_intake_state', intake);
+        send(ws, 'chat_reply', {
+          text: response.reply,
+          intent: 'INTAKE',
+          designIntakeId: intake.id,
+          contextPatch: response.contextPatch || null,
+          readyForCreation: response.readyForCreation,
+          messageId: intake.conversation?.at(-1)?.id || null,
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
       } finally {
         send(ws, 'agent_state', 'idle');
       }

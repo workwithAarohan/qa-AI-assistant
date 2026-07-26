@@ -17,6 +17,7 @@ export const COMMANDS = Object.freeze({
   APPROVE_FEATURE_SESSION_CASES: 'approve_feature_session_cases',
   RESOLVE_FEATURE_SESSION_GAP: 'resolve_feature_session_gap',
   FEATURE_SESSION_CHAT: 'feature_session_chat',
+  DESIGN_INTAKE_CHAT: 'design_intake_chat',
   UNDO_FEATURE_SESSION_CHANGE: 'undo_feature_session_change',
   EXPLAIN_CONTEXT: 'explain_context',
 });
@@ -47,6 +48,7 @@ export const EVENTS = Object.freeze({
   UI_PLAN_STATE: 'ui_plan_state',
   UI_RUN_STATE: 'ui_run_state',
   FEATURE_SESSION_STATE: 'feature_session_state',
+  DESIGN_INTAKE_STATE: 'design_intake_state',
   FEATURE_SESSION_CASE_CHANGE: 'feature_session_case_change',
   UI_TESTING_ERROR: 'ui_testing_error',
   EXPLANATION_FACTS: 'explanation_facts',

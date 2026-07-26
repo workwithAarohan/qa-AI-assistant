@@ -541,6 +541,92 @@ Return only:
     return { session: updated, reply, contextPatch: patch };
   }
 
+  async function chatIntake(appId, intakeId, text, options = {}) {
+    let intake = repository.getIntake(appId, intakeId);
+    if (!intake) throw new Error('Test design intake not found.');
+    intake = repository.addIntakeConversation(appId, intakeId, 'user', {
+      id: options.messageId,
+      text,
+    });
+    const features = repository.getLibrary(appId).features || [];
+    const prompt = `Extract only Test Design context explicitly stated by the QA. Return JSON only.
+
+Current intake:
+${JSON.stringify({
+  title: intake.title,
+  goal: intake.goal,
+  featureTarget: intake.featureTarget,
+})}
+
+Known application features:
+${JSON.stringify(features.map(feature => ({ id: feature.id, name: feature.name })))}
+
+Latest QA message:
+${text}
+
+Rules:
+- Do not invent expected behavior, business rules, or outcomes.
+- Include only fields supported by the latest QA message.
+- title is a concise name for the change being tested.
+- goal must preserve the stated behavior and observable outcome.
+- Use featureId only when the QA clearly refers to a known feature.
+- Otherwise use featureName for a new feature.
+
+Return only:
+{"contextPatch":{"title":"optional","goal":"optional","featureId":"optional","featureName":"optional"}}`;
+    let patch = null;
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const result = await generate(attempt ? `${prompt}\nThe previous response was invalid. Return one valid JSON object.` : prompt, { maxAttempts: 1 });
+        const parsed = extractJson(result?.response?.text?.());
+        const candidate = parsed.contextPatch && typeof parsed.contextPatch === 'object' ? parsed.contextPatch : null;
+        if (!candidate || !Object.values(candidate).some(value => String(value || '').trim())) throw new Error('No explicit context fields were returned.');
+        patch = {};
+        const title = String(candidate.title || '').trim();
+        const goal = String(candidate.goal || '').trim();
+        const featureId = String(candidate.featureId || '').trim();
+        const featureName = String(candidate.featureName || '').trim();
+        if (title.length >= 4 && isGroundedInMessage(title, text)) patch.title = title.slice(0, 100);
+        if (goal.length >= 12 && isGroundedInMessage(goal, text, 2)) patch.goal = goal.slice(0, 2000);
+        const knownFeature = features.find(feature => feature.id === featureId);
+        if (knownFeature && (isGroundedInMessage(knownFeature.id, text) || isGroundedInMessage(knownFeature.name, text))) patch.featureId = featureId;
+        else if (featureName.length >= 2 && isGroundedInMessage(featureName, text)) patch.featureName = featureName.slice(0, 80);
+        if (!Object.keys(patch).length) throw new Error('No valid explicit context fields were returned.');
+        break;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    if (patch) intake = repository.updateIntake(appId, intakeId, patch);
+    const readyForCreation = intake.title.length >= 4 && intake.goal.length >= 12;
+    const sourceCount = repository.listArtifacts(appId, intakeId).length;
+    let reply;
+    if (!patch) {
+      reply = intake.title.length < 4
+        ? 'What feature or product change are you testing?'
+        : 'What user behavior and observable outcome should QA verify?';
+    } else if (!readyForCreation) {
+      reply = intake.title.length < 4
+        ? 'I saved the testing goal. What concise name should identify this test design?'
+        : 'I saved the feature context. What user behavior and observable outcome should QA verify?';
+    } else {
+      reply = `I have enough context to create "${intake.title}"${sourceCount ? ` with ${sourceCount} attached source${sourceCount === 1 ? '' : 's'}` : ''}. Review the summary and create the Test Design when it is correct.`;
+    }
+    intake = repository.addIntakeConversation(appId, intakeId, 'agent', {
+      kind: 'intake_update',
+      text: reply,
+      structured: {
+        contextPatch: patch,
+        readyForCreation,
+        sourceCount,
+        fallback: patch ? null : lastError?.message || null,
+      },
+    });
+    return { intake, reply, contextPatch: patch, readyForCreation };
+  }
+
   async function chat(appId, sessionId, text, options = {}) {
     const existing = repository.getSession(appId, sessionId);
     if (!existing) throw new Error('Feature test session not found.');
@@ -587,6 +673,7 @@ Respond in no more than 120 words.`;
     analyze,
     approveProposedCases,
     chat,
+    chatIntake,
     getContext,
     resolveGap,
     undoCaseChange: caseModificationService.undo,

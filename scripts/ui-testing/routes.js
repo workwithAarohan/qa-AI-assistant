@@ -62,6 +62,48 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
     res.status(201).json(repository.createSession(app.id, req.body || {}));
   });
 
+  router.post('/intakes', (req, res) => {
+    const app = appContext(req);
+    res.status(201).json(repository.createIntake(app.id));
+  });
+
+  router.get('/intakes/:intakeId', (req, res) => {
+    const app = appContext(req);
+    const intake = repository.getIntake(app.id, req.params.intakeId);
+    if (!intake) return res.status(404).json({ error: 'Test design intake not found.' });
+    res.json({ ...intake, artifacts: repository.listArtifacts(app.id, intake.id) });
+  });
+
+  router.patch('/intakes/:intakeId', (req, res) => {
+    const app = appContext(req);
+    res.json(repository.updateIntake(app.id, req.params.intakeId, req.body || {}));
+  });
+
+  router.delete('/intakes/:intakeId', (req, res) => {
+    const app = appContext(req);
+    res.json({ deleted: repository.deleteIntake(app.id, req.params.intakeId) });
+  });
+
+  router.post('/intakes/:intakeId/artifacts', upload.array('files', MAX_SESSION_FILES), asyncRoute(async (req, res) => {
+    const app = appContext(req);
+    const artifacts = [];
+    for (const file of req.files || []) artifacts.push(await ingestArtifact({ repository, appId: app.id, sessionId: req.params.intakeId, file }));
+    res.status(201).json({ artifacts });
+  }));
+
+  router.delete('/intakes/:intakeId/artifacts/:artifactId', (req, res) => {
+    const app = appContext(req);
+    const artifact = repository.removeArtifact(app.id, req.params.intakeId, req.params.artifactId);
+    if (!artifact) return res.status(404).json({ error: 'Source document not found.' });
+    res.json({ deleted: true, artifactId: artifact.id });
+  });
+
+  router.post('/intakes/:intakeId/convert', (req, res) => {
+    const app = appContext(req);
+    const session = repository.convertIntake(app.id, req.params.intakeId);
+    res.status(201).json({ ...session, artifacts: repository.listArtifacts(app.id, session.id) });
+  });
+
   router.get('/sessions/:sessionId', (req, res) => {
     const app = appContext(req);
     const session = repository.getSession(app.id, req.params.sessionId);
