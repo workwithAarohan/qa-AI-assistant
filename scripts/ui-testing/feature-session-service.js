@@ -1,7 +1,20 @@
+import crypto from 'crypto';
 import { generate as llm } from '../llm.js';
 import { readArtifactText } from './artifact-service.js';
+import { buildSourceAnalysis, sourceSummaryForPrompt } from './artifact-analysis.js';
+import { createCaseModificationService, looksLikeCaseModification } from './case-modification-service.js';
 
 const MAX_CONTEXT_CHARS = 80_000;
+const PRIORITIES = ['critical', 'high', 'medium', 'low'];
+const GAP_CLASSIFICATIONS = new Set([
+  'expected_outcome',
+  'business_rule',
+  'validation_rule',
+  'precondition',
+  'test_data',
+  'scope',
+  'other',
+]);
 
 function isolateSourceUrls(text) {
   return String(text || '').replace(/https?:\/\/[^\s`]+/gi, value => {
@@ -16,21 +29,173 @@ function isolateSourceUrls(text) {
 
 function extractJson(text) {
   const cleaned = String(text || '').replace(/```json|```/g, '').trim();
+  if (!cleaned) throw new Error('The model returned an empty response.');
   const match = cleaned.match(/\{[\s\S]*\}/);
-  if (!match) throw new Error('The analysis did not return structured test cases.');
+  if (!match) throw new Error('The model did not return structured JSON.');
   return JSON.parse(match[0]);
 }
 
+function safeId(value, fallback) {
+  return String(value || fallback).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || fallback;
+}
+
 function normalizeCases(cases) {
-  return (Array.isArray(cases) ? cases : []).slice(0, 20).map((testCase, index) => ({
-    id: String(testCase.id || testCase.title || `scenario_${index + 1}`).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''),
-    title: String(testCase.title || `Scenario ${index + 1}`).trim(),
-    objective: String(testCase.objective || '').trim(),
-    preconditions: Array.isArray(testCase.preconditions) ? testCase.preconditions.map(String).filter(Boolean) : [],
-    expectedResults: Array.isArray(testCase.expectedResults) ? testCase.expectedResults.map(String).filter(Boolean) : [],
-    priority: ['low', 'medium', 'high', 'critical'].includes(testCase.priority) ? testCase.priority : 'medium',
-    selected: true,
-  })).filter(testCase => testCase.title && testCase.objective && testCase.expectedResults.length);
+  if (!Array.isArray(cases) || !cases.length) throw new Error('At least one test case is required.');
+  const ids = new Set();
+  return cases.slice(0, 20).map((testCase, index) => {
+    const title = String(testCase.title || '').trim();
+    const objective = String(testCase.objective || '').trim();
+    const expectedResults = Array.isArray(testCase.expectedResults)
+      ? testCase.expectedResults.map(String).map(value => value.trim()).filter(Boolean)
+      : [];
+    const priority = String(testCase.priority || '').toLowerCase();
+    if (!title || !objective || !expectedResults.length) {
+      throw new Error(`Test case ${index + 1} requires a title, objective, and observable expected result.`);
+    }
+    if (!PRIORITIES.includes(priority)) {
+      throw new Error(`Test case ${index + 1} has invalid risk "${testCase.priority || ''}".`);
+    }
+    let id = safeId(testCase.id || testCase.title, `scenario_${index + 1}`);
+    const base = id;
+    let suffix = 2;
+    while (ids.has(id)) id = `${base}_${suffix++}`;
+    ids.add(id);
+    return {
+      id,
+      title,
+      objective,
+      preconditions: Array.isArray(testCase.preconditions) ? testCase.preconditions.map(String).map(value => value.trim()).filter(Boolean) : [],
+      expectedResults,
+      dependencies: Array.isArray(testCase.dependencies) ? testCase.dependencies.map(String).filter(Boolean) : [],
+      priority,
+      selected: true,
+    };
+  });
+}
+
+function normalizeGapOptions(options, gapIndex) {
+  const normalized = (Array.isArray(options) ? options : []).slice(0, 4).map((option, optionIndex) => ({
+    id: safeId(option.id || option.label, `option_${gapIndex + 1}_${optionIndex + 1}`),
+    label: String(option.label || '').trim(),
+    resolution: String(option.resolution || option.value || '').trim(),
+  })).filter(option => option.label && option.resolution);
+  const unique = new Map(normalized.map(option => [option.id, option]));
+  if (unique.size < 2) throw new Error(`Gap ${gapIndex + 1} must provide at least two concrete resolution options.`);
+  return [...unique.values()];
+}
+
+function normalizeGaps(parsed) {
+  const supplied = Array.isArray(parsed.gaps) ? parsed.gaps : [];
+  const legacyQuestions = Array.isArray(parsed.clarificationQuestions) ? parsed.clarificationQuestions : [];
+  const candidates = supplied.length ? supplied : legacyQuestions.map((question, index) => ({
+    id: `clarification_${index + 1}`,
+    statement: question,
+    impact: 'The expected behavior is not explicit enough to create a reliable test case.',
+    classification: 'other',
+    blocking: true,
+    options: [
+      {
+        id: 'exclude',
+        label: 'Exclude this behavior',
+        resolution: 'Exclude this uncertain behavior from the current test design.',
+      },
+      {
+        id: 'documented_only',
+        label: 'Use documented behavior only',
+        resolution: 'Cover only the behavior explicitly stated in the supplied sources.',
+      },
+    ],
+  }));
+  const ids = new Set();
+  return candidates.slice(0, 8).map((gap, index) => {
+    const id = safeId(gap.id || gap.statement, `gap_${index + 1}`);
+    const statement = String(gap.statement || gap.question || '').trim();
+    const impact = String(gap.impact || '').trim();
+    const classification = String(gap.classification || '').toLowerCase();
+    if (!statement || !impact) throw new Error(`Gap ${index + 1} requires a statement and impact.`);
+    if (!GAP_CLASSIFICATIONS.has(classification)) {
+      throw new Error(`Gap ${index + 1} requires a supported classification.`);
+    }
+    if (ids.has(id)) throw new Error(`Gap IDs must be unique; "${id}" was repeated.`);
+    ids.add(id);
+    return {
+      id,
+      statement,
+      impact,
+      classification,
+      blocking: gap.blocking !== false,
+      options: normalizeGapOptions(gap.options, index),
+      selectedOptionId: null,
+    };
+  });
+}
+
+function riskCounts(cases) {
+  return Object.fromEntries(PRIORITIES.map(priority => [
+    priority,
+    cases.filter(testCase => testCase.priority === priority).length,
+  ]));
+}
+
+function compactStructuredAnalysis(analysis, includeCases = false, cases = []) {
+  return {
+    analysisId: analysis.id,
+    sourceSummaries: analysis.sourceSummaries,
+    gaps: analysis.gaps,
+    riskCounts: analysis.riskCounts,
+    proposalStatus: analysis.proposalStatus,
+    cases: includeCases ? cases.map(testCase => ({
+      id: testCase.id,
+      title: testCase.title,
+      priority: testCase.priority,
+    })) : [],
+  };
+}
+
+function analysisStatus(status) {
+  if (status === 'ready') return 'ready';
+  if (status === 'awaiting_gap_resolution') return 'needs_clarification';
+  if (status === 'analyzing' || status === 'generating_cases') return 'analyzing';
+  return status === 'failed' ? 'failed' : 'not_started';
+}
+
+function needsSessionContext(session) {
+  return session.title.trim().length < 4
+    || /^untitled\b/i.test(session.title)
+    || session.goal.trim().length < 12;
+}
+
+function looksLikeRequirementContext(text) {
+  return /\b(?:must|shall|should|required|expected|acceptance|business rule|validation rule|cannot|can not|user can|outcome)\b/i.test(String(text || ''));
+}
+
+function meaningfulTokens(value) {
+  return new Set(String(value || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+}
+
+function isGroundedInMessage(value, message, minimumMatches = 1) {
+  const valueTokens = meaningfulTokens(value);
+  const messageTokens = meaningfulTokens(message);
+  if (!valueTokens.size) return false;
+  let matches = 0;
+  for (const token of valueTokens) if (messageTokens.has(token)) matches += 1;
+  return matches >= Math.min(minimumMatches, valueTokens.size);
+}
+
+async function generatedJson(generate, prompt, validate) {
+  let lastError = null;
+  let currentPrompt = prompt;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const result = await generate(currentPrompt, { maxAttempts: 2 });
+      const parsed = extractJson(result?.response?.text?.());
+      return validate(parsed);
+    } catch (error) {
+      lastError = error;
+      currentPrompt = `${prompt}\n\nYour previous response was empty or invalid: ${error.message}\nReturn only valid JSON matching the requested schema.`;
+    }
+  }
+  throw new Error(lastError?.message || 'The model did not return usable structured content.');
 }
 
 function sessionContext(repository, appId, session) {
@@ -38,6 +203,7 @@ function sessionContext(repository, appId, session) {
     .filter(artifact => artifact.extractionStatus === 'ready')
     .map(artifact => `## Source: ${artifact.name}\n${isolateSourceUrls(readArtifactText(repository, appId, artifact))}`);
   const conversation = session.conversation
+    .filter(message => message.kind === 'text' || !message.kind)
     .slice(-20)
     .map(message => `${message.role === 'user' ? 'QA' : 'Assistant'}: ${message.text}`)
     .join('\n');
@@ -45,9 +211,142 @@ function sessionContext(repository, appId, session) {
 }
 
 export function createFeatureSessionService({ repository, generate = llm } = {}) {
+  const caseModificationService = createCaseModificationService({ repository, generate });
   function getContext(appId, sessionId) {
     const session = repository.getSession(appId, sessionId);
     return session ? sessionContext(repository, appId, session) : '';
+  }
+
+  function storeAnalysis(appId, sessionId, analysis, changes = {}) {
+    return repository.updateSession(appId, sessionId, {
+      analysis,
+      analysisStatus: analysisStatus(analysis.status),
+      clarificationQuestions: analysis.gaps
+        .filter(gap => gap.blocking && !gap.selectedOptionId)
+        .map(gap => gap.statement),
+      ...changes,
+    });
+  }
+
+  function appendAnalysisMessage(appId, sessionId, analysis, cases = []) {
+    const sourceCount = analysis.sourceSummaries.length;
+    const unresolved = analysis.gaps.filter(gap => gap.blocking && !gap.selectedOptionId).length;
+    const text = unresolved
+      ? `I analyzed ${sourceCount} source${sourceCount === 1 ? '' : 's'} and found ${unresolved} blocking requirement decision${unresolved === 1 ? '' : 's'} before test cases can be generated.`
+      : `I analyzed ${sourceCount} source${sourceCount === 1 ? '' : 's'} and prepared ${cases.length} risk-ranked test case${cases.length === 1 ? '' : 's'}.`;
+    return repository.addConversation(appId, sessionId, 'agent', {
+      kind: 'analysis',
+      text,
+      structured: compactStructuredAnalysis(analysis, cases.length > 0, cases),
+    });
+  }
+
+  async function generateCases(appId, session, analysis) {
+    const selectedResolutions = analysis.gaps
+      .filter(gap => gap.selectedOptionId)
+      .map(gap => {
+        const option = gap.options.find(candidate => candidate.id === gap.selectedOptionId);
+        return `${gap.statement}: ${option?.resolution || option?.label}`;
+      });
+    const advisoryExclusions = analysis.gaps
+      .filter(gap => !gap.blocking && !gap.selectedOptionId)
+      .map(gap => gap.statement);
+    const context = sessionContext(repository, appId, session);
+    const prompt = `You are a senior UI QA analyst. Generate focused test case definitions from confirmed source facts.
+
+Feature goal: ${session.goal}
+Feature: ${session.featureTarget?.id || session.featureTarget?.name || 'New feature'}
+
+Structured source summary:
+${analysis.sourceSummaries.map(sourceSummaryForPrompt).join('\n\n')}
+
+Selected requirement resolutions:
+${selectedResolutions.join('\n') || 'None were required.'}
+
+Do not cover these unresolved advisory topics:
+${advisoryExclusions.join('\n') || 'None.'}
+
+Grounded source context:
+${context || 'Use only the session title and goal.'}
+
+Rules:
+- Do not invent business rules, credentials, messages, selectors, URLs, or acceptance criteria.
+- Keep every case inside the active application environment.
+- Return test definitions, not browser steps.
+- Every case must have observable expected results.
+- Assign risk as critical, high, medium, or low.
+- Keep at most 12 high-value cases.
+
+Return only JSON:
+{
+  "testCases": [{
+    "id": "stable_snake_case_id",
+    "title": "Clear scenario title",
+    "objective": "What behavior is verified",
+    "preconditions": ["Known setup"],
+    "expectedResults": ["Observable expected result"],
+    "priority": "critical|high|medium|low"
+  }]
+}`;
+
+    const cases = await generatedJson(generate, prompt, parsed => {
+      const normalized = normalizeCases(parsed.testCases);
+      if (!normalized.length) throw new Error('No complete grounded test cases were returned.');
+      return normalized;
+    });
+    const readyAnalysis = {
+      ...analysis,
+      status: 'ready',
+      analyzedAt: new Date().toISOString(),
+      riskCounts: riskCounts(cases),
+      proposedCases: cases,
+      proposalStatus: 'pending',
+      approvedAt: null,
+      error: null,
+    };
+    storeAnalysis(appId, session.id, readyAnalysis, { planId: null });
+    return appendAnalysisMessage(appId, session.id, readyAnalysis, cases);
+  }
+
+  function approveProposedCases(appId, sessionId, input = {}) {
+    const session = repository.getSession(appId, sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    const analysis = session.analysis;
+    if (analysis?.status !== 'ready' || !analysis.proposedCases?.length) {
+      throw new Error('Analyze the current context before approving test cases.');
+    }
+    if (input.analysisId && input.analysisId !== analysis.id) {
+      throw new Error('These proposals are no longer current. Review the latest analysis.');
+    }
+    const selectedIds = new Set((input.caseIds?.length ? input.caseIds : analysis.proposedCases.map(testCase => testCase.id)).map(String));
+    const approvedCases = analysis.proposedCases.filter(testCase => selectedIds.has(testCase.id));
+    if (!approvedCases.length) throw new Error('Approve at least one proposed test case.');
+    const unknownIds = [...selectedIds].filter(id => !analysis.proposedCases.some(testCase => testCase.id === id));
+    if (unknownIds.length) throw new Error(`Unknown proposed test case: ${unknownIds.join(', ')}`);
+
+    const approvedAt = new Date().toISOString();
+    const approvedAnalysis = {
+      ...analysis,
+      proposalStatus: 'approved',
+      approvedAt,
+    };
+    repository.updateSession(appId, sessionId, {
+      analysis: approvedAnalysis,
+      analysisStatus: 'ready',
+      draftCases: approvedCases,
+      caseRevision: session.caseRevision + 1,
+      planId: null,
+    });
+    const confirmation = `Approved ${approvedCases.length} proposed test case${approvedCases.length === 1 ? '' : 's'} for form and chat editing.`;
+    const updated = repository.addConversation(appId, sessionId, 'agent', {
+      kind: 'case_approval',
+      text: confirmation,
+      structured: {
+        analysisId: analysis.id,
+        approvedCaseIds: approvedCases.map(testCase => testCase.id),
+      },
+    });
+    return { session: updated, reply: confirmation };
   }
 
   async function analyze(appId, sessionId) {
@@ -59,7 +358,6 @@ export function createFeatureSessionService({ repository, generate = llm } = {})
         clarificationQuestions: ['Give this test design a meaningful title before analysis.'],
       });
     }
-    const context = sessionContext(repository, appId, session);
     if (session.goal.trim().length < 12) {
       return repository.updateSession(appId, sessionId, {
         analysisStatus: 'needs_clarification',
@@ -67,57 +365,202 @@ export function createFeatureSessionService({ repository, generate = llm } = {})
       });
     }
 
-    repository.updateSession(appId, sessionId, { analysisStatus: 'analyzing', clarificationQuestions: [] });
-    const prompt = `You are a senior UI QA analyst. Create focused browser test case definitions from the supplied feature goal and grounded source material.
+    const { sourceSummaries, inputHash } = buildSourceAnalysis(repository, appId, session);
+    const baseAnalysis = {
+      id: crypto.randomUUID(),
+      status: 'analyzing',
+      inputHash,
+      analyzedAt: null,
+      sourceSummaries,
+      gaps: [],
+      riskCounts: riskCounts([]),
+      error: null,
+    };
+    storeAnalysis(appId, sessionId, baseAnalysis);
+
+    const prompt = `You are a senior QA requirement analyst. Identify only ambiguities or missing decisions that could make UI test expectations unreliable.
 
 Feature goal: ${session.goal}
 Feature: ${session.featureTarget?.id || session.featureTarget?.name || 'New feature'}
 
-Grounded context:
-${context || 'No uploaded documents. Use only the feature goal.'}
+Structured sources:
+${sourceSummaries.map(sourceSummaryForPrompt).join('\n\n')}
 
 Rules:
-- Do not invent business rules, credentials, expected messages, or acceptance criteria.
-- Keep every proposed case inside the active application environment.
-- If required behavior is unclear, return clarificationQuestions and no testCases.
-- Cover positive, validation, boundary, and navigation behavior only when supported by the context.
-- Return test definitions, not Playwright steps.
-- Keep the result to at most 12 high-value cases.
+- Do not generate test cases.
+- Do not invent expected behavior.
+- A blocking gap prevents reliable expected results.
+- An advisory gap may be excluded while confirmed behavior is tested.
+- Each gap must offer at least two concrete, mutually distinct resolutions.
+- Option labels must describe the actual resolution, not yes/no and not "tell us more".
+- Return no gaps when the supplied behavior is sufficiently explicit.
 
 Return only JSON:
 {
-  "clarificationQuestions": [],
-  "testCases": [{
-    "id": "stable_snake_case_id",
-    "title": "Clear scenario title",
-    "objective": "What behavior is verified",
-    "preconditions": ["Known setup"],
-    "expectedResults": ["Observable expected result"],
-    "priority": "low|medium|high|critical"
+  "gaps": [{
+    "id": "stable_gap_id",
+    "statement": "What is ambiguous or missing",
+    "impact": "Why this affects testing",
+    "classification": "expected_outcome|business_rule|validation_rule|precondition|test_data|scope|other",
+    "blocking": true,
+    "options": [{
+      "id": "stable_option_id",
+      "label": "Specific resolution",
+      "resolution": "Exact behavior to use when generating cases"
+    }]
   }]
 }`;
 
     try {
-      const result = await generate(prompt, { maxAttempts: 2 });
-      const parsed = extractJson(result.response.text());
-      const questions = (parsed.clarificationQuestions || []).map(String).filter(Boolean).slice(0, 5);
-      const cases = normalizeCases(parsed.testCases);
-      if (questions.length || !cases.length) {
-        return repository.updateSession(appId, sessionId, {
-          analysisStatus: 'needs_clarification',
-          clarificationQuestions: questions.length ? questions : ['What observable result should the QA verify for this feature?'],
-          draftCases: [],
-        });
-      }
-      return repository.setDraftCases(appId, sessionId, cases, 'ready');
+      const gaps = await generatedJson(generate, prompt, parsed => normalizeGaps(parsed));
+      const awaiting = gaps.some(gap => gap.blocking);
+      const analysis = {
+        ...baseAnalysis,
+        status: awaiting ? 'awaiting_gap_resolution' : 'generating_cases',
+        gaps,
+        analyzedAt: new Date().toISOString(),
+      };
+      storeAnalysis(appId, sessionId, analysis);
+      if (awaiting) return appendAnalysisMessage(appId, sessionId, analysis);
+      return await generateCases(appId, repository.getSession(appId, sessionId), analysis);
     } catch (error) {
-      repository.updateSession(appId, sessionId, { analysisStatus: 'failed' });
-      throw error;
+      const failed = { ...baseAnalysis, status: 'failed', analyzedAt: new Date().toISOString(), error: error.message };
+      return storeAnalysis(appId, sessionId, failed);
     }
   }
 
+  async function resolveGap(appId, sessionId, input = {}) {
+    const session = repository.getSession(appId, sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    const analysis = session.analysis;
+    if (!analysis?.id || analysis.id !== input.analysisId) throw new Error('This analysis is no longer current. Analyze the latest context again.');
+    const gap = analysis.gaps.find(candidate => candidate.id === input.gapId);
+    if (!gap) throw new Error('Requirement gap not found.');
+    if (!gap.options.some(option => option.id === input.optionId)) throw new Error('Select one of the provided requirement resolutions.');
+    const gaps = analysis.gaps.map(candidate => candidate.id === gap.id
+      ? { ...candidate, selectedOptionId: input.optionId }
+      : candidate);
+    const unresolvedBlocking = gaps.some(candidate => candidate.blocking && !candidate.selectedOptionId);
+    const updatedAnalysis = {
+      ...analysis,
+      gaps,
+      status: unresolvedBlocking ? 'awaiting_gap_resolution' : 'generating_cases',
+      error: null,
+    };
+    const updated = storeAnalysis(appId, sessionId, updatedAnalysis);
+    if (unresolvedBlocking) return updated;
+    try {
+      return await generateCases(appId, updated, updatedAnalysis);
+    } catch (error) {
+      return storeAnalysis(appId, sessionId, {
+        ...updatedAnalysis,
+        status: 'failed',
+        analyzedAt: new Date().toISOString(),
+        error: error.message,
+      });
+    }
+  }
+
+  async function collectSessionContext(appId, session, text) {
+    const features = repository.getLibrary(appId).features || [];
+    const prompt = `Extract only Test Design context explicitly stated by the QA. Return JSON only.
+
+Current session:
+${JSON.stringify({
+  title: session.title,
+  goal: session.goal,
+  featureTarget: session.featureTarget,
+})}
+
+Known application features:
+${JSON.stringify(features.map(feature => ({ id: feature.id, name: feature.name })))}
+
+Latest QA message:
+${text}
+
+Rules:
+- Do not invent expected behavior, business rules, or outcomes.
+- Include only fields supported by the QA message.
+- title is a concise name for the change being tested.
+- goal must preserve the stated behavior and observable outcome.
+- Use featureId only when the QA clearly refers to a known feature.
+- Otherwise use featureName for a new feature.
+
+Return only:
+{"contextPatch":{"title":"optional","goal":"optional","featureId":"optional","featureName":"optional"}}`;
+    let patch = null;
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const result = await generate(attempt ? `${prompt}\nThe previous response was invalid. Return one valid JSON object.` : prompt, { maxAttempts: 1 });
+        const parsed = extractJson(result?.response?.text?.());
+        const candidate = parsed.contextPatch && typeof parsed.contextPatch === 'object' ? parsed.contextPatch : null;
+        if (!candidate || !Object.values(candidate).some(value => String(value || '').trim())) throw new Error('No explicit context fields were returned.');
+        patch = {};
+        const title = String(candidate.title || '').trim();
+        const goal = String(candidate.goal || '').trim();
+        const featureId = String(candidate.featureId || '').trim();
+        const featureName = String(candidate.featureName || '').trim();
+        if (title.length >= 4 && !/^untitled\b/i.test(title) && isGroundedInMessage(title, text)) patch.title = title.slice(0, 100);
+        if (goal.length >= 12 && isGroundedInMessage(goal, text, 2)) patch.goal = goal.slice(0, 2000);
+        const knownFeature = features.find(feature => feature.id === featureId);
+        if (knownFeature && (isGroundedInMessage(knownFeature.id, text) || isGroundedInMessage(knownFeature.name, text))) patch.featureId = featureId;
+        else if (featureName.length >= 2 && isGroundedInMessage(featureName, text)) patch.featureName = featureName.slice(0, 80);
+        if (!Object.keys(patch).length) throw new Error('No valid explicit context fields were returned.');
+        break;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    if (!patch) {
+      const question = session.title.trim().length < 4 || /^untitled\b/i.test(session.title)
+        ? 'What feature or product change are you testing?'
+        : 'What user behavior and observable outcome should QA verify?';
+      const updated = repository.addConversation(appId, session.id, 'agent', question);
+      return { session: updated, reply: question, contextPatch: null, fallback: lastError?.message || null };
+    }
+
+    let updated = repository.updateSession(appId, session.id, patch);
+    const applied = [];
+    if (patch.title) applied.push(`named this design "${patch.title}"`);
+    if (patch.goal) applied.push('saved the testing goal');
+    if (patch.featureId) applied.push(`linked it to ${features.find(feature => feature.id === patch.featureId)?.name || patch.featureId}`);
+    if (patch.featureName) applied.push(`set ${patch.featureName} as a new feature`);
+    const nextQuestion = updated.title.trim().length < 4 || /^untitled\b/i.test(updated.title)
+      ? ' What feature or product change are you testing?'
+      : updated.goal.trim().length < 12
+        ? ' What user behavior and observable outcome should QA verify?'
+        : ' Attach requirements or test data when available, then analyze the context.';
+    const reply = `I ${applied.join(' and ')}.${nextQuestion}`;
+    updated = repository.addConversation(appId, session.id, 'agent', {
+      kind: 'context_update',
+      text: reply,
+      structured: { contextPatch: patch },
+    });
+    return { session: updated, reply, contextPatch: patch };
+  }
+
   async function chat(appId, sessionId, text) {
-    let session = repository.addConversation(appId, sessionId, 'user', text);
+    const existing = repository.getSession(appId, sessionId);
+    if (!existing) throw new Error('Feature test session not found.');
+    const caseInstruction = existing.draftCases.length
+      && (existing.pendingCaseInstruction || looksLikeCaseModification(text));
+    const invalidateAnalysis = !caseInstruction
+      && existing.analysis?.status !== 'not_started'
+      && looksLikeRequirementContext(text);
+    let session = repository.addConversation(appId, sessionId, 'user', {
+      text,
+      invalidateAnalysis,
+    });
+    if (needsSessionContext(session)) return collectSessionContext(appId, session, text);
+    if (session.analysis?.proposalStatus === 'pending'
+      && /\b(?:approve|accept|create)\b[\s\S]*\b(?:case|cases|proposal|proposals)\b/i.test(text)) {
+      return approveProposedCases(appId, sessionId, { analysisId: session.analysis.id });
+    }
+    if (caseInstruction) {
+      return caseModificationService.modify(appId, sessionId, text);
+    }
     const context = sessionContext(repository, appId, session);
     const prompt = `You are the QA partner for one feature test session. Answer using only the session goal, documents, conversation, and draft cases below. If the answer is not grounded, ask one precise clarification question. Do not add cases to the permanent library and do not claim a test was run.
 
@@ -129,11 +572,22 @@ ${context}
 Latest QA message: ${text}
 
 Respond in no more than 120 words.`;
-    const result = await generate(prompt, { maxAttempts: 1 });
-    const reply = String(result.response.text() || '').trim();
+    let reply = '';
+    try {
+      const result = await generate(prompt, { maxAttempts: 1 });
+      reply = String(result?.response?.text?.() || '').trim();
+    } catch {}
+    if (!reply) reply = 'I could not produce a grounded answer from this session context. Rephrase the request or add the missing requirement detail.';
     session = repository.addConversation(appId, sessionId, 'agent', reply);
     return { session, reply };
   }
 
-  return { analyze, chat, getContext };
+  return {
+    analyze,
+    approveProposedCases,
+    chat,
+    getContext,
+    resolveGap,
+    undoCaseChange: caseModificationService.undo,
+  };
 }

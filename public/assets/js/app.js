@@ -44,7 +44,8 @@ let activeAssistantContextKey = null;
 let assistantThreads = {};
 let assistantViewedContexts = new Set();
 let assistantBaseHtml = null;
-let assistantNotificationTimer = null;
+let assistantWorkspaceHtml = {};
+let activeAssistantWorkspaceKey = null;
 
 const DEFAULT_CHAT = `<div class="msg-wrap agent">
   <div class="bubble agent">Hi. Ask about AEGIS workflows, application behavior, or the evidence visible in your current quality workspace.</div>
@@ -173,6 +174,7 @@ function renderWorkspaceNavigation() {
   document.querySelectorAll('[data-execution-tab]').forEach(button => button.classList.toggle('active', button.dataset.executionTab === executionTab));
   document.querySelectorAll('.journey-step').forEach(button => button.classList.toggle('active', button.dataset.journeyStage === activeJourneyStage));
   const meta = WORKSPACE_META[activeWorkspace];
+  document.getElementById('workspace-scroll')?.classList.toggle('test-design-scroll', activeWorkspace === 'test_design');
   const title = document.getElementById('workspace-title');
   const subtitle = document.getElementById('workspace-subtitle');
   if (title) title.textContent = meta.title;
@@ -180,6 +182,7 @@ function renderWorkspaceNavigation() {
   const sessionButton = document.getElementById('new-session-header');
   if (sessionButton) sessionButton.hidden = activeWorkspace !== 'test_design';
   uiTesting?.setWorkspace(activeWorkspace);
+  if (assistantOpen) requestAnimationFrame(prepareAssistantForCurrentContext);
   if (activeWorkspace === 'executions' && executionTab === 'history') uiTesting?.loadRunHistory();
   if (activeWorkspace === 'overview') qualityWorkspace?.loadOverview();
   if (activeWorkspace === 'quality_insights') qualityWorkspace?.loadInsights();
@@ -363,11 +366,10 @@ function selectApp(id) {
 function toggleAppOverlay() { document.getElementById('app-overlay').classList.toggle('open'); }
 function handleOverlayClick(e) { if (e.target === document.getElementById('app-overlay')) toggleAppOverlay(); }
 function toggleAssistant() {
-  if (!assistantOpen && assistantBadge?.context) {
-    openExplanation(assistantBadge.context);
-    return;
+  if (!assistantOpen) {
+    if (assistantBadge?.context && !activeExplanationContext) openExplanation(assistantBadge.context);
+    prepareAssistantForCurrentContext();
   }
-  if (!assistantOpen && assistantBadge && !assistantBadge.context) assistantBadge = null;
   setAssistantOpen(!assistantOpen);
 }
 function closeAssistant() { setAssistantOpen(false); }
@@ -408,6 +410,8 @@ function saveCurrentUiWorkspace() {
       threads: assistantThreads,
       viewedContexts: [...assistantViewedContexts],
       baseHtml: assistantBaseHtml,
+      workspaceHtml: assistantWorkspaceHtml,
+      activeWorkspaceKey: activeAssistantWorkspaceKey,
     },
     healHtml: document.getElementById('heal-card')?.innerHTML || '',
     healVisible: document.getElementById('heal-card')?.style.display === 'block',
@@ -435,8 +439,8 @@ function resetWorkspaceUi() {
   assistantThreads = {};
   assistantViewedContexts = new Set();
   assistantBaseHtml = null;
-  clearTimeout(assistantNotificationTimer);
-  assistantNotificationTimer = null;
+  assistantWorkspaceHtml = {};
+  activeAssistantWorkspaceKey = null;
   clearInterval(runElapsedTimer);
   runElapsedTimer = null;
   clearInterval(activeRunRecoveryTimer);
@@ -503,6 +507,8 @@ function restoreWorkspaceState(state = {}) {
   activeAssistantContextKey = state.assistantState?.activeContextKey || localAssistant.activeContextKey || null;
   activeExplanationContext = assistantThreads[activeAssistantContextKey]?.context || localAssistant.activeContext || null;
   assistantBaseHtml = localAssistant.baseHtml || local.chatHtml || null;
+  assistantWorkspaceHtml = localAssistant.workspaceHtml || {};
+  activeAssistantWorkspaceKey = localAssistant.activeWorkspaceKey || null;
   document.getElementById('log-stream').innerHTML = local.logHtml || '';
   if (local.chatHtml) document.getElementById('chat-msgs').innerHTML = local.chatHtml;
   if (local.healHtml) {
@@ -710,7 +716,7 @@ function assistantContextKey(context = {}) {
 
 function setAssistantOpen(open) {
   assistantOpen = !!open;
-  if (assistantOpen) hideAssistantNotification();
+  if (assistantOpen) assistantBadge = null;
   renderAssistantState();
   saveCurrentUiWorkspace();
   if (assistantOpen) document.getElementById('chat-input')?.focus();
@@ -718,14 +724,9 @@ function setAssistantOpen(open) {
 
 function setAssistantBadge(type, context = null) {
   if (type && context && assistantViewedContexts.has(assistantContextKey(context))) return;
-  const previous = assistantBadge;
   assistantBadge = type ? { type, context } : null;
   renderAssistantState();
   saveCurrentUiWorkspace();
-  const contextKey = context ? assistantContextKey(context) : '';
-  const previousKey = previous?.context ? assistantContextKey(previous.context) : '';
-  if (type && !assistantOpen && (previous?.type !== type || previousKey !== contextKey)) showAssistantNotification(type);
-  if (!type) hideAssistantNotification();
 }
 
 function assistantNotificationLabel(type) {
@@ -735,50 +736,53 @@ function assistantNotificationLabel(type) {
         : 'Assistant reply ready';
 }
 
-function showAssistantNotification(type = 'answer') {
-  if (assistantOpen) return;
-  const callout = document.getElementById('assistant-ready-callout');
-  const bubble = document.getElementById('assistant-bubble');
-  if (!callout || !bubble) return;
-  clearTimeout(assistantNotificationTimer);
-  callout.className = type;
-  document.getElementById('assistant-ready-text').textContent = assistantNotificationLabel(type);
-  callout.hidden = false;
-  bubble.classList.remove('notify');
-  void bubble.offsetWidth;
-  bubble.classList.add('notify');
-  assistantNotificationTimer = setTimeout(() => {
-    callout.hidden = true;
-    bubble.classList.remove('notify');
-  }, 4200);
-}
-
-function hideAssistantNotification() {
-  clearTimeout(assistantNotificationTimer);
-  assistantNotificationTimer = null;
-  const callout = document.getElementById('assistant-ready-callout');
-  if (callout) callout.hidden = true;
-  document.getElementById('assistant-bubble')?.classList.remove('notify');
-}
-
 function renderAssistantState() {
   const panel = document.getElementById('assistant-panel');
-  const bubble = document.getElementById('assistant-bubble');
-  if (!panel || !bubble) return;
+  const root = document.getElementById('root');
+  const trigger = document.getElementById('ask-context-btn');
+  if (!panel || !root || !trigger) return;
   panel.classList.toggle('open', assistantOpen);
   panel.setAttribute('aria-hidden', String(!assistantOpen));
-  bubble.setAttribute('aria-expanded', String(assistantOpen));
-  const badge = document.getElementById('assistant-status-badge');
-  badge.hidden = !assistantBadge;
-  badge.className = assistantBadge?.type || '';
-  const badgeLabel = assistantBadge?.type === 'failed' ? 'Failure explanation available'
-    : assistantBadge?.type === 'healed' ? 'Healed result requires review'
-      : assistantBadge?.type === 'plan' ? 'Plan explanation available'
-        : assistantBadge?.type === 'answer' ? 'Assistant reply available' : '';
-  badge.title = badgeLabel;
-  bubble.title = badgeLabel ? `QA assistant - ${badgeLabel}` : 'QA assistant';
-  bubble.setAttribute('aria-label', assistantOpen ? 'Minimize QA assistant' : `Open QA assistant${badgeLabel ? `. ${badgeLabel}` : ''}`);
+  root.classList.toggle('assistant-open', assistantOpen);
+  trigger.setAttribute('aria-expanded', String(assistantOpen));
+  const ready = document.getElementById('assistant-header-ready');
+  if (ready) {
+    ready.hidden = assistantOpen || !assistantBadge;
+    ready.className = assistantBadge?.type || '';
+    ready.title = assistantBadge ? assistantNotificationLabel(assistantBadge.type) : '';
+  }
   if (activeExplanationContext && activeAssistantContextKey) renderExplanationThread(activeAssistantContextKey);
+}
+
+function workspaceAssistantWelcome() {
+  const content = {
+    overview: ['Quality overview', 'Ask what needs attention, what changed recently, or where QA should focus next.', 'Ask what needs attention...'],
+    test_assets: ['Test Assets', 'Ask for help choosing coverage, understanding readiness, or building a focused suite.', 'Ask about coverage, readiness, or suites...'],
+    test_design: ['Test Design', 'Start a private design in chat, describe a feature, and attach requirements before generating coverage.', 'Describe the feature or change you want to test...'],
+    executions: ['Executions', 'Ask about failed steps, evidence, classifications, or healing decisions.', 'Ask about failures, evidence, or healing...'],
+    quality_insights: ['Quality Insights', 'Ask about recurring failures, stale assets, or evidence-backed trends.', 'Ask about trends or recurring failures...'],
+  }[activeWorkspace] || ['QA Partner', 'Ask about the current quality workspace.', 'Ask AEGIS...'];
+  const start = activeWorkspace === 'test_design'
+    ? '<button class="assistant-start-design" data-action="startNewTestDesignFromChat">Start new test design</button>'
+    : '';
+  return { title: content[0], text: content[1], placeholder: content[2], start };
+}
+
+function prepareAssistantForCurrentContext() {
+  if (activeExplanationContext) return;
+  if (activeWorkspace === 'test_design' && activeSessionChatId) return;
+  const messages = document.getElementById('chat-msgs');
+  if (activeAssistantWorkspaceKey && !activeSessionChatId) assistantWorkspaceHtml[activeAssistantWorkspaceKey] = messages.innerHTML;
+  activeSessionChatId = null;
+  activeAssistantWorkspaceKey = `workspace:${activeWorkspace}`;
+  const welcome = workspaceAssistantWelcome();
+  messages.innerHTML = assistantWorkspaceHtml[activeAssistantWorkspaceKey]
+    || `<div class="msg-wrap agent"><div class="bubble agent">${esc(welcome.text)}</div></div>${welcome.start}`;
+  document.getElementById('assistant-context-label').textContent = currentApp?.name || 'Application';
+  document.getElementById('assistant-title').textContent = welcome.title;
+  document.getElementById('chat-intent-badge').textContent = 'ready';
+  document.getElementById('session-chat-actions').hidden = true;
+  document.getElementById('chat-input').placeholder = welcome.placeholder;
 }
 
 function explanationMessageHtml(message) {
@@ -824,13 +828,13 @@ function openExplanation(context, question = '') {
   activeExplanationContext = context;
   activeAssistantContextKey = assistantContextKey(context);
   assistantViewedContexts.add(activeAssistantContextKey);
-  assistantOpen = true;
   if (assistantBadge && (!assistantBadge.context || assistantContextKey(assistantBadge.context) === activeAssistantContextKey)) assistantBadge = null;
   if (assistantThreads[activeAssistantContextKey]) renderExplanationThread(activeAssistantContextKey);
   else document.getElementById('chat-msgs').innerHTML = '<div class="bubble agent">Collecting the plan and execution evidence...</div>';
   renderAssistantState();
   saveCurrentUiWorkspace();
   ws.send(JSON.stringify({ type: 'explain_context', data: { context, question } }));
+  if (!assistantOpen) setAssistantBadge('answer', context);
 }
 
 function handleExplanationFacts(data) {
@@ -838,6 +842,7 @@ function handleExplanationFacts(data) {
   activeAssistantContextKey = data.threadKey;
   assistantThreads[data.threadKey] = data.thread;
   renderExplanationThread(data.threadKey);
+  if (!assistantOpen) setAssistantBadge('answer', data.context);
   saveCurrentUiWorkspace();
 }
 
@@ -914,20 +919,49 @@ const ta = document.getElementById('chat-input');
 ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 80) + 'px'; });
 ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 
-function sendChat() {
+async function sendChat() {
   const val = ta.value.trim(); if (!val) return;
   ta.value = ''; ta.style.height = 'auto';
   if (activeExplanationContext) {
     askExplanation(val);
     return;
   }
+  let featureSessionId = uiTesting?.getActiveSessionId();
+  if (activeWorkspace === 'test_design' && !featureSessionId) {
+    try {
+      const session = await uiTesting?.createChatDraft?.();
+      featureSessionId = session?.id || uiTesting?.getActiveSessionId();
+    } catch (error) {
+      addChatMsg(`I could not create a private test design: ${error.message}`, 'agent', 'error');
+      return;
+    }
+  }
   addChatMsg(val, 'user');
   showTyping();
   updateChatPlaceholder('thinking');
-  const featureSessionId = uiTesting?.getActiveSessionId();
+  if (featureSessionId) {
+    try {
+      await uiTesting?.flushActiveDraftCases?.();
+    } catch (error) {
+      removeTyping();
+      addChatMsg(`I could not save the current form edits, so the chat instruction was not sent: ${error.message}`, 'agent', 'error');
+      return;
+    }
+  }
   ws.send(JSON.stringify(featureSessionId
     ? { type: 'feature_session_chat', data: { sessionId: featureSessionId, text: val } }
     : { type: 'chat', data: { text: val, context: currentChatContext() } }));
+}
+
+async function startNewTestDesignFromChat() {
+  try {
+    activeWorkspace = 'test_design';
+    renderWorkspaceNavigation();
+    await uiTesting?.createChatDraft?.();
+    setAssistantOpen(true);
+  } catch (error) {
+    toast(error.message || 'A private test design could not be created.');
+  }
 }
 
 function currentChatContext() {
@@ -956,7 +990,6 @@ function askAegis(question) {
   activeExplanationContext = null;
   activeAssistantContextKey = null;
   if (activeSessionChatId) showFeatureSessionConversation(null);
-  assistantOpen = true;
   renderAssistantState();
   addChatMsg(text, 'user');
   showTyping();
@@ -1895,11 +1928,14 @@ function clearExecutionOutput() {
   hideHealCard(); pendingDiff=null;
   if(document.getElementById('drawer').classList.contains('open'))closeDrawer();
   setAssistantBadge(null);
-  hideAssistantNotification();
 }
 function updateChatPlaceholder(mode='idle') {
   const input = document.getElementById('chat-input');
   const appName = currentApp?.name || 'this app';
+  if (mode === 'idle' && !activeSessionChatId && !activeExplanationContext) {
+    input.placeholder = workspaceAssistantWelcome().placeholder;
+    return;
+  }
   const examples = {
     idle: `Ask what to test, plan coverage, or design a scenario for ${appName}...`,
     app: `Ask about testing ${appName} flows, data, UI, or performance...`,
@@ -1977,7 +2013,17 @@ function showFeatureSessionConversation(session) {
   if (!(session.conversation || []).length) {
     addChatMsg(`This is a private workspace for **${session.title}**. Describe the new behavior and expected outcome here, or attach requirements and test cases. I will ask for missing details before proposing coverage.`, 'agent', 'session');
   } else {
-    session.conversation.slice(-30).forEach(message => addChatMsg(message.text, message.role === 'user' ? 'user' : 'agent', message.role === 'agent' ? 'session' : null));
+    session.conversation.slice(-30).forEach(message => {
+      if (message.role === 'agent' && message.kind === 'analysis' && message.structured) {
+        appendSessionAnalysisMessage(message, session);
+      } else if (message.role === 'agent' && message.kind === 'case_change' && message.structured) {
+        appendSessionCaseChangeMessage(message, session);
+      } else if (message.role === 'agent' && message.kind === 'context_update' && message.structured) {
+        appendSessionContextUpdateMessage(message);
+      } else {
+        addChatMsg(message.text, message.role === 'user' ? 'user' : 'agent', message.role === 'agent' ? 'session' : null);
+      }
+    });
   }
   document.getElementById('chat-intent-badge').textContent = 'test design';
   document.getElementById('assistant-context-label').textContent = 'Test design';
@@ -1985,9 +2031,50 @@ function showFeatureSessionConversation(session) {
   document.getElementById('chat-input').placeholder = `Add context for ${session.title}...`;
 }
 
+function appendSessionContextUpdateMessage(message) {
+  const fields = Object.keys(message.structured?.contextPatch || {}).map(key => key.replace(/([A-Z])/g, ' $1').toLowerCase());
+  const wrap = document.createElement('div');
+  wrap.className = 'session-context-update-message';
+  wrap.innerHTML = `<span>Context updated${fields.length ? ` · ${fields.map(esc).join(', ')}` : ''}</span><strong>${esc(message.text || '')}</strong>`;
+  document.getElementById('chat-msgs').appendChild(wrap);
+}
+
+function appendSessionCaseChangeMessage(message, session) {
+  const change = message.structured || {};
+  const history = session.caseChangeHistory || [];
+  const stored = history.find(item => item.id === change.changeId);
+  const canUndo = change.canUndo && stored && !stored.undoneAt;
+  const wrap = document.createElement('div');
+  wrap.className = 'session-case-change-message';
+  wrap.innerHTML = `<div><span>${change.operation === 'undo' ? 'Change restored' : 'Cases updated'}</span><strong>${esc(message.text || '')}</strong></div>
+    ${canUndo ? `<button data-ui-action="undo-session-case-change" data-change-id="${esc(change.changeId)}">Undo</button>` : ''}`;
+  document.getElementById('chat-msgs').appendChild(wrap);
+}
+
+function appendSessionAnalysisMessage(message, session = null) {
+  const structured = message.structured || {};
+  const sources = structured.sourceSummaries || [];
+  const gaps = structured.gaps || [];
+  const cases = structured.cases || [];
+  const counts = structured.riskCounts || {};
+  const approved = session?.analysis?.id === structured.analysisId && session.analysis?.proposalStatus === 'approved';
+  const wrap = document.createElement('article');
+  wrap.className = 'session-analysis-message';
+  wrap.innerHTML = `
+    <header><span>Context analysis</span><strong>${esc(message.text || 'Analysis completed.')}</strong></header>
+    <section><b>1. What I read</b>${sources.map(source => `<div class="session-analysis-source"><strong>${esc(source.name)}</strong><span>${esc(String(source.kind || 'text').toUpperCase())}</span><p>${esc((source.acceptanceCriteria || source.requirementStatements || source.columns || source.fields || []).slice(0, 5).join(' · ') || source.excerpt || 'Structured source extracted.')}</p></div>`).join('')}</section>
+    <section><b>2. Requirement gaps</b>${gaps.length ? gaps.map(gap => `<div class="session-analysis-chat-gap"><span>${esc(String(gap.classification || 'other').replace(/_/g, ' '))}</span><strong>${esc(gap.statement)}</strong><p>${esc(gap.impact)}</p><div>${gap.options.map(option => `<button data-ui-action="resolve-analysis-gap" data-gap-id="${esc(gap.id)}" data-option-id="${esc(option.id)}" class="${gap.selectedOptionId === option.id ? 'selected' : ''}">${esc(option.label)}</button>`).join('')}</div></div>`).join('') : '<p>No requirement gaps were found.</p>'}</section>
+    ${cases.length ? `<section><b>3. Proposed cases</b><div class="session-chat-risk-counts">${['critical','high','medium','low'].map(risk => `<span><strong>${counts[risk] || 0}</strong>${esc(risk)}</span>`).join('')}</div>${['critical','high','medium','low'].map(risk => {
+      const group = cases.filter(testCase => testCase.priority === risk);
+      return group.length ? `<div class="session-chat-case-group"><strong>${esc(risk)}</strong>${group.map(testCase => `<span>${esc(testCase.title)}</span>`).join('')}</div>` : '';
+    }).join('')}<button class="btn primary compact" data-ui-action="${approved ? 'review-generated-cases' : 'approve-proposed-cases'}">${approved ? 'Edit approved cases' : 'Approve & create cases'}</button></section>` : ''}
+  `;
+  document.getElementById('chat-msgs').appendChild(wrap);
+}
+
 function discussFeatureSession(session) {
   showFeatureSessionConversation(session);
-  setAssistantOpen(true);
+  if (!assistantOpen) setAssistantBadge('answer');
 }
 
 function triggerSessionAttachment() {
@@ -2010,6 +2097,9 @@ uiTesting = initUiTesting({
   onSessionConversation: showFeatureSessionConversation,
   onExplain: openExplanation,
   onDiscuss: discussFeatureSession,
+  onAssistantReady: () => {
+    if (!assistantOpen) setAssistantBadge('answer');
+  },
   onStateChange: () => {
     renderWorkspaceNavigation();
     saveCurrentUiWorkspace();
@@ -2057,6 +2147,7 @@ bindActions({
   sendChat,
   sendHealAnswer,
   setActiveRunner,
+  startNewTestDesignFromChat,
   switchTab,
   switchJourneyStage,
   switchExecutionTab,
