@@ -599,16 +599,59 @@ wss.on('connection', ws => {
       return;
     }
 
+    if (type === 'approve_feature_session_cases') {
+      try {
+        const response = featureSessionService.approveProposedCases(currentApp.id, data?.sessionId, data || {});
+        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        send(ws, 'chat_reply', { text: response.reply, intent: 'SESSION', featureSessionId: response.session.id });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'session_case_approval' });
+      }
+      return;
+    }
+
+    if (type === 'resolve_feature_session_gap') {
+      try {
+        send(ws, 'agent_state', 'thinking');
+        const session = await featureSessionService.resolveGap(currentApp.id, data?.sessionId, data || {});
+        send(ws, 'feature_session_state', { ...session, artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id) });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'session_analysis' });
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
     if (type === 'feature_session_chat') {
       try {
         send(ws, 'agent_state', 'thinking');
         const response = await featureSessionService.chat(currentApp.id, data?.sessionId, String(data?.text || '').trim());
         send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
-        send(ws, 'chat_reply', { text: response.reply, intent: 'SESSION', featureSessionId: response.session.id });
+        send(ws, 'chat_reply', {
+          text: response.reply,
+          intent: 'SESSION',
+          featureSessionId: response.session.id,
+          caseChange: response.change || null,
+          contextPatch: response.contextPatch || null,
+        });
+        if (response.change) send(ws, 'feature_session_case_change', { sessionId: response.session.id, ...response.change });
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_chat' });
       } finally {
         send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'undo_feature_session_change') {
+      try {
+        const response = featureSessionService.undoCaseChange(currentApp.id, data?.sessionId, data?.changeId);
+        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        send(ws, 'feature_session_case_change', { sessionId: response.session.id, ...response.change });
+        send(ws, 'chat_reply', { text: response.reply, intent: 'SESSION', featureSessionId: response.session.id, caseChange: response.change });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'session_case_change' });
       }
       return;
     }

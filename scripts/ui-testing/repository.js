@@ -24,6 +24,46 @@ function clone(value) {
   return structuredClone(value);
 }
 
+function emptyAnalysis() {
+  return {
+    id: null,
+    status: 'not_started',
+    inputHash: null,
+    analyzedAt: null,
+    sourceSummaries: [],
+    gaps: [],
+    riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
+    proposedCases: [],
+    proposalStatus: null,
+    approvedAt: null,
+    error: null,
+  };
+}
+
+function normalizeSession(session) {
+  if (!session) return null;
+  const draftCases = Array.isArray(session.draftCases) ? session.draftCases.map(normalizeDraftCase) : [];
+  const storedAnalysis = session.analysis || {};
+  const analysis = { ...emptyAnalysis(), ...storedAnalysis };
+  analysis.proposedCases = Array.isArray(storedAnalysis.proposedCases)
+    ? storedAnalysis.proposedCases.map(normalizeDraftCase)
+    : analysis.status === 'ready' ? draftCases : [];
+  analysis.proposalStatus = storedAnalysis.proposalStatus
+    || (analysis.status === 'ready' && draftCases.length ? 'approved' : null);
+  return {
+    ...session,
+    analysis,
+    analysisStatus: session.analysisStatus || 'not_started',
+    clarificationQuestions: Array.isArray(session.clarificationQuestions) ? session.clarificationQuestions : [],
+    artifactIds: Array.isArray(session.artifactIds) ? session.artifactIds : [],
+    conversation: Array.isArray(session.conversation) ? session.conversation : [],
+    draftCases,
+    caseRevision: Number(session.caseRevision) || 0,
+    pendingCaseInstruction: session.pendingCaseInstruction || null,
+    caseChangeHistory: Array.isArray(session.caseChangeHistory) ? session.caseChangeHistory.slice(-10) : [],
+  };
+}
+
 function withoutTargetUrl(value) {
   if (!value) return value;
   const result = clone(value);
@@ -359,9 +399,13 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       status: 'active',
       analysisStatus: 'not_started',
       clarificationQuestions: [],
+      analysis: emptyAnalysis(),
       artifactIds: [],
       conversation: [],
       draftCases: [],
+      caseRevision: 0,
+      pendingCaseInstruction: null,
+      caseChangeHistory: [],
       planId: null,
       runIds: [],
       promotedDraftCaseIds: [],
@@ -374,7 +418,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   function listSessions(appId, status = null) {
-    const sessions = readDocument(appId, 'sessions').sessions;
+    const sessions = readDocument(appId, 'sessions').sessions.map(normalizeSession);
     return (status ? sessions.filter(session => session.status === status) : sessions).map(withoutTargetUrl);
   }
 
@@ -402,7 +446,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   function getSession(appId, sessionId) {
-    return withoutTargetUrl(readDocument(appId, 'sessions').sessions.find(session => session.id === sessionId) || null);
+    return withoutTargetUrl(normalizeSession(readDocument(appId, 'sessions').sessions.find(session => session.id === sessionId) || null));
   }
 
   function updateSession(appId, sessionId, changes) {
@@ -422,18 +466,47 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         ? { mode: 'existing', id: safeId(changes.featureId) }
         : { mode: 'new', name: String(changes.featureName || session.title).trim().slice(0, 80) };
     }
-    const allowed = ['status', 'analysisStatus', 'clarificationQuestions', 'draftCases', 'planId', 'runIds', 'promotedDraftCaseIds', 'artifactIds', 'conversation'];
+    const contextChanged = changes.title !== undefined || changes.goal !== undefined || changes.featureId !== undefined || changes.featureName !== undefined;
+    const allowed = [
+      'status', 'analysisStatus', 'clarificationQuestions', 'analysis', 'draftCases', 'planId', 'runIds',
+      'promotedDraftCaseIds', 'artifactIds', 'conversation', 'caseRevision', 'pendingCaseInstruction', 'caseChangeHistory',
+    ];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
+    if (contextChanged && changes.analysis === undefined) {
+      session.analysis = emptyAnalysis();
+      session.analysisStatus = 'not_started';
+      session.clarificationQuestions = [];
+      session.planId = null;
+    }
     session.updatedAt = now();
     writeDocument(appId, 'sessions', sessions);
     return clone(session);
   }
 
-  function addConversation(appId, sessionId, role, text) {
+  function addConversation(appId, sessionId, role, input) {
     const session = getSession(appId, sessionId);
     if (!session) throw new Error('Feature test session not found.');
-    const conversation = [...session.conversation, { id: crypto.randomUUID(), role, text: String(text).slice(0, 4000), at: now() }].slice(-100);
-    return updateSession(appId, sessionId, { conversation });
+    const message = typeof input === 'object' && input
+      ? {
+          id: input.id || crypto.randomUUID(),
+          role,
+          text: String(input.text || '').slice(0, 4000),
+          kind: input.kind || 'text',
+          structured: input.structured ? clone(input.structured) : undefined,
+          actions: Array.isArray(input.actions) ? clone(input.actions).slice(0, 5) : undefined,
+          at: input.at || now(),
+        }
+      : { id: crypto.randomUUID(), role, text: String(input).slice(0, 4000), kind: 'text', at: now() };
+    const conversation = [...session.conversation, message].slice(-100);
+    return updateSession(appId, sessionId, {
+      conversation,
+      ...(input?.invalidateAnalysis ? {
+        analysis: emptyAnalysis(),
+        analysisStatus: 'not_started',
+        clarificationQuestions: [],
+        planId: null,
+      } : {}),
+    });
   }
 
   function addArtifact(appId, sessionId, artifact) {
@@ -445,6 +518,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       artifactIds: [...session.artifactIds, artifact.id],
       analysisStatus: 'not_started',
       clarificationQuestions: [],
+      analysis: emptyAnalysis(),
+      planId: null,
     });
     return clone(artifact);
   }
@@ -466,6 +541,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       artifactIds: session.artifactIds.filter(id => id !== artifact.id),
       analysisStatus: 'not_started',
       clarificationQuestions: [],
+      analysis: emptyAnalysis(),
+      planId: null,
     });
 
     const artifactRoot = path.resolve(appDir(appId), 'artifacts');
@@ -646,4 +723,4 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   };
 }
 
-export { CASE_STATUSES, SESSION_STATUSES, safeId };
+export { CASE_STATUSES, SESSION_STATUSES, emptyAnalysis, normalizeDraftCase, safeId };

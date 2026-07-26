@@ -13,6 +13,16 @@ function attr(value) {
   return esc(value).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+function icon(name) {
+  const paths = {
+    message: '<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 9h8M8 13h5"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    archive: '<path d="M3 6h18M5 6v14h14V6M9 10h6"/><path d="M4 3h16v3H4z"/>',
+    trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 10v6M14 10v6"/>',
+  };
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
+}
+
 function formatDuration(milliseconds) {
   if (!Number.isFinite(Number(milliseconds))) return 'Duration unavailable';
   const seconds = Math.max(0, Math.round(Number(milliseconds) / 1000));
@@ -64,7 +74,7 @@ function executionPlanFromStored(plan) {
   };
 }
 
-export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onExplain = () => {}, onDiscuss = () => {}, onStateChange = () => {} }) {
+export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onExplain = () => {}, onDiscuss = () => {}, onAssistantReady = () => {}, onStateChange = () => {} }) {
   const state = {
     appId: null,
     library: { features: [], testCases: [] },
@@ -84,6 +94,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     previewedCaseId: null,
     assetView: 'grouped',
     workspace: 'test_assets',
+    changedDraftCaseIds: new Set(),
+    caseHighlightTimer: null,
   };
 
   const base = () => `/api/apps/${encodeURIComponent(state.appId)}/ui-testing`;
@@ -617,7 +629,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   function draftCaseMarkup(testCase) {
-    return `<article class="draft-case" data-draft-id="${esc(testCase.id)}">
+    return `<article class="draft-case ${state.changedDraftCaseIds.has(testCase.id) ? 'case-changed' : ''}" data-draft-id="${esc(testCase.id)}">
       <div class="draft-case-head">
         <label class="case-check"><input type="checkbox" data-draft-select="${esc(testCase.id)}" ${testCase.selected !== false ? 'checked' : ''}><span></span></label>
         <input class="draft-title" data-draft-field="title" value="${esc(testCase.title)}" aria-label="Test case title">
@@ -629,10 +641,64 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   function artifactListMarkup(artifacts) {
-    return artifacts.length ? artifacts.map(artifact => `<div class="artifact-row" data-artifact-id="${esc(artifact.id)}"><span class="artifact-type">${esc(artifact.extension.slice(1).toUpperCase())}</span><strong>${esc(artifact.name)}</strong><span>${Math.ceil(artifact.size / 1024)} KB</span><span class="extraction ${esc(artifact.extractionStatus)}">${esc(humanStatus(artifact.extractionStatus))}</span><button class="text-command danger artifact-remove" type="button" data-ui-action="delete-session-artifact" data-id="${esc(artifact.id)}" aria-label="Delete ${attr(artifact.name)}">Delete</button></div>`).join('') : '<div class="inline-empty">Drop requirements here, attach them in chat, or upload files.</div>';
+    return artifacts.length ? artifacts.map(artifact => `<div class="artifact-row" data-artifact-id="${esc(artifact.id)}"><span class="artifact-type">${esc(artifact.extension.slice(1).toUpperCase())}</span><strong>${esc(artifact.name)}</strong><span>${Math.ceil(artifact.size / 1024)} KB</span><span class="extraction ${esc(artifact.extractionStatus)}">${esc(humanStatus(artifact.extractionStatus))}</span><button class="icon-command danger artifact-remove" type="button" data-ui-action="delete-session-artifact" data-id="${esc(artifact.id)}" aria-label="Delete ${attr(artifact.name)}" title="Delete file">${icon('trash')}</button></div>`).join('') : '<div class="inline-empty">Drop requirements here, attach them in chat, or upload files.</div>';
+  }
+
+  function sourceFactsMarkup(summary) {
+    const facts = [];
+    if (summary.headings?.length) facts.push(`<div><span>Sections</span><p>${summary.headings.map(esc).join(' · ')}</p></div>`);
+    if (summary.acceptanceCriteria?.length) facts.push(`<div><span>Acceptance criteria</span><ul>${summary.acceptanceCriteria.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>`);
+    if (summary.requirementStatements?.length) facts.push(`<div><span>Requirement statements</span><ul>${summary.requirementStatements.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>`);
+    if (summary.columns?.length) facts.push(`<div><span>Columns</span><p>${summary.columns.map(esc).join(', ')}</p></div>`);
+    if (Number.isFinite(summary.rowCount)) facts.push(`<div><span>Rows</span><p>${summary.rowCount}</p></div>`);
+    if (summary.sampleValues && Object.keys(summary.sampleValues).length) {
+      facts.push(`<div><span>Sample values</span><dl>${Object.entries(summary.sampleValues).map(([key, values]) => `<dt>${esc(key)}</dt><dd>${values.length ? values.map(esc).join(', ') : 'No non-empty samples'}</dd>`).join('')}</dl></div>`);
+    }
+    if (summary.fields?.length) facts.push(`<div><span>Fields</span><p>${summary.fields.map(esc).join(', ')}</p></div>`);
+    if (summary.excerpt) facts.push(`<div><span>Extracted context</span><p>${esc(summary.excerpt)}</p></div>`);
+    if (summary.warnings?.length) facts.push(`<div class="analysis-warning"><span>Extraction notes</span><p>${summary.warnings.map(esc).join(' ')}</p></div>`);
+    return facts.join('') || '<p>No structured facts were available.</p>';
+  }
+
+  function analysisMarkup(session) {
+    const analysis = session.analysis;
+    if (!analysis || analysis.status === 'not_started') return '';
+    const busy = ['analyzing', 'generating_cases'].includes(analysis.status);
+    const sources = analysis.sourceSummaries || [];
+    const gaps = analysis.gaps || [];
+    const counts = analysis.riskCounts || {};
+    const proposals = analysis.proposedCases || [];
+    const proposalGroups = ['critical','high','medium','low']
+      .map(priority => [priority, proposals.filter(testCase => testCase.priority === priority)])
+      .filter(([, cases]) => cases.length);
+    return `<section class="session-analysis" data-analysis-status="${esc(analysis.status)}">
+      <div class="session-section-head"><div><h3>Analysis findings</h3><p>Review what AEGIS understood before using its proposed coverage.</p></div><span class="analysis-state ${esc(analysis.status)}">${esc(humanStatus(analysis.status))}</span></div>
+      ${sources.length ? `<div class="analysis-sources">
+        <div class="analysis-order-label"><i>1</i><span>What AEGIS read</span></div>
+        ${sources.map(summary => `<article class="analysis-source"><header><span class="artifact-type">${esc(String(summary.kind || 'text').toUpperCase())}</span><strong>${esc(summary.name)}</strong></header>${sourceFactsMarkup(summary)}</article>`).join('')}
+      </div>` : ''}
+      <div class="analysis-gaps">
+        <div class="analysis-order-label"><i>2</i><span>Requirement gaps</span></div>
+        ${gaps.length ? gaps.map(gap => `<article class="analysis-gap ${gap.blocking ? 'blocking' : 'advisory'}">
+          <div><span class="gap-classification">${esc(humanStatus(gap.classification || 'other'))}</span><strong>${esc(gap.statement)}</strong><p>${esc(gap.impact)}</p><small>${gap.blocking ? 'Blocks case generation' : 'Advisory; uncertain behavior will be excluded'}</small></div>
+          <div class="gap-options">${gap.options.map(option => `<button class="${gap.selectedOptionId === option.id ? 'selected' : ''}" data-ui-action="resolve-analysis-gap" data-gap-id="${esc(gap.id)}" data-option-id="${esc(option.id)}" ${busy ? 'disabled' : ''}><strong>${esc(option.label)}</strong><span>${esc(option.resolution)}</span></button>`).join('')}</div>
+        </article>`).join('') : '<div class="analysis-clear">No requirement gaps were found in the supplied context.</div>'}
+      </div>
+      <div class="analysis-proposals">
+        <div class="analysis-order-label"><i>3</i><span>Proposed coverage</span></div>
+        ${analysis.status === 'ready' ? `<div class="risk-counts">${['critical','high','medium','low'].map(risk => `<span class="${risk}"><strong>${counts[risk] || 0}</strong>${humanStatus(risk)}</span>`).join('')}</div>
+          <div class="proposal-preview">${proposalGroups.map(([risk, cases]) => `<section data-risk="${risk}"><header><strong>${humanStatus(risk)}</strong><span>${cases.length}</span></header>${cases.map(testCase => `<div><strong>${esc(testCase.title)}</strong><p>${esc(testCase.objective)}</p></div>`).join('')}</section>`).join('')}</div>
+          ${analysis.proposalStatus === 'approved'
+            ? `<button class="btn primary" data-ui-action="review-generated-cases">Edit ${session.draftCases.length} approved case${session.draftCases.length === 1 ? '' : 's'}</button>`
+            : `<button class="btn primary" data-ui-action="approve-proposed-cases">Approve &amp; create ${proposals.length} case${proposals.length === 1 ? '' : 's'}</button>`}` :
+          analysis.status === 'failed' ? `<div class="analysis-error"><strong>Analysis could not complete</strong><p>${esc(analysis.error || 'No safe structured response was returned.')}</p></div>` :
+          `<div class="analysis-pending">${busy ? 'AEGIS is processing the confirmed context.' : 'Resolve the blocking decisions above before cases are generated.'}</div>`}
+      </div>
+    </section>`;
   }
 
   function sessionContextMarkup(session, { artifacts, questions, contextReady, existingFeatureId, newFeatureName, featureOptions }) {
+    const analysisBusy = ['analyzing', 'generating_cases'].includes(session.analysis?.status);
     return `<div class="session-stage-content" data-session-content="context">
       <div class="session-stage-heading"><div><span>Step 1</span><h3>Define the testing context</h3><p>Describe the feature and attach evidence before asking the assistant to propose cases.</p></div><span class="context-readiness ${contextReady ? 'ready' : ''}">${contextReady ? 'Context available' : 'Needs context'}</span></div>
       <div class="session-environment-lock"><span class="environment-lock-icon">⌾</span><div><strong>${esc(getApp()?.name || 'Application')} environment</strong><p>Execution is locked to the selected application. Generated tests cannot navigate to another origin.</p></div><code>${esc(getApp()?.baseUrl || 'Configured application URL')}</code></div>
@@ -649,15 +715,19 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         <div class="session-section-head"><div><h3>Source material</h3><p>Requirements and test cases used only inside this session.</p></div><label class="btn ghost upload-button">${artifacts.length ? 'Upload more' : 'Upload files'}<input id="session-add-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json"></label></div>
         <div class="artifact-list">${artifactListMarkup(artifacts)}</div>
       </section>
-      ${questions.length ? `<div class="clarification-box"><strong>More information needed</strong>${questions.map(question => `<p>${esc(question)}</p>`).join('')}</div>` : ''}
-      <div class="session-stage-actions"><span>Analysis requires a meaningful title and goal, and uses only this design's conversation and sources.</span><button class="btn primary" data-ui-action="analyze-session" ${session.analysisStatus === 'analyzing' || !contextReady ? 'disabled' : ''}>${session.analysisStatus === 'analyzing' ? 'Analyzing...' : session.draftCases?.length ? 'Analyze again' : 'Analyze context'}</button></div>
+      ${analysisMarkup(session)}
+      ${questions.length && session.analysis?.status === 'not_started' ? `<div class="clarification-box"><strong>More information needed</strong>${questions.map(question => `<p>${esc(question)}</p>`).join('')}</div>` : ''}
+      <div class="session-stage-actions"><span>Analysis requires a meaningful title and goal, and uses only this design's conversation and sources.</span><button class="btn primary" data-ui-action="analyze-session" ${analysisBusy || !contextReady ? 'disabled' : ''}>${analysisBusy ? 'Analyzing...' : session.analysis?.status === 'failed' ? 'Retry analysis' : session.analysis?.status === 'ready' ? 'Analyze again' : 'Analyze context'}</button></div>
     </div>`;
   }
 
   function sessionCasesMarkup(session) {
+    const groups = ['critical','high','medium','low']
+      .map(priority => [priority, session.draftCases.filter(testCase => testCase.priority === priority)])
+      .filter(([, cases]) => cases.length);
     return `<div class="session-stage-content" data-session-content="cases">
-      <div class="session-stage-heading"><div><span>Step 2</span><h3>Review proposed test cases</h3><p>Edit scope and expected outcomes before creating an execution plan. Nothing is permanent yet.</p></div><span class="session-stage-count">${session.draftCases.length} proposed</span></div>
-      <div id="draft-case-list">${session.draftCases.map(draftCaseMarkup).join('')}</div>
+      <div class="session-stage-heading"><div><span>Step 2</span><h3>Edit approved test cases</h3><p>Modify scope and expected outcomes in this form or ask AEGIS in chat. Nothing is permanent yet.</p></div><span class="session-stage-count">${session.draftCases.length} editable</span></div>
+      <div id="draft-case-list">${groups.map(([priority, cases]) => `<section class="draft-risk-group" data-risk="${priority}"><header><strong>${humanStatus(priority)}</strong><span>${cases.length} case${cases.length === 1 ? '' : 's'}</span></header>${cases.map(draftCaseMarkup).join('')}</section>`).join('')}</div>
       <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="context">Back to context</button><span>Only selected cases will enter the session plan.</span><button class="btn ghost" data-ui-action="save-draft-cases">Save edits</button><button class="btn primary" data-ui-action="create-session-plan">Create test plan</button></div>
     </div>`;
   }
@@ -734,7 +804,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     host.className = 'session-detail';
     host.innerHTML = `<div class="session-detail-head">
       <div><span class="eyebrow">${esc(humanStatus(session.status))} test design</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Describe the new behavior in chat or complete the design context below.')}</p></div>
-      <div class="session-head-actions"><button class="btn ghost" data-ui-action="discuss-session">Discuss</button>${session.status === 'active' ? '<button class="btn ghost" data-ui-action="complete-session">Complete</button>' : ''}${session.status !== 'archived' ? '<button class="btn ghost" data-ui-action="archive-session">Archive</button>' : '<button class="btn danger" data-ui-action="delete-session">Delete</button>'}</div>
+      <div class="session-head-actions"><button class="icon-command" data-ui-action="discuss-session" aria-label="Discuss this test design" title="Discuss with AEGIS">${icon('message')}</button>${session.status === 'active' ? `<button class="icon-command" data-ui-action="complete-session" aria-label="Complete this test design" title="Mark complete">${icon('check')}</button>` : ''}${session.status !== 'archived' ? `<button class="icon-command" data-ui-action="archive-session" aria-label="Archive this test design" title="Archive design">${icon('archive')}</button>` : `<button class="icon-command danger" data-ui-action="delete-session" aria-label="Delete this test design" title="Delete design">${icon('trash')}</button>`}</div>
     </div>
     <div class="session-stage-strip">${stages.map(([id, label], index) => `<button data-ui-action="session-stage" data-stage="${id}" class="${index < currentStageIndex && sessionStageEnabled(id) ? 'complete' : index === currentStageIndex ? 'active' : ''}" ${sessionStageEnabled(id) ? '' : 'disabled'}><i>${index + 1}</i>${label}</button>`).join('')}</div>
     ${stageContent}`;
@@ -779,13 +849,13 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     });
   }
 
-  async function saveDraftCases() {
+  async function saveDraftCases({ silent = false } = {}) {
     const session = await request(`${base()}/sessions/${state.activeSession.id}/draft-cases`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ draftCases: collectDraftCases() }),
     });
     state.activeSession = { ...session, artifacts: state.activeSession.artifacts };
     renderSessionDetail();
-    toast('Draft test cases saved.');
+    if (!silent) toast('Draft test cases saved.');
     return session;
   }
 
@@ -838,6 +908,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     await loadSessions();
     onNavigate('sessions');
     await openSession(session.id);
+    return state.activeSession;
   }
 
   async function loadSessions() {
@@ -940,6 +1011,21 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         toast('Source document deleted. Analyze the updated context before preparing a new plan.');
       }
       else if (action === 'analyze-session') sendCommand('analyze_feature_session', { sessionId: state.activeSession.id });
+      else if (action === 'approve-proposed-cases') sendCommand('approve_feature_session_cases', {
+        sessionId: state.activeSession.id,
+        analysisId: state.activeSession.analysis?.id,
+      });
+      else if (action === 'resolve-analysis-gap') sendCommand('resolve_feature_session_gap', {
+        sessionId: state.activeSession.id,
+        analysisId: state.activeSession.analysis?.id,
+        gapId: button.dataset.gapId,
+        optionId: button.dataset.optionId,
+      });
+      else if (action === 'review-generated-cases') setSessionStage('cases');
+      else if (action === 'undo-session-case-change') sendCommand('undo_feature_session_change', {
+        sessionId: state.activeSession.id,
+        changeId: button.dataset.changeId,
+      });
       else if (action === 'save-draft-cases') await saveDraftCases();
       else if (action === 'create-session-plan') await createSessionPlan();
       else if (action === 'promote-drafts') await promoteDrafts();
@@ -1113,12 +1199,17 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return true;
     }
     if (type === 'feature_session_state') {
+      const previousAnalysisId = state.activeSession?.analysis?.id;
+      const previousAnalysisStatus = state.activeSession?.analysis?.status;
+      const previousProposalStatus = state.activeSession?.analysis?.proposalStatus;
       state.activeSession = data;
       const index = state.sessions.findIndex(session => session.id === data.id);
       if (index >= 0) state.sessions[index] = data;
       else state.sessions.unshift(data);
       renderSessions();
-      if (data.draftCases?.length && state.activeSessionStage === 'context' && data.analysisStatus === 'ready') {
+      if (data.analysis?.id && (data.analysis.id !== previousAnalysisId || data.analysis.status !== previousAnalysisStatus)
+        && ['ready', 'awaiting_gap_resolution', 'failed'].includes(data.analysis.status)) onAssistantReady('analysis', data);
+      if (data.analysis?.proposalStatus === 'approved' && previousProposalStatus === 'pending') {
         state.activeSessionStage = 'cases';
         localStorage.setItem(sessionStageStorageKey(data.id), 'cases');
       }
@@ -1140,6 +1231,21 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       }
       renderSessionDetail();
       if (state.workspace === 'test_design') onSessionConversation(data);
+      return true;
+    }
+    if (type === 'feature_session_case_change') {
+      if (!state.activeSession || data.sessionId !== state.activeSession.id) return true;
+      clearTimeout(state.caseHighlightTimer);
+      state.changedDraftCaseIds = new Set(data.changedCaseIds || []);
+      state.sessionPlan = null;
+      state.sessionRun = null;
+      state.activeSessionStage = 'cases';
+      localStorage.setItem(sessionStageStorageKey(data.sessionId), 'cases');
+      renderSessionDetail();
+      state.caseHighlightTimer = setTimeout(() => {
+        state.changedDraftCaseIds.clear();
+        renderSessionDetail();
+      }, 2500);
       return true;
     }
     if (type === 'ui_testing_error') {
@@ -1188,6 +1294,11 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     uploadActiveSessionFiles(files) {
       if (!state.activeSession) throw new Error('Open a feature session before attaching files.');
       return uploadFiles(state.activeSession.id, files);
+    },
+    createChatDraft: createDraftSession,
+    flushActiveDraftCases() {
+      if (!state.activeSession || state.activeSessionStage !== 'cases') return Promise.resolve(state.activeSession);
+      return saveDraftCases({ silent: true });
     },
     setWorkspace(workspace) {
       state.workspace = workspace;

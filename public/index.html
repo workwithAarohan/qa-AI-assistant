@@ -60,8 +60,12 @@
         <p id="workspace-subtitle">Start work, review attention items, and understand the current application quality state.</p>
       </div>
       <div class="header-actions">
-        <button class="btn ghost" id="ask-context-btn" data-action="askWorkspaceContext">Ask AEGIS</button>
-        <button class="btn primary" id="new-session-header" data-ui-action="open-new-session" hidden>New test design</button>
+        <button class="btn ghost icon-only" id="ask-context-btn" data-action="toggleAssistant" aria-controls="assistant-panel" aria-expanded="false" aria-label="Open Ask AEGIS" title="Ask AEGIS">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 9h8M8 13h5"/></svg><span id="assistant-header-ready" aria-hidden="true" hidden></span>
+        </button>
+        <button class="btn primary icon-only" id="new-session-header" data-ui-action="open-new-session" aria-label="Create a new test design" title="New test design" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
         <button id="run-regression-btn" hidden data-action="runRegression">Run All</button>
       </div>
     </header>
@@ -272,7 +276,6 @@
 
     </div>
   </main>
-</div>
 
 <aside id="assistant-panel" aria-label="Contextual QA assistant" aria-hidden="true">
     <div class="assistant-header">
@@ -281,7 +284,6 @@
         <h2 id="assistant-title">QA Partner</h2>
       </div>
       <span class="col-badge" id="chat-intent-badge">ready</span>
-      <button class="icon-command assistant-close" title="Minimize assistant" aria-label="Minimize assistant" data-action="closeAssistant">−</button>
     </div>
     <div id="chat-msgs">
       <div class="msg-wrap agent">
@@ -292,36 +294,22 @@
     <div id="quick-chips" class="quick-chips" style="display:none"></div>
     <div id="heal-card"></div>
     <div id="session-chat-actions" hidden>
-      <button class="session-chat-action" data-action="triggerSessionAttachment" title="Attach feature documents">
+      <button class="session-chat-action icon-only" data-action="triggerSessionAttachment" aria-label="Attach feature documents" title="Attach requirements or test data">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.6-9.6a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9"/></svg>
-        <span>Attach</span>
       </button>
-      <button class="session-chat-action primary" data-action="analyzeActiveFeatureSession">Analyze context</button>
+      <button class="session-chat-action primary icon-only" data-action="analyzeActiveFeatureSession" aria-label="Analyze context" title="Analyze attached context">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="4"/></svg>
+      </button>
       <input id="session-chat-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json" hidden>
     </div>
     <div id="chat-bar">
       <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
-      <button id="send-btn" data-action="sendChat">
+      <button id="send-btn" data-action="sendChat" aria-label="Send message" title="Send message">
         <span>→</span>
       </button>
     </div>
 </aside>
-
-<button id="assistant-bubble" data-action="toggleAssistant" aria-label="Open QA assistant" aria-controls="assistant-panel" aria-expanded="false" title="QA assistant">
-  <span class="assistant-bubble-core" aria-hidden="true">
-    <svg class="assistant-launcher-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>
-      <path d="M8 12h.01"/>
-      <path d="M12 12h.01"/>
-      <path d="M16 12h.01"/>
-    </svg>
-  </span>
-  <span id="assistant-status-badge" aria-hidden="true" hidden></span>
-</button>
-<button id="assistant-ready-callout" data-action="toggleAssistant" role="status" aria-live="polite" hidden>
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.1V12a10 10 0 1 1-5.9-9.1"/><path d="m9 11 3 3L22 4"/></svg>
-  <span id="assistant-ready-text">Explanation ready</span>
-</button>
+</div>
 
 <div id="test-preview-backdrop" data-ui-action="close-preview"></div>
 <aside id="test-preview-drawer" aria-label="Test step preview" aria-hidden="true">

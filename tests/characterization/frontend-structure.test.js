@@ -9,9 +9,11 @@ test('frontend shell loads extracted native modules and stylesheet', () => {
   assert.match(html, /id="sidebar"/);
   assert.match(html, /id="main-workspace"/);
   assert.match(html, /id="assistant-panel"/);
-  assert.match(html, /id="assistant-bubble"/);
-  assert.match(html, /id="assistant-status-badge"/);
-  assert.match(html, /id="assistant-ready-callout"/);
+  assert.match(html, /id="ask-context-btn"[^>]+data-action="toggleAssistant"/);
+  assert.match(html, /id="assistant-header-ready"/);
+  assert.doesNotMatch(html, /id="assistant-bubble"/);
+  assert.doesNotMatch(html, /id="assistant-ready-callout"/);
+  assert.doesNotMatch(html, /data-action="closeAssistant"/);
   assert.match(html, /id="session-chat-actions"/);
   assert.match(html, /data-action="explainCurrentPlan"/);
   assert.match(html, /data-action="explainLatestResult"/);
@@ -53,6 +55,8 @@ test('frontend modules do not generate inline click handlers or global exports',
   const uiTesting = fs.readFileSync('public/assets/js/features/ui-testing.js', 'utf8');
   assert.doesNotMatch(app, /onclick=/);
   assert.doesNotMatch(app, /Object\.assign\(globalThis/);
+  assert.match(app, /activeWorkspace === 'test_design' && !featureSessionId[\s\S]+createChatDraft/);
+  assert.match(app, /function discussFeatureSession\(session\)[\s\S]+showFeatureSessionConversation\(session\)[\s\S]+setAssistantBadge/);
   assert.doesNotMatch(uiTesting, /name="targetUrl"/);
   assert.match(uiTesting, /data-session-content="context"/);
   assert.match(uiTesting, /data-session-content="cases"/);

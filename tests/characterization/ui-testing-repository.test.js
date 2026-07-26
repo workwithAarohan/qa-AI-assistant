@@ -7,6 +7,8 @@ import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
 import { ingestArtifact, MAX_SESSION_FILES, MAX_UPLOAD_BYTES, sanitizeUploadName, validateUpload } from '../../scripts/ui-testing/artifact-service.js';
 import { validatePlan } from '../../scripts/validator.js';
 import { createFeatureSessionService } from '../../scripts/ui-testing/feature-session-service.js';
+import { buildSourceAnalysis, parseCsv, summarizeArtifact } from '../../scripts/ui-testing/artifact-analysis.js';
+import { applyCaseOperation, applyCaseUndo, createCaseModificationService } from '../../scripts/ui-testing/case-modification-service.js';
 import { resolveApplicationUrl } from '../../shared/app-url.js';
 import { canonicalUiAction, normalizeGeneratedUiAction } from '../../shared/ui-actions.js';
 
@@ -135,7 +137,7 @@ test('artifact ingestion sanitizes paths and deduplicates identical files', asyn
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const session = repository.createSession('testapp', { title: 'Upload', goal: 'Verify a documented upload flow', featureName: 'Upload' });
-  repository.updateSession('testapp', session.id, { analysisStatus: 'ready', clarificationQuestions: ['Old question'] });
+  repository.updateSession('testapp', session.id, { analysisStatus: 'ready', clarificationQuestions: ['Old question'], planId: 'stale-plan' });
   const file = { originalname: '../../requirements.md', mimetype: 'text/markdown', buffer: Buffer.from('# Requirements\nThe user can upload a file.') };
 
   const first = await ingestArtifact({ repository, appId: 'testapp', sessionId: session.id, file });
@@ -144,6 +146,7 @@ test('artifact ingestion sanitizes paths and deduplicates identical files', asyn
   assert.equal(second.duplicate, true);
   assert.equal(repository.listArtifacts('testapp', session.id).length, 1);
   assert.equal(repository.getSession('testapp', session.id).analysisStatus, 'not_started');
+  assert.equal(repository.getSession('testapp', session.id).planId, null);
   assert.deepEqual(repository.getSession('testapp', session.id).clarificationQuestions, []);
   const storedFile = path.join(repository.appDir('testapp'), first.storagePath);
   assert.equal(fs.existsSync(storedFile), true);
@@ -178,6 +181,52 @@ test('artifact validation accepts every supported format and enforces the size l
     mimetype: 'text/plain',
     buffer: Buffer.alloc(MAX_UPLOAD_BYTES + 1),
   }), /smaller/);
+});
+
+test('structured artifact analysis extracts markdown criteria and quoted CSV samples', () => {
+  const markdown = summarizeArtifact(
+    { id: 'requirements', name: 'requirements.md', extension: '.md', extractionStatus: 'ready' },
+    '# Invitations\n## Acceptance Criteria\n- A work email is required.\n- The selected role is saved.',
+  );
+  assert.deepEqual(markdown.headings, ['Invitations', 'Acceptance Criteria']);
+  assert.deepEqual(markdown.acceptanceCriteria, ['A work email is required.', 'The selected role is saved.']);
+
+  const csv = parseCsv('email,role,note\nqa@example.com,Viewer,\"First, invited\"\nadmin@example.com,Admin,Existing');
+  assert.deepEqual(csv.columns, ['email', 'role', 'note']);
+  assert.equal(csv.rowCount, 2);
+  assert.deepEqual(csv.sampleValues.note, ['First, invited', 'Existing']);
+  assert.equal(csv.malformedRows, 0);
+});
+
+test('structured artifact analysis covers JSON, document text, and description-only sessions', t => {
+  const json = summarizeArtifact(
+    { id: 'data', name: 'cases.json', extension: '.json', extractionStatus: 'ready' },
+    '[{"email":"qa@example.com","role":"Viewer"},{"email":"admin@example.com","role":"Admin"}]',
+  );
+  assert.equal(json.rootType, 'array');
+  assert.equal(json.recordCount, 2);
+  assert.deepEqual(json.fields, ['email', 'role']);
+  assert.deepEqual(json.sampleValues.role, ['Viewer', 'Admin']);
+
+  const document = summarizeArtifact(
+    { id: 'requirements', name: 'requirements.docx', extension: '.docx', extractionStatus: 'ready' },
+    'Invitation Rules\n1. A work email is required.\n2. The selected role must be saved.',
+  );
+  assert.deepEqual(document.headings, ['Invitation Rules']);
+  assert.deepEqual(document.requirementStatements, ['A work email is required.', 'The selected role must be saved.']);
+
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = repository.createSession('testapp', {
+    title: 'Team invitations',
+    goal: 'Verify an invited teammate appears in the pending member list.',
+    featureName: 'Team',
+  });
+  repository.addConversation('testapp', session.id, 'user', 'The selected role should be visible beside the pending invitation.');
+  const analysis = buildSourceAnalysis(repository, 'testapp', repository.getSession('testapp', session.id));
+  assert.equal(analysis.sourceSummaries.length, 1);
+  assert.equal(analysis.sourceSummaries[0].name, 'Session description');
+  assert.match(analysis.sourceSummaries[0].excerpt, /pending invitation/i);
 });
 
 test('artifact ingestion enforces the per-session file limit', async t => {
@@ -267,7 +316,276 @@ test('feature analysis stores grounded proposals only inside its session', async
 
   const result = await service.analyze('testapp', one.id);
   assert.equal(result.analysisStatus, 'ready');
-  assert.equal(result.draftCases.length, 1);
+  assert.equal(result.draftCases.length, 0);
+  assert.equal(result.analysis.proposedCases.length, 1);
+  assert.equal(result.analysis.proposalStatus, 'pending');
+  const approved = await service.chat('testapp', one.id, 'Approve and create these proposed cases.');
+  assert.equal(approved.session.draftCases.length, 1);
+  assert.equal(approved.session.analysis.proposalStatus, 'approved');
   assert.equal(repository.getSession('testapp', two.id).draftCases.length, 0);
   assert.equal(repository.getLibrary('testapp').testCases.length, 0);
+});
+
+test('blocking requirement gaps prevent generation until a validated resolution is selected', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = repository.createSession('testapp', {
+    title: 'Invitations',
+    goal: 'Verify that a teammate invitation produces an observable outcome.',
+    featureName: 'Invitations',
+  });
+  let calls = 0;
+  const generate = async () => {
+    calls += 1;
+    return { response: { text: () => JSON.stringify(calls === 1 ? {
+      gaps: [{
+        id: 'duplicate_behavior',
+        statement: 'Duplicate invitation behavior is unspecified.',
+        impact: 'The expected result for a repeated email cannot be asserted.',
+        classification: 'business_rule',
+        blocking: true,
+        options: [
+          { id: 'reject', label: 'Reject duplicates', resolution: 'Show a duplicate warning and create no second invitation.' },
+          { id: 'replace', label: 'Replace pending invitation', resolution: 'Replace the existing pending invitation with the latest role.' },
+        ],
+      }],
+    } : {
+      testCases: [{
+        id: 'duplicate_invitation',
+        title: 'Reject a duplicate invitation',
+        objective: 'Verify a repeated email is rejected',
+        expectedResults: ['A duplicate warning is visible'],
+        priority: 'high',
+      }],
+    }) } };
+  };
+  const service = createFeatureSessionService({ repository, generate });
+
+  const awaiting = await service.analyze('testapp', session.id);
+  assert.equal(awaiting.analysis.status, 'awaiting_gap_resolution');
+  assert.equal(awaiting.draftCases.length, 0);
+  assert.equal(calls, 1);
+
+  const ready = await service.resolveGap('testapp', session.id, {
+    analysisId: awaiting.analysis.id,
+    gapId: 'duplicate_behavior',
+    optionId: 'reject',
+  });
+  assert.equal(ready.analysis.status, 'ready');
+  assert.equal(ready.draftCases.length, 0);
+  assert.equal(ready.analysis.proposedCases.length, 1);
+  assert.equal(ready.analysis.riskCounts.high, 1);
+  assert.equal(calls, 2);
+});
+
+test('invalid gap classifications and case risk values receive one corrective retry', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = repository.createSession('testapp', {
+    title: 'Invitations',
+    goal: 'Verify that a documented invitation appears in the pending member list.',
+    featureName: 'Invitations',
+  });
+  let calls = 0;
+  const responses = [
+    { gaps: [{ id: 'outcome', statement: 'Outcome is unclear.', impact: 'No assertion is available.', classification: 'mystery', blocking: false, options: [
+      { id: 'pending', label: 'Show pending row', resolution: 'Add one pending row.' },
+      { id: 'success', label: 'Show confirmation only', resolution: 'Show a success confirmation.' },
+    ] }] },
+    { gaps: [] },
+    { testCases: [{ id: 'invite', title: 'Invite teammate', objective: 'Verify invitation', expectedResults: ['Pending row appears'], priority: 'urgent' }] },
+    { testCases: [{ id: 'invite', title: 'Invite teammate', objective: 'Verify invitation', expectedResults: ['Pending row appears'], priority: 'critical' }] },
+  ];
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify(responses[calls++]) } }),
+  });
+
+  const result = await service.analyze('testapp', session.id);
+  assert.equal(result.analysis.status, 'ready');
+  assert.equal(result.analysis.proposedCases[0].priority, 'critical');
+  assert.equal(calls, 4);
+});
+
+test('empty structured analysis responses preserve source findings and create no cases', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = repository.createSession('testapp', {
+    title: 'Profile',
+    goal: 'Verify that profile changes have a documented observable result.',
+    featureName: 'Profile',
+  });
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => '' } }),
+  });
+
+  const result = await service.analyze('testapp', session.id);
+  assert.equal(result.analysis.status, 'failed');
+  assert.equal(result.analysis.sourceSummaries[0].name, 'Session description');
+  assert.equal(result.draftCases.length, 0);
+  assert.match(result.analysis.error, /empty response/i);
+});
+
+test('case operations patch only requested cases and destructive changes are reversible', () => {
+  const cases = [
+    { id: 'critical_submit', title: 'Submit order', objective: 'Verify submission', expectedResults: ['Order is created'], priority: 'critical' },
+    { id: 'validation', title: 'Validate input', objective: 'Verify validation', expectedResults: ['Error is visible'], priority: 'medium' },
+  ];
+
+  const priority = applyCaseOperation(cases, { operation: 'set_priority', caseIds: ['validation'], priority: 'high' });
+  assert.equal(priority.cases[0].priority, 'critical');
+  assert.equal(priority.cases[1].priority, 'high');
+
+  const expected = applyCaseOperation(cases, {
+    operation: 'update_expected_results',
+    caseIds: ['validation'],
+    expectedResults: ['A field-specific error is visible'],
+  });
+  assert.deepEqual(expected.cases[1].expectedResults, ['A field-specific error is visible']);
+
+  const added = applyCaseOperation(cases, {
+    operation: 'add_case',
+    cases: [{ id: 'edge', title: 'Boundary value', objective: 'Verify the limit', expectedResults: ['The limit is accepted'], priority: 'medium' }],
+  });
+  assert.equal(added.cases.length, 3);
+  assert.equal(added.cases[0].id, cases[0].id);
+
+  const removed = applyCaseOperation(cases, { operation: 'remove_cases', caseIds: ['validation'] });
+  assert.deepEqual(removed.cases.map(testCase => testCase.id), ['critical_submit']);
+  assert.deepEqual(applyCaseUndo(removed.cases, { inversePatch: removed.inversePatch }).map(testCase => testCase.id), ['critical_submit', 'validation']);
+
+  const split = applyCaseOperation(cases, {
+    operation: 'split_case',
+    caseIds: ['validation'],
+    cases: [
+      { id: 'required', title: 'Required value', objective: 'Verify required validation', expectedResults: ['Required error is visible'], priority: 'high' },
+      { id: 'format', title: 'Invalid format', objective: 'Verify format validation', expectedResults: ['Format error is visible'], priority: 'high' },
+    ],
+  });
+  assert.deepEqual(split.cases.map(testCase => testCase.id), ['critical_submit', 'required', 'format']);
+  assert.deepEqual(applyCaseUndo(split.cases, { inversePatch: split.inversePatch }).map(testCase => testCase.id), ['critical_submit', 'validation']);
+
+  const negative = applyCaseOperation(cases, {
+    operation: 'add_negative_cases',
+    sourceCaseIds: ['critical_submit'],
+    cases: [{
+      sourceCaseId: 'critical_submit',
+      id: 'submit_rejected',
+      title: 'Rejected submission',
+      objective: 'Verify submission failure',
+      expectedResults: ['The order is not created'],
+      priority: 'high',
+    }],
+  });
+  assert.equal(negative.cases.at(-1).id, 'submit_rejected');
+});
+
+test('chat case modification asks one clarification then invalidates a stale session plan', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const created = repository.createSession('testapp', {
+    title: 'Checkout',
+    goal: 'Verify checkout submission and validation outcomes.',
+    featureName: 'Checkout',
+  });
+  repository.updateSession('testapp', created.id, {
+    planId: 'stale-plan',
+    draftCases: [
+      { id: 'submit', title: 'Submit', objective: 'Verify submit', expectedResults: ['Submitted'], priority: 'critical' },
+      { id: 'validation', title: 'Validation', objective: 'Verify validation', expectedResults: ['Error'], priority: 'medium' },
+    ],
+  });
+  let calls = 0;
+  const generate = async () => {
+    calls += 1;
+    return { response: { text: () => JSON.stringify(calls === 1
+      ? { intent: 'clarify', question: 'Which test case should become High priority?' }
+      : { intent: 'modify', operation: 'set_priority', caseIds: ['validation'], priority: 'high' }) } };
+  };
+  const service = createCaseModificationService({ repository, generate });
+
+  const clarification = await service.modify('testapp', created.id, 'Change the priority');
+  assert.match(clarification.reply, /\?$/);
+  assert.ok(clarification.session.pendingCaseInstruction);
+
+  const changed = await service.modify('testapp', created.id, 'The validation case');
+  assert.equal(changed.session.draftCases.find(testCase => testCase.id === 'validation').priority, 'high');
+  assert.equal(changed.session.planId, null);
+  assert.equal(changed.session.caseRevision, 1);
+  assert.equal(changed.reply, 'Changed the priority for 1 test case.');
+});
+
+test('chat-first Test Design intake creates a grounded multi-field context patch', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const draft = repository.createSession('testapp', { draft: true });
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify({
+      contextPatch: {
+        title: 'Team invitations',
+        goal: 'Verify that inviting a teammate displays an observable pending invitation.',
+        featureName: 'Team invitations',
+      },
+    }) } }),
+  });
+
+  const result = await service.chat(
+    'testapp',
+    draft.id,
+    'Test team invitations and verify that a successful invite appears as pending.',
+  );
+  assert.equal(result.session.title, 'Team invitations');
+  assert.match(result.session.goal, /pending invitation/);
+  assert.equal(result.session.featureTarget.name, 'Team invitations');
+  assert.equal(result.session.conversation.at(-1).kind, 'context_update');
+  assert.match(result.reply, /Attach requirements or test data/);
+});
+
+test('empty chat-first context extraction asks the next deterministic question without mutating context', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const draft = repository.createSession('testapp', { draft: true });
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => '' } }),
+  });
+
+  const result = await service.chat('testapp', draft.id, 'I need help.');
+  assert.equal(result.session.title, 'Untitled feature session');
+  assert.equal(result.contextPatch, null);
+  assert.equal(result.reply, 'What feature or product change are you testing?');
+});
+
+test('new requirement context invalidates active analysis and its stale plan', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = repository.createSession('testapp', {
+    title: 'Team invitations',
+    goal: 'Verify that an invited teammate appears in the pending member list.',
+    featureName: 'Team',
+  });
+  repository.updateSession('testapp', session.id, {
+    planId: 'stale-plan',
+    analysisStatus: 'ready',
+    analysis: {
+      id: 'analysis-1',
+      status: 'ready',
+      inputHash: 'old',
+      sourceSummaries: [],
+      gaps: [],
+      riskCounts: { critical: 0, high: 1, medium: 0, low: 0 },
+      error: null,
+    },
+  });
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => 'The new requirement is recorded; analyze the context again before preparing a plan.' } }),
+  });
+
+  const result = await service.chat('testapp', session.id, 'Duplicate invitations must show a validation error.');
+  assert.equal(result.session.analysis.status, 'not_started');
+  assert.equal(result.session.analysisStatus, 'not_started');
+  assert.equal(result.session.planId, null);
 });
