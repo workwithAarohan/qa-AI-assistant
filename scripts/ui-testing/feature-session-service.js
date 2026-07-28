@@ -217,8 +217,15 @@ export function createFeatureSessionService({ repository, generate = llm } = {})
     return session ? sessionContext(repository, appId, session) : '';
   }
 
-  function storeAnalysis(appId, sessionId, analysis, changes = {}) {
-    return repository.updateSession(appId, sessionId, {
+  function storeAnalysis(appId, ownerId, analysis, changes = {}, kind = 'session') {
+    if (kind === 'intake') {
+      return repository.updateIntake(appId, ownerId, {
+        analysis,
+        activeQuestionGapId: analysis.gaps.find(gap => gap.blocking && !gap.selectedOptionId)?.id || null,
+        ...changes,
+      });
+    }
+    return repository.updateSession(appId, ownerId, {
       analysis,
       analysisStatus: analysisStatus(analysis.status),
       clarificationQuestions: analysis.gaps
@@ -228,20 +235,23 @@ export function createFeatureSessionService({ repository, generate = llm } = {})
     });
   }
 
-  function appendAnalysisMessage(appId, sessionId, analysis, cases = []) {
+  function appendAnalysisMessage(appId, ownerId, analysis, cases = [], kind = 'session') {
     const sourceCount = analysis.sourceSummaries.length;
     const unresolved = analysis.gaps.filter(gap => gap.blocking && !gap.selectedOptionId).length;
     const text = unresolved
       ? `I analyzed ${sourceCount} source${sourceCount === 1 ? '' : 's'} and found ${unresolved} blocking requirement decision${unresolved === 1 ? '' : 's'} before test cases can be generated.`
       : `I analyzed ${sourceCount} source${sourceCount === 1 ? '' : 's'} and prepared ${cases.length} risk-ranked test case${cases.length === 1 ? '' : 's'}.`;
-    return repository.addConversation(appId, sessionId, 'agent', {
+    const message = {
       kind: 'analysis',
       text,
       structured: compactStructuredAnalysis(analysis, cases.length > 0, cases),
-    });
+    };
+    return kind === 'intake'
+      ? repository.addIntakeConversation(appId, ownerId, 'agent', message)
+      : repository.addConversation(appId, ownerId, 'agent', message);
   }
 
-  async function generateCases(appId, session, analysis) {
+  async function generateCases(appId, session, analysis, kind = 'session') {
     const selectedResolutions = analysis.gaps
       .filter(gap => gap.selectedOptionId)
       .map(gap => {
@@ -304,8 +314,17 @@ Return only JSON:
       approvedAt: null,
       error: null,
     };
-    storeAnalysis(appId, session.id, readyAnalysis, { planId: null });
-    return appendAnalysisMessage(appId, session.id, readyAnalysis, cases);
+    const changes = kind === 'intake'
+      ? {
+          status: 'reviewing_cases',
+          proposedCases: cases,
+          selectedCaseIds: cases.map(testCase => testCase.id),
+          proposalRevision: (session.proposalRevision || 0) + 1,
+          pendingCaseInstruction: null,
+        }
+      : { planId: null };
+    storeAnalysis(appId, session.id, readyAnalysis, changes, kind);
+    return appendAnalysisMessage(appId, session.id, readyAnalysis, cases, kind);
   }
 
   function approveProposedCases(appId, sessionId, input = {}) {
@@ -349,23 +368,23 @@ Return only JSON:
     return { session: updated, reply: confirmation };
   }
 
-  async function analyze(appId, sessionId) {
-    const session = repository.getSession(appId, sessionId);
-    if (!session) throw new Error('Feature test session not found.');
-    if (session.title.trim().length < 4 || /^untitled\b/i.test(session.title)) {
-      return repository.updateSession(appId, sessionId, {
+  async function analyzeOwner(appId, owner, kind = 'session') {
+    if (owner.title.trim().length < 4 || /^untitled\b/i.test(owner.title)) {
+      if (kind === 'intake') return repository.updateIntake(appId, owner.id, { status: 'collecting_context' });
+      return repository.updateSession(appId, owner.id, {
         analysisStatus: 'needs_clarification',
         clarificationQuestions: ['Give this test design a meaningful title before analysis.'],
       });
     }
-    if (session.goal.trim().length < 12) {
-      return repository.updateSession(appId, sessionId, {
+    if (owner.goal.trim().length < 12) {
+      if (kind === 'intake') return repository.updateIntake(appId, owner.id, { status: 'collecting_context' });
+      return repository.updateSession(appId, owner.id, {
         analysisStatus: 'needs_clarification',
         clarificationQuestions: ['Add a meaningful testing goal describing the user behavior and expected outcome.'],
       });
     }
 
-    const { sourceSummaries, inputHash } = buildSourceAnalysis(repository, appId, session);
+    const { sourceSummaries, inputHash } = buildSourceAnalysis(repository, appId, owner);
     const baseAnalysis = {
       id: crypto.randomUUID(),
       status: 'analyzing',
@@ -376,12 +395,12 @@ Return only JSON:
       riskCounts: riskCounts([]),
       error: null,
     };
-    storeAnalysis(appId, sessionId, baseAnalysis);
+    storeAnalysis(appId, owner.id, baseAnalysis, kind === 'intake' ? { status: 'analyzing' } : {}, kind);
 
     const prompt = `You are a senior QA requirement analyst. Identify only ambiguities or missing decisions that could make UI test expectations unreliable.
 
-Feature goal: ${session.goal}
-Feature: ${session.featureTarget?.id || session.featureTarget?.name || 'New feature'}
+Feature goal: ${owner.goal}
+Feature: ${owner.featureTarget?.id || owner.featureTarget?.name || 'New feature'}
 
 Structured sources:
 ${sourceSummaries.map(sourceSummaryForPrompt).join('\n\n')}
@@ -420,13 +439,29 @@ Return only JSON:
         gaps,
         analyzedAt: new Date().toISOString(),
       };
-      storeAnalysis(appId, sessionId, analysis);
-      if (awaiting) return appendAnalysisMessage(appId, sessionId, analysis);
-      return await generateCases(appId, repository.getSession(appId, sessionId), analysis);
+      storeAnalysis(appId, owner.id, analysis, kind === 'intake'
+        ? { status: awaiting ? 'awaiting_answers' : 'generating_cases' }
+        : {}, kind);
+      if (awaiting) return appendAnalysisMessage(appId, owner.id, analysis, [], kind);
+      const currentOwner = kind === 'intake'
+        ? repository.getIntake(appId, owner.id)
+        : repository.getSession(appId, owner.id);
+      return await generateCases(appId, currentOwner, analysis, kind);
     } catch (error) {
       const failed = { ...baseAnalysis, status: 'failed', analyzedAt: new Date().toISOString(), error: error.message };
-      return storeAnalysis(appId, sessionId, failed);
+      return storeAnalysis(appId, owner.id, failed, kind === 'intake' ? { status: 'failed' } : {}, kind);
     }
+  }
+
+  async function analyze(appId, sessionId) {
+    const session = repository.getSession(appId, sessionId);
+    if (!session) throw new Error('Feature test session not found.');
+    return analyzeOwner(appId, session, 'session');
+  }
+
+  async function analyzeIntake(appId, intakeId) {
+    const intake = repository.assertIntakeMutable(appId, intakeId);
+    return analyzeOwner(appId, intake, 'intake');
   }
 
   async function resolveGap(appId, sessionId, input = {}) {
@@ -459,6 +494,99 @@ Return only JSON:
         error: error.message,
       });
     }
+  }
+
+  async function resolveIntakeGap(appId, intakeId, input = {}) {
+    let intake = repository.assertIntakeMutable(appId, intakeId);
+    const analysis = intake.analysis;
+    if (intake.status !== 'awaiting_answers' || !analysis?.id || analysis.id !== input.analysisId) {
+      throw new Error('This intake question is no longer current.');
+    }
+    const gap = analysis.gaps.find(candidate => candidate.id === input.gapId);
+    if (!gap || gap.id !== intake.activeQuestionGapId) throw new Error('Answer the active requirement question first.');
+    if (gap.selectedOptionId) throw new Error('This requirement question has already been answered.');
+
+    let optionId = String(input.optionId || '').trim();
+    let options = gap.options;
+    if (optionId) {
+      if (!options.some(option => option.id === optionId)) throw new Error('Select one of the provided requirement resolutions.');
+    } else {
+      const customResolution = String(input.customResolution || '').trim().slice(0, 1000);
+      if (customResolution.length < 4) throw new Error('Provide a specific custom resolution.');
+      optionId = `custom_${crypto.createHash('sha256').update(customResolution).digest('hex').slice(0, 10)}`;
+      options = [...options, {
+        id: optionId,
+        label: 'QA supplied resolution',
+        resolution: customResolution,
+        custom: true,
+      }];
+    }
+
+    const selectedOption = options.find(option => option.id === optionId);
+    const gaps = analysis.gaps.map(candidate => candidate.id === gap.id
+      ? { ...candidate, options, selectedOptionId: optionId }
+      : candidate);
+    const unresolved = gaps.find(candidate => candidate.blocking && !candidate.selectedOptionId);
+    const updatedAnalysis = {
+      ...analysis,
+      gaps,
+      status: unresolved ? 'awaiting_gap_resolution' : 'generating_cases',
+      error: null,
+    };
+    repository.updateIntake(appId, intakeId, {
+      analysis: updatedAnalysis,
+      status: unresolved ? 'awaiting_answers' : 'generating_cases',
+      activeQuestionGapId: unresolved?.id || null,
+    });
+    intake = repository.addIntakeConversation(appId, intakeId, 'user', {
+      kind: 'gap_answer',
+      text: selectedOption.resolution,
+      structured: {
+        analysisId: analysis.id,
+        gapId: gap.id,
+        optionId,
+        label: selectedOption.label,
+      },
+    });
+    if (unresolved) return intake;
+    try {
+      return await generateCases(appId, intake, updatedAnalysis, 'intake');
+    } catch (error) {
+      return storeAnalysis(appId, intakeId, {
+        ...updatedAnalysis,
+        status: 'failed',
+        analyzedAt: new Date().toISOString(),
+        error: error.message,
+      }, { status: 'failed' }, 'intake');
+    }
+  }
+
+  function updateIntakeCases(appId, intakeId, input = {}) {
+    const intake = repository.assertIntakeMutable(appId, intakeId);
+    if (intake.status !== 'reviewing_cases' || intake.analysis?.status !== 'ready') {
+      throw new Error('Proposed cases are not ready for editing.');
+    }
+    if (input.analysisId !== intake.analysis.id || Number(input.proposalRevision) !== intake.proposalRevision) {
+      throw new Error('The proposed cases changed. Review the latest revision.');
+    }
+    const normalized = normalizeCases(input.cases).map((testCase, index) => ({
+      ...testCase,
+      selected: input.cases[index]?.selected !== false,
+    }));
+    const proposalRevision = intake.proposalRevision + 1;
+    const analysis = {
+      ...intake.analysis,
+      proposedCases: normalized,
+      riskCounts: riskCounts(normalized),
+      proposalStatus: 'pending',
+      approvedAt: null,
+    };
+    return repository.updateIntake(appId, intakeId, {
+      analysis,
+      proposedCases: normalized,
+      selectedCaseIds: normalized.filter(testCase => testCase.selected).map(testCase => testCase.id),
+      proposalRevision,
+    });
   }
 
   async function collectSessionContext(appId, session, text) {
@@ -542,12 +670,22 @@ Return only:
   }
 
   async function chatIntake(appId, intakeId, text, options = {}) {
-    let intake = repository.getIntake(appId, intakeId);
-    if (!intake) throw new Error('Test design intake not found.');
+    let intake = repository.assertIntakeMutable(appId, intakeId);
+    if (intake.status === 'awaiting_answers') {
+      throw new Error('Answer the active requirement question before continuing the conversation.');
+    }
     intake = repository.addIntakeConversation(appId, intakeId, 'user', {
       id: options.messageId,
       text,
     });
+    if (intake.status === 'reviewing_cases' && looksLikeCaseModification(text)) {
+      return caseModificationService.modifyIntake(appId, intakeId, text);
+    }
+    if (intake.status === 'reviewing_cases' && !looksLikeRequirementContext(text)) {
+      const reply = 'Review or refine the proposed cases, then use “Approve & create Test Design” when the selected coverage is final.';
+      intake = repository.addIntakeConversation(appId, intakeId, 'agent', reply);
+      return { intake, reply, contextPatch: null, readyForCreation: false };
+    }
     const features = repository.getLibrary(appId).features || [];
     const prompt = `Extract only Test Design context explicitly stated by the QA. Return JSON only.
 
@@ -599,32 +737,63 @@ Return only:
       }
     }
 
-    if (patch) intake = repository.updateIntake(appId, intakeId, patch);
-    const readyForCreation = intake.title.length >= 4 && intake.goal.length >= 12;
+    if (patch) {
+      intake = repository.updateIntake(appId, intakeId, {
+        ...patch,
+        status: 'collecting_context',
+        analysis: {
+          id: null,
+          status: 'not_started',
+          inputHash: null,
+          analyzedAt: null,
+          sourceSummaries: [],
+          gaps: [],
+          riskCounts: riskCounts([]),
+          proposedCases: [],
+          proposalStatus: null,
+          approvedAt: null,
+          error: null,
+        },
+        proposedCases: [],
+        selectedCaseIds: [],
+        activeQuestionGapId: null,
+      });
+    }
+    const contextReady = intake.title.length >= 4 && intake.goal.length >= 12;
+    if (contextReady) {
+      const analyzed = await analyzeIntake(appId, intakeId);
+      const latestAgent = [...(analyzed.conversation || [])].reverse().find(message => message.role === 'agent');
+      return {
+        intake: analyzed,
+        reply: latestAgent?.text || (analyzed.status === 'failed'
+          ? 'I could not complete grounded source analysis. Review the error and retry.'
+          : 'I analyzed the supplied context.'),
+        contextPatch: patch,
+        readyForCreation: false,
+      };
+    }
     const sourceCount = repository.listArtifacts(appId, intakeId).length;
     let reply;
     if (!patch) {
       reply = intake.title.length < 4
         ? 'What feature or product change are you testing?'
         : 'What user behavior and observable outcome should QA verify?';
-    } else if (!readyForCreation) {
+    } else {
       reply = intake.title.length < 4
         ? 'I saved the testing goal. What concise name should identify this test design?'
         : 'I saved the feature context. What user behavior and observable outcome should QA verify?';
-    } else {
-      reply = `I have enough context to create "${intake.title}"${sourceCount ? ` with ${sourceCount} attached source${sourceCount === 1 ? '' : 's'}` : ''}. Review the summary and create the Test Design when it is correct.`;
     }
     intake = repository.addIntakeConversation(appId, intakeId, 'agent', {
       kind: 'intake_update',
       text: reply,
       structured: {
         contextPatch: patch,
-        readyForCreation,
+        readyForCreation: false,
         sourceCount,
         fallback: patch ? null : lastError?.message || null,
       },
     });
-    return { intake, reply, contextPatch: patch, readyForCreation };
+    return { intake, reply, contextPatch: patch, readyForCreation: false };
   }
 
   async function chat(appId, sessionId, text, options = {}) {
@@ -669,13 +838,31 @@ Respond in no more than 120 words.`;
     return { session, reply };
   }
 
+  function undoIntakeChange(appId, intakeId, changeId) {
+    return caseModificationService.undoIntake(appId, intakeId, changeId);
+  }
+
+  function approveIntake(appId, intakeId, input = {}) {
+    return repository.approveIntake(appId, intakeId, input);
+  }
+
+  function supersedeIntake(appId, intakeId, reason = 'context_changed') {
+    return repository.supersedeIntake(appId, intakeId, reason);
+  }
+
   return {
     analyze,
+    analyzeIntake,
+    approveIntake,
     approveProposedCases,
     chat,
     chatIntake,
     getContext,
     resolveGap,
+    resolveIntakeGap,
+    supersedeIntake,
+    undoIntakeChange,
     undoCaseChange: caseModificationService.undo,
+    updateIntakeCases,
   };
 }

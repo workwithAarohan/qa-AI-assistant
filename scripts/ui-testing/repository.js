@@ -7,6 +7,18 @@ import { validatePlan } from '../validator.js';
 const SCHEMA_VERSION = 1;
 const CASE_STATUSES = new Set(['draft', 'verified', 'review_required']);
 const SESSION_STATUSES = new Set(['active', 'completed', 'archived']);
+const INTAKE_STATUSES = new Set([
+  'collecting_context',
+  'analyzing',
+  'awaiting_answers',
+  'generating_cases',
+  'reviewing_cases',
+  'converting',
+  'converted',
+  'superseded',
+  'failed',
+]);
+const TERMINAL_INTAKE_STATUSES = new Set(['converted', 'superseded']);
 
 function safeId(value, fallback = 'item') {
   return String(value || fallback).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || fallback;
@@ -66,13 +78,31 @@ function normalizeSession(session) {
 
 function normalizeIntake(intake) {
   if (!intake) return null;
+  const storedAnalysis = intake.analysis || {};
+  const analysis = { ...emptyAnalysis(), ...storedAnalysis };
+  analysis.proposedCases = Array.isArray(storedAnalysis.proposedCases)
+    ? storedAnalysis.proposedCases.map(normalizeDraftCase)
+    : [];
   return {
     ...intake,
+    status: INTAKE_STATUSES.has(intake.status) ? intake.status : 'collecting_context',
     title: String(intake.title || '').trim(),
     goal: String(intake.goal || '').trim(),
     featureTarget: intake.featureTarget || { mode: 'new', name: '' },
     artifactIds: Array.isArray(intake.artifactIds) ? intake.artifactIds : [],
     conversation: Array.isArray(intake.conversation) ? intake.conversation : [],
+    analysis,
+    proposedCases: Array.isArray(intake.proposedCases)
+      ? intake.proposedCases.map(normalizeDraftCase)
+      : analysis.proposedCases,
+    proposalRevision: Number(intake.proposalRevision) || 0,
+    selectedCaseIds: Array.isArray(intake.selectedCaseIds) ? intake.selectedCaseIds.map(String) : [],
+    caseChangeHistory: Array.isArray(intake.caseChangeHistory) ? intake.caseChangeHistory.slice(-10) : [],
+    pendingCaseInstruction: intake.pendingCaseInstruction || null,
+    activeQuestionGapId: intake.activeQuestionGapId || null,
+    convertedSessionId: intake.convertedSessionId || null,
+    supersededAt: intake.supersededAt || null,
+    supersededReason: intake.supersededReason || null,
   };
 }
 
@@ -435,12 +465,22 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const intake = {
       id: crypto.randomUUID(),
       appId,
-      status: 'collecting',
+      status: 'collecting_context',
       title: '',
       goal: '',
       featureTarget: { mode: 'new', name: '' },
       artifactIds: [],
       conversation: [],
+      analysis: emptyAnalysis(),
+      proposedCases: [],
+      proposalRevision: 0,
+      selectedCaseIds: [],
+      caseChangeHistory: [],
+      pendingCaseInstruction: null,
+      activeQuestionGapId: null,
+      convertedSessionId: null,
+      supersededAt: null,
+      supersededReason: null,
       createdAt,
       updatedAt: createdAt,
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
@@ -454,10 +494,32 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return normalizeIntake(readDocument(appId, 'intakes').intakes.find(intake => intake.id === intakeId) || null);
   }
 
-  function updateIntake(appId, intakeId, changes = {}) {
+  function intakeExpired(intake) {
+    return !!intake?.expiresAt && Date.parse(intake.expiresAt) <= Date.now();
+  }
+
+  function assertIntakeMutable(appId, intakeId) {
+    const intake = getIntake(appId, intakeId);
+    if (!intake) throw new Error('Test design intake not found.');
+    if (intakeExpired(intake)) throw new Error('This Test Design intake has expired.');
+    if (TERMINAL_INTAKE_STATUSES.has(intake.status)) {
+      throw new Error(`This Test Design intake is ${intake.status} and can no longer be changed.`);
+    }
+    if (intake.status === 'converting') throw new Error('This Test Design is already being created.');
+    return intake;
+  }
+
+  function updateIntake(appId, intakeId, changes = {}, { allowTerminal = false } = {}) {
     const intakes = readDocument(appId, 'intakes');
     const intake = intakes.intakes.find(item => item.id === intakeId);
     if (!intake) throw new Error('Test design intake not found.');
+    if (!allowTerminal) {
+      if (intakeExpired(intake)) throw new Error('This Test Design intake has expired.');
+      if (TERMINAL_INTAKE_STATUSES.has(intake.status) || intake.status === 'converting') {
+        throw new Error(`This Test Design intake is ${intake.status} and can no longer be changed.`);
+      }
+    }
+    if (changes.status !== undefined && !INTAKE_STATUSES.has(changes.status)) throw new Error('Invalid Test Design intake status.');
     if (changes.title !== undefined) intake.title = String(changes.title).trim().slice(0, 100);
     if (changes.goal !== undefined) intake.goal = String(changes.goal).trim().slice(0, 2000);
     if (changes.featureId !== undefined || changes.featureName !== undefined) {
@@ -465,7 +527,11 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         ? { mode: 'existing', id: safeId(changes.featureId) }
         : { mode: 'new', name: String(changes.featureName || intake.title).trim().slice(0, 80) };
     }
-    for (const key of ['status', 'artifactIds', 'conversation', 'expiresAt']) {
+    for (const key of [
+      'status', 'artifactIds', 'conversation', 'expiresAt', 'analysis', 'proposedCases', 'proposalRevision',
+      'selectedCaseIds', 'caseChangeHistory', 'pendingCaseInstruction', 'activeQuestionGapId',
+      'convertedSessionId', 'supersededAt', 'supersededReason',
+    ]) {
       if (changes[key] !== undefined) intake[key] = clone(changes[key]);
     }
     intake.updatedAt = now();
@@ -474,8 +540,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   function addIntakeConversation(appId, intakeId, role, input) {
-    const intake = getIntake(appId, intakeId);
-    if (!intake) throw new Error('Test design intake not found.');
+    const intake = assertIntakeMutable(appId, intakeId);
     const message = typeof input === 'object' && input
       ? {
           id: input.id || crypto.randomUUID(),
@@ -489,6 +554,18 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return updateIntake(appId, intakeId, {
       conversation: [...intake.conversation, message].slice(-100),
     });
+  }
+
+  function supersedeIntake(appId, intakeId, reason = 'context_changed') {
+    const intake = getIntake(appId, intakeId);
+    if (!intake) return null;
+    if (intake.status === 'converted' || intake.status === 'superseded') return intake;
+    return updateIntake(appId, intakeId, {
+      status: 'superseded',
+      supersededAt: now(),
+      supersededReason: String(reason || 'context_changed').slice(0, 80),
+      activeQuestionGapId: null,
+    }, { allowTerminal: true });
   }
 
   function deleteIntake(appId, intakeId, { preserveArtifacts = false } = {}) {
@@ -513,9 +590,17 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   function convertIntake(appId, intakeId) {
     const intake = getIntake(appId, intakeId);
     if (!intake) throw new Error('Test design intake not found.');
+    if (intake.status === 'converted' && intake.convertedSessionId) {
+      const existing = getSession(appId, intake.convertedSessionId);
+      if (existing) return existing;
+    }
+    if (intake.analysis?.proposalStatus !== 'approved' || !intake.proposedCases.length) {
+      throw new Error('Finalize and approve the proposed test cases before creating the Test Design.');
+    }
     if (intake.title.length < 4 || intake.goal.length < 12) {
       throw new Error('A meaningful title and testing goal are required before creating the test design.');
     }
+    updateIntake(appId, intakeId, { status: 'converting' }, { allowTerminal: true });
     const input = {
       title: intake.title,
       goal: intake.goal,
@@ -523,29 +608,94 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         ? { featureId: intake.featureTarget.id }
         : { featureName: intake.featureTarget?.name || intake.title }),
     };
-    let session = createSession(appId, input);
-    const artifacts = readDocument(appId, 'artifacts');
-    const ownedArtifacts = artifacts.artifacts.filter(artifact => artifact.sessionId === intakeId);
+    let session = null;
+    const artifactSnapshot = readDocument(appId, 'artifacts');
     const artifactRoot = path.resolve(appDir(appId), 'artifacts');
     const oldDir = path.resolve(artifactRoot, safeId(intakeId));
-    const newDir = path.resolve(artifactRoot, safeId(session.id));
-    if (oldDir.startsWith(`${artifactRoot}${path.sep}`) && newDir.startsWith(`${artifactRoot}${path.sep}`) && fs.existsSync(oldDir)) {
-      fs.renameSync(oldDir, newDir);
+    let newDir = null;
+    try {
+      session = createSession(appId, input);
+      const artifacts = readDocument(appId, 'artifacts');
+      const ownedArtifacts = artifacts.artifacts.filter(artifact => artifact.sessionId === intakeId);
+      newDir = path.resolve(artifactRoot, safeId(session.id));
+      if (oldDir.startsWith(`${artifactRoot}${path.sep}`) && newDir.startsWith(`${artifactRoot}${path.sep}`) && fs.existsSync(oldDir)) {
+        fs.renameSync(oldDir, newDir);
+      }
+      const oldPrefix = path.join('artifacts', safeId(intakeId));
+      const newPrefix = path.join('artifacts', safeId(session.id));
+      for (const artifact of ownedArtifacts) {
+        artifact.sessionId = session.id;
+        if (artifact.storagePath) artifact.storagePath = artifact.storagePath.replace(oldPrefix, newPrefix);
+        if (artifact.extractedTextPath) artifact.extractedTextPath = artifact.extractedTextPath.replace(oldPrefix, newPrefix);
+      }
+      if (ownedArtifacts.length) writeDocument(appId, 'artifacts', artifacts);
+      session = updateSession(appId, session.id, {
+        artifactIds: ownedArtifacts.map(artifact => artifact.id),
+        conversation: intake.conversation,
+        analysis: intake.analysis,
+        analysisStatus: 'ready',
+        draftCases: intake.proposedCases,
+        caseRevision: intake.proposalRevision,
+      });
+      updateIntake(appId, intakeId, {
+        status: 'converted',
+        convertedSessionId: session.id,
+        activeQuestionGapId: null,
+      }, { allowTerminal: true });
+      return session;
+    } catch (error) {
+      if (session) {
+        try {
+          if (newDir?.startsWith(`${artifactRoot}${path.sep}`)
+            && oldDir.startsWith(`${artifactRoot}${path.sep}`)
+            && fs.existsSync(newDir)
+            && !fs.existsSync(oldDir)) {
+            fs.renameSync(newDir, oldDir);
+          }
+        } catch {}
+        writeDocument(appId, 'artifacts', artifactSnapshot);
+        deleteSession(appId, session.id);
+        writeDocument(appId, 'artifacts', artifactSnapshot);
+      }
+      updateIntake(appId, intakeId, { status: 'failed' }, { allowTerminal: true });
+      throw error;
     }
-    const oldPrefix = path.join('artifacts', safeId(intakeId));
-    const newPrefix = path.join('artifacts', safeId(session.id));
-    for (const artifact of ownedArtifacts) {
-      artifact.sessionId = session.id;
-      if (artifact.storagePath) artifact.storagePath = artifact.storagePath.replace(oldPrefix, newPrefix);
-      if (artifact.extractedTextPath) artifact.extractedTextPath = artifact.extractedTextPath.replace(oldPrefix, newPrefix);
+  }
+
+  function approveIntake(appId, intakeId, input = {}) {
+    const intake = getIntake(appId, intakeId);
+    if (!intake) throw new Error('Test design intake not found.');
+    if (intake.status === 'converted' && intake.convertedSessionId) return convertIntake(appId, intakeId);
+    assertIntakeMutable(appId, intakeId);
+    if (intake.status !== 'reviewing_cases' || intake.analysis?.status !== 'ready') {
+      throw new Error('Review the latest proposed test cases before creating the Test Design.');
     }
-    if (ownedArtifacts.length) writeDocument(appId, 'artifacts', artifacts);
-    session = updateSession(appId, session.id, {
-      artifactIds: ownedArtifacts.map(artifact => artifact.id),
-      conversation: intake.conversation,
+    if (input.analysisId !== intake.analysis.id) throw new Error('These proposed cases are no longer current.');
+    if (Number(input.proposalRevision) !== intake.proposalRevision) throw new Error('The proposed cases changed. Review the latest revision before approval.');
+    const requestedIds = Array.isArray(input.caseIds) && input.caseIds.length
+      ? input.caseIds.map(String)
+      : intake.selectedCaseIds;
+    const selectedIds = new Set(requestedIds);
+    const selectedCases = intake.proposedCases.filter(testCase => selectedIds.has(testCase.id));
+    if (!selectedCases.length) throw new Error('Select at least one proposed test case.');
+    if (selectedCases.length !== selectedIds.size) throw new Error('One or more selected test cases are stale.');
+    const approvedAt = now();
+    const approvedAnalysis = {
+      ...intake.analysis,
+      proposedCases: selectedCases,
+      riskCounts: Object.fromEntries(['critical', 'high', 'medium', 'low'].map(priority => [
+        priority,
+        selectedCases.filter(testCase => testCase.priority === priority).length,
+      ])),
+      proposalStatus: 'approved',
+      approvedAt,
+    };
+    updateIntake(appId, intakeId, {
+      analysis: approvedAnalysis,
+      proposedCases: selectedCases,
+      selectedCaseIds: selectedCases.map(testCase => testCase.id),
     });
-    deleteIntake(appId, intakeId, { preserveArtifacts: true });
-    return session;
+    return convertIntake(appId, intakeId);
   }
 
   function listSessions(appId, status = null) {
@@ -656,7 +806,14 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     } else {
       const intake = getIntake(appId, sessionId);
       if (!intake) throw new Error('Artifact owner not found.');
-      updateIntake(appId, sessionId, { artifactIds: [...intake.artifactIds, artifact.id] });
+      updateIntake(appId, sessionId, {
+        artifactIds: [...intake.artifactIds, artifact.id],
+        status: 'collecting_context',
+        analysis: emptyAnalysis(),
+        proposedCases: [],
+        selectedCaseIds: [],
+        activeQuestionGapId: null,
+      });
     }
     return clone(artifact);
   }
@@ -684,7 +841,14 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         planId: null,
       });
     } else {
-      updateIntake(appId, sessionId, { artifactIds: intake.artifactIds.filter(id => id !== artifact.id) });
+      updateIntake(appId, sessionId, {
+        artifactIds: intake.artifactIds.filter(id => id !== artifact.id),
+        status: 'collecting_context',
+        analysis: emptyAnalysis(),
+        proposedCases: [],
+        selectedCaseIds: [],
+        activeQuestionGapId: null,
+      });
     }
 
     const artifactRoot = path.resolve(appDir(appId), 'artifacts');
@@ -837,6 +1001,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
 
   return {
     approveHealedSteps,
+    approveIntake,
     addArtifact,
     addConversation,
     addIntakeConversation,
@@ -864,11 +1029,13 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     removeArtifact,
     reorderPlan,
     setDraftCases,
+    supersedeIntake,
     updatePlan,
     updateSession,
     updateIntake,
+    assertIntakeMutable,
     updateTestCaseReadiness,
   };
 }
 
-export { CASE_STATUSES, SESSION_STATUSES, emptyAnalysis, normalizeDraftCase, safeId };
+export { CASE_STATUSES, SESSION_STATUSES, INTAKE_STATUSES, emptyAnalysis, normalizeDraftCase, safeId };

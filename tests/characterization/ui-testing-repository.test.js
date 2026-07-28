@@ -24,6 +24,38 @@ function fixture() {
   return { root, repository, app, docs };
 }
 
+function stageIntakeProposal(repository, appId, intakeId, cases = [{
+  id: 'successful_invitation',
+  title: 'Successful invitation',
+  objective: 'Verify a valid invitation is accepted.',
+  expectedResults: ['The invitation appears in the pending member list.'],
+  preconditions: [],
+  dependencies: [],
+  priority: 'critical',
+  selected: true,
+}]) {
+  const analysis = {
+    id: 'analysis-1',
+    status: 'ready',
+    inputHash: 'fixture',
+    analyzedAt: new Date().toISOString(),
+    sourceSummaries: [],
+    gaps: [],
+    riskCounts: { critical: cases.length, high: 0, medium: 0, low: 0 },
+    proposedCases: cases,
+    proposalStatus: 'pending',
+    approvedAt: null,
+    error: null,
+  };
+  return repository.updateIntake(appId, intakeId, {
+    status: 'reviewing_cases',
+    analysis,
+    proposedCases: cases,
+    selectedCaseIds: cases.map(testCase => testCase.id),
+    proposalRevision: 1,
+  });
+}
+
 test('UI library migration is idempotent and cached steps do not imply verification', t => {
   const { root, repository, app, docs } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -91,7 +123,7 @@ test('chat-led feature sessions can start as drafts and receive structured conte
   assert.equal(updated.targetUrl, undefined);
 });
 
-test('provisional design intake stays out of the session list until conversion', t => {
+test('provisional design intake stays out of the session list until final approval', t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const intake = repository.createIntake('testapp');
@@ -102,12 +134,19 @@ test('provisional design intake stays out of the session list until conversion',
   });
   repository.addIntakeConversation('testapp', intake.id, 'user', 'Test successful team invitations.');
   assert.equal(repository.listSessions('testapp').length, 0);
+  assert.throws(() => repository.convertIntake('testapp', intake.id), /Finalize and approve/);
 
-  const session = repository.convertIntake('testapp', intake.id);
+  stageIntakeProposal(repository, 'testapp', intake.id);
+  const approval = { analysisId: 'analysis-1', proposalRevision: 1, caseIds: ['successful_invitation'] };
+  const session = repository.approveIntake('testapp', intake.id, approval);
+  const duplicate = repository.approveIntake('testapp', intake.id, approval);
   assert.equal(repository.listSessions('testapp').length, 1);
   assert.equal(session.title, 'Team invitations');
   assert.equal(session.conversation.length, 1);
-  assert.equal(repository.getIntake('testapp', intake.id), null);
+  assert.equal(session.draftCases.length, 1);
+  assert.equal(duplicate.id, session.id);
+  assert.equal(repository.getIntake('testapp', intake.id).status, 'converted');
+  assert.equal(repository.getIntake('testapp', intake.id).convertedSessionId, session.id);
 });
 
 test('intake conversion transfers private artifacts to the canonical session', async t => {
@@ -132,7 +171,12 @@ test('intake conversion transfers private artifacts to the canonical session', a
   const intakePath = path.join(repository.appDir('testapp'), artifact.storagePath);
   assert.equal(fs.existsSync(intakePath), true);
 
-  const session = repository.convertIntake('testapp', intake.id);
+  stageIntakeProposal(repository, 'testapp', intake.id);
+  const session = repository.approveIntake('testapp', intake.id, {
+    analysisId: 'analysis-1',
+    proposalRevision: 1,
+    caseIds: ['successful_invitation'],
+  });
   const transferred = repository.listArtifacts('testapp', session.id);
   assert.equal(transferred.length, 1);
   assert.equal(transferred[0].sessionId, session.id);
@@ -141,19 +185,32 @@ test('intake conversion transfers private artifacts to the canonical session', a
   assert.equal(fs.existsSync(path.join(repository.appDir('testapp'), transferred[0].storagePath)), true);
 });
 
-test('intake chat collects context without creating a canonical session', async t => {
+test('intake chat analyzes context and proposes cases without creating a canonical session', async t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const intake = repository.createIntake('testapp');
-  const service = createFeatureSessionService({
-    repository,
-    generate: async () => ({ response: { text: () => JSON.stringify({
+  const responses = [
+    {
       contextPatch: {
         title: 'Team invitations',
         goal: 'Verify that a successful invite appears in the pending member list.',
         featureName: 'Team invitations',
       },
-    }) } }),
+    },
+    { gaps: [] },
+    {
+      testCases: [{
+        id: 'successful_invitation',
+        title: 'Successful invitation',
+        objective: 'Verify a successful invite appears in the pending member list.',
+        expectedResults: ['The pending member list contains the invitation.'],
+        priority: 'critical',
+      }],
+    },
+  ];
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify(responses.shift() || {}) } }),
   });
 
   const result = await service.chatIntake(
@@ -161,10 +218,12 @@ test('intake chat collects context without creating a canonical session', async 
     intake.id,
     'Test team invitations and verify that a successful invite appears in the pending member list.',
   );
-  assert.equal(result.readyForCreation, true);
+  assert.equal(result.readyForCreation, false);
   assert.equal(result.intake.title, 'Team invitations');
+  assert.equal(result.intake.status, 'reviewing_cases');
+  assert.equal(result.intake.proposedCases.length, 1);
   assert.equal(repository.listSessions('testapp').length, 0);
-  assert.match(result.reply, /create "Team invitations"/i);
+  assert.match(result.reply, /prepared 1 risk-ranked test case/i);
 });
 
 test('feature session navigation remains inside the active application origin', () => {
@@ -452,6 +511,96 @@ test('blocking requirement gaps prevent generation until a validated resolution 
   assert.equal(ready.analysis.proposedCases.length, 1);
   assert.equal(ready.analysis.riskCounts.high, 1);
   assert.equal(calls, 2);
+});
+
+test('design intake resolves blocking gaps sequentially and rejects stale proposal edits', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Team invitations',
+    goal: 'Verify invitation validation and the observable pending-member outcome.',
+    featureName: 'Team invitations',
+  });
+  const responses = [
+    { gaps: [
+      {
+        id: 'duplicate_rule',
+        statement: 'Duplicate invitation behavior is unspecified.',
+        impact: 'A repeated email needs a deterministic expected outcome.',
+        classification: 'business_rule',
+        blocking: true,
+        options: [
+          { id: 'reject', label: 'Reject duplicate', resolution: 'Show an error and create no row.' },
+          { id: 'replace', label: 'Replace invitation', resolution: 'Replace the existing pending invitation.' },
+        ],
+      },
+      {
+        id: 'success_message',
+        statement: 'The successful confirmation is unspecified.',
+        impact: 'The success assertion needs an observable message or row.',
+        classification: 'expected_outcome',
+        blocking: true,
+        options: [
+          { id: 'row_only', label: 'Pending row only', resolution: 'Show the invitation in the pending list.' },
+          { id: 'message_only', label: 'Message only', resolution: 'Show a success confirmation.' },
+        ],
+      },
+    ] },
+    { testCases: [{
+      id: 'invite_success',
+      title: 'Invite a teammate',
+      objective: 'Verify a valid invitation.',
+      expectedResults: ['The invitation is visible in the pending list.'],
+      priority: 'critical',
+    }] },
+  ];
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify(responses.shift() || {}) } }),
+  });
+
+  const awaiting = await service.analyzeIntake('testapp', intake.id);
+  assert.equal(awaiting.status, 'awaiting_answers');
+  assert.equal(awaiting.activeQuestionGapId, 'duplicate_rule');
+  await assert.rejects(
+    () => service.chatIntake('testapp', intake.id, 'Continue anyway.'),
+    /active requirement question/,
+  );
+
+  const second = await service.resolveIntakeGap('testapp', intake.id, {
+    analysisId: awaiting.analysis.id,
+    gapId: 'duplicate_rule',
+    optionId: 'reject',
+  });
+  assert.equal(second.activeQuestionGapId, 'success_message');
+  assert.equal(second.proposedCases.length, 0);
+
+  const ready = await service.resolveIntakeGap('testapp', intake.id, {
+    analysisId: awaiting.analysis.id,
+    gapId: 'success_message',
+    customResolution: 'Show the invitation in the pending list and display a confirmation banner.',
+  });
+  assert.equal(ready.status, 'reviewing_cases');
+  assert.equal(ready.proposedCases.length, 1);
+  assert.equal(ready.proposalRevision, 1);
+  assert.throws(() => service.updateIntakeCases('testapp', intake.id, {
+    analysisId: ready.analysis.id,
+    proposalRevision: 0,
+    cases: ready.proposedCases,
+  }), /changed/);
+
+  const superseded = service.supersedeIntake('testapp', intake.id, 'new_intake_started');
+  assert.equal(superseded.status, 'superseded');
+  assert.throws(() => service.updateIntakeCases('testapp', intake.id, {
+    analysisId: ready.analysis.id,
+    proposalRevision: 1,
+    cases: ready.proposedCases,
+  }), /superseded/);
+  repository.updateIntake('testapp', intake.id, {
+    expiresAt: new Date(Date.now() - 1000).toISOString(),
+  }, { allowTerminal: true });
+  assert.throws(() => repository.assertIntakeMutable('testapp', intake.id), /expired/);
 });
 
 test('invalid gap classifications and case risk values receive one corrective retry', async t => {

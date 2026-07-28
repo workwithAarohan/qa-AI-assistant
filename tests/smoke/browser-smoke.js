@@ -1,7 +1,9 @@
 import { chromium } from 'playwright';
+import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
 
 const baseUrl = process.env.TEST_BASE_URL || 'http://localhost:4000';
 const browser = await chromium.launch({ headless: true });
+const smokeRepository = createUiTestRepository({ root: process.cwd() });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors = [];
 let smokeSessionId = null;
@@ -144,13 +146,9 @@ try {
     const viewport = messages?.getBoundingClientRect();
     return item && viewport && item.bottom > viewport.top && item.top < viewport.bottom;
   });
-  await page.waitForSelector('#session-chat-actions', { state: 'visible' });
-  if (!await page.locator('#session-chat-actions').isVisible()) {
-    const actionState = await page.locator('#session-chat-actions').evaluate(element => ({ display: getComputedStyle(element).display, height: element.getBoundingClientRect().height, panel: element.closest('#assistant-panel')?.className }));
-    throw new Error(`Feature Session chat does not expose attachment and analysis actions: ${JSON.stringify(actionState)}`);
-  }
+  if (!await page.locator('#session-chat-actions').isHidden()) throw new Error('Provisional intake still exposes the legacy action strip');
+  if (await page.locator('#chat-attach-btn').isDisabled()) throw new Error('Integrated intake attachment action is disabled');
   if (await page.locator('#new-session-dialog').count()) throw new Error('Feature Session still uses a creation dialog');
-  if (!await page.locator('#session-chat-actions [data-action="analyzeActiveFeatureSession"]').isHidden()) throw new Error('Analyze context is visible before a Test Design exists');
   await page.locator('#session-chat-files').setInputFiles({ name: 'smoke-requirements.txt', mimeType: 'text/plain', buffer: Buffer.from('The new feature must show an observable success confirmation after submission.') });
   await page.waitForSelector('.pending-chat-file', { state: 'visible' });
   await page.locator('#chat-input').fill('Browser smoke feature: verify that submission shows an observable success confirmation.');
@@ -160,25 +158,109 @@ try {
     if (!response.ok) return false;
     return (await response.json()).artifacts?.some(artifact => artifact.name === 'smoke-requirements.txt');
   }, smokeIntakeId);
-  await page.evaluate(async id => {
-    await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: 'Browser smoke feature',
-        goal: 'Verify the new browser smoke feature has an observable successful outcome.',
-        featureName: 'Browser smoke',
-      }),
-    });
-  }, smokeIntakeId);
+  await page.waitForFunction(() => document.querySelector('#status-label')?.textContent === 'idle');
+  smokeRepository.updateIntake('testapp', smokeIntakeId, {
+    status: 'awaiting_answers',
+    title: 'Browser smoke feature',
+    goal: 'Verify the new browser smoke feature has an observable successful outcome.',
+    featureName: 'Browser smoke',
+    activeQuestionGapId: 'confirmation_location',
+    analysis: {
+      id: 'browser-intake-analysis',
+      status: 'awaiting_gap_resolution',
+      inputHash: 'browser-intake',
+      analyzedAt: new Date().toISOString(),
+      sourceSummaries: [{
+        artifactId: null,
+        name: 'smoke-requirements.txt',
+        kind: 'txt',
+        extractionStatus: 'ready',
+        requirementStatements: ['The feature must show an observable success confirmation.'],
+        warnings: [],
+      }],
+      gaps: [{
+        id: 'confirmation_location',
+        statement: 'Where should the successful confirmation appear?',
+        impact: 'The browser assertion needs a deterministic visible target.',
+        classification: 'expected_outcome',
+        blocking: true,
+        options: [
+          { id: 'banner', label: 'Page banner', resolution: 'Display a success banner above the form.' },
+          { id: 'inline', label: 'Inline status', resolution: 'Display an inline status below the form.' },
+        ],
+        selectedOptionId: null,
+      }],
+      riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
+      proposedCases: [],
+      proposalStatus: null,
+      approvedAt: null,
+      error: null,
+    },
+  });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('.design-intake-review');
+  await page.waitForSelector('.intake-question');
+  const intakeAnalysisOrder = await page.evaluate(() => {
+    const source = document.querySelector('.intake-source-list')?.getBoundingClientRect();
+    const question = document.querySelector('.intake-question')?.getBoundingClientRect();
+    return source && question ? source.top < question.top : false;
+  });
+  if (!intakeAnalysisOrder) throw new Error('The source extraction summary is not shown before the active requirement gap');
+  if (!await page.locator('#chat-input').isDisabled() || !await page.locator('#send-btn').isDisabled() || !await page.locator('#chat-attach-btn').isDisabled()) {
+    throw new Error('Normal composer controls remain active during structured intake Q&A');
+  }
+  if (await page.locator('.intake-question-options > button').count() < 2 || !await page.locator('[data-intake-custom-resolution]').count()) {
+    throw new Error('The active requirement question does not provide concrete options and an Other answer');
+  }
+  const smokeCase = {
+    id: 'browser_smoke_success',
+    title: 'Submit the browser smoke feature',
+    objective: 'Verify a successful submission has an observable outcome.',
+    preconditions: [],
+    expectedResults: ['A success confirmation is visible after submission.'],
+    dependencies: [],
+    priority: 'critical',
+    selected: true,
+  };
+  smokeRepository.updateIntake('testapp', smokeIntakeId, {
+    status: 'reviewing_cases',
+    activeQuestionGapId: null,
+    proposalRevision: 1,
+    proposedCases: [smokeCase],
+    selectedCaseIds: [smokeCase.id],
+    analysis: {
+      id: 'browser-intake-analysis',
+      status: 'ready',
+      inputHash: 'browser-intake',
+      analyzedAt: new Date().toISOString(),
+      sourceSummaries: [{
+        artifactId: null,
+        name: 'smoke-requirements.txt',
+        kind: 'txt',
+        extractionStatus: 'ready',
+        requirementStatements: ['The feature must show an observable success confirmation.'],
+        warnings: [],
+      }],
+      gaps: [],
+      riskCounts: { critical: 1, high: 0, medium: 0, low: 0 },
+      proposedCases: [smokeCase],
+      proposalStatus: 'pending',
+      approvedAt: null,
+      error: null,
+    },
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-design-intake-case="browser_smoke_success"]');
   if (await page.locator('#session-context-form').count()) throw new Error('Ready intake rendered the Test Design form before approval');
   if (await page.locator('.session-list-item').count() !== sessionCountBeforeIntake) throw new Error('Ready intake appeared in the Test Design list before approval');
-  await page.locator('[data-action="confirmDesignIntake"]').click();
-  await page.waitForSelector('#session-context-form');
+  await page.locator('[data-ui-action="approve-design-intake"]').click();
+  await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="cases"]')?.classList.contains('active'));
   await page.waitForFunction(count => document.querySelectorAll('.session-list-item').length === count + 1, sessionCountBeforeIntake);
-  smokeIntakeId = null;
+  if (!await page.locator('.session-stage-strip [data-stage="cases"]').getAttribute('class').then(value => /active/.test(value || ''))) {
+    throw new Error('Approved intake did not open the canonical Test Design at Cases');
+  }
+  if (!await page.locator('.design-intake-created').count()) throw new Error('The completed approval action is not permanently labeled');
+  await page.locator('.session-stage-strip [data-stage="context"]').click();
+  await page.waitForSelector('#session-context-form');
   await page.waitForFunction(() => [...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'smoke-requirements.txt'));
   const contextActionAlignment = await page.evaluate(() => {
     const row = document.querySelector('.session-stage-actions')?.getBoundingClientRect();
@@ -325,12 +407,12 @@ try {
   await mobile.waitForSelector('.design-intake-placeholder', { state: 'attached' });
   await mobile.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
   if (!await mobile.locator('#assistant-panel').isVisible()) throw new Error('Creating a mobile Test Design did not open chat-first intake');
-  await mobile.waitForSelector('#session-chat-actions', { state: 'visible' });
   mobileSmokeIntakeId = await mobile.evaluate(() => sessionStorage.getItem('aegis.design-intake.testapp'));
   if (!mobileSmokeIntakeId) throw new Error('Mobile chat-first Test Design did not create a provisional intake');
   if (await mobile.locator('#session-context-form').count()) throw new Error('Mobile Test Design rendered a form before conversational approval');
   if (await mobile.locator('.session-list-item').count() !== mobileSessionCountBeforeIntake) throw new Error('Mobile provisional intake appeared in the Test Design list');
-  if (!await mobile.locator('#session-chat-actions [data-action="analyzeActiveFeatureSession"]').isHidden()) throw new Error('Mobile intake exposes Analyze before a Test Design exists');
+  if (!await mobile.locator('#session-chat-actions').isHidden()) throw new Error('Mobile intake exposes the legacy action strip');
+  if (await mobile.locator('#chat-attach-btn').isDisabled()) throw new Error('Mobile intake attachment action is disabled');
   const mobileSessionPanel = await mobile.locator('#assistant-panel').boundingBox();
   if (!mobileSessionPanel || mobileSessionPanel.x < 63) throw new Error('Feature Session chat does not use the mobile shell content area');
   await mobile.locator('#ask-context-btn').click();

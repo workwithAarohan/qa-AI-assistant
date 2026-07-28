@@ -555,6 +555,19 @@ wss.on('connection', ws => {
         });
         return;
       } else {
+        if (context.type === 'test_design_intake' && context.entityId) {
+          const superseded = featureSessionService.supersedeIntake(
+            currentApp.id,
+            context.entityId,
+            'unrelated_question',
+          );
+          if (superseded) {
+            send(ws, 'design_intake_state', {
+              ...superseded,
+              artifacts: uiTestRepository.listArtifacts(currentApp.id, superseded.id),
+            });
+          }
+        }
         type = 'chat';
         data = {
           text,
@@ -668,6 +681,7 @@ wss.on('connection', ws => {
           intent: 'INTAKE',
           designIntakeId: intake.id,
           contextPatch: response.contextPatch || null,
+          caseChange: response.change || null,
           readyForCreation: response.readyForCreation,
           messageId: intake.conversation?.at(-1)?.id || null,
         });
@@ -675,6 +689,100 @@ wss.on('connection', ws => {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
       } finally {
         send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'resolve_design_intake_gap') {
+      try {
+        send(ws, 'agent_state', 'thinking');
+        const intake = await featureSessionService.resolveIntakeGap(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_gap' });
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'update_design_intake_cases') {
+      try {
+        const intake = featureSessionService.updateIntakeCases(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_cases' });
+      }
+      return;
+    }
+
+    if (type === 'undo_design_intake_change') {
+      try {
+        const response = featureSessionService.undoIntakeChange(currentApp.id, data?.intakeId, data?.changeId);
+        send(ws, 'design_intake_state', {
+          ...response.intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, response.intake.id),
+        });
+        send(ws, 'chat_reply', {
+          text: response.reply,
+          intent: 'INTAKE',
+          designIntakeId: response.intake.id,
+          caseChange: response.change,
+          messageId: response.intake.conversation?.at(-1)?.id || null,
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_cases' });
+      }
+      return;
+    }
+
+    if (type === 'approve_design_intake') {
+      try {
+        send(ws, 'agent_state', 'thinking');
+        const session = featureSessionService.approveIntake(currentApp.id, data?.intakeId, data || {});
+        const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+          convertedSession: {
+            ...session,
+            artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id),
+          },
+        });
+        send(ws, 'feature_session_state', {
+          ...session,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id),
+          openStage: 'cases',
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_approval' });
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'supersede_design_intake') {
+      try {
+        const intake = featureSessionService.supersedeIntake(
+          currentApp.id,
+          data?.intakeId,
+          data?.reason || 'context_changed',
+        );
+        if (intake) {
+          send(ws, 'design_intake_state', {
+            ...intake,
+            artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+          });
+        }
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
       }
       return;
     }
