@@ -18,6 +18,11 @@ export const COMMANDS = Object.freeze({
   RESOLVE_FEATURE_SESSION_GAP: 'resolve_feature_session_gap',
   FEATURE_SESSION_CHAT: 'feature_session_chat',
   DESIGN_INTAKE_CHAT: 'design_intake_chat',
+  RESOLVE_DESIGN_INTAKE_GAP: 'resolve_design_intake_gap',
+  UPDATE_DESIGN_INTAKE_CASES: 'update_design_intake_cases',
+  UNDO_DESIGN_INTAKE_CHANGE: 'undo_design_intake_change',
+  APPROVE_DESIGN_INTAKE: 'approve_design_intake',
+  SUPERSEDE_DESIGN_INTAKE: 'supersede_design_intake',
   UNDO_FEATURE_SESSION_CHANGE: 'undo_feature_session_change',
   EXPLAIN_CONTEXT: 'explain_context',
 });

@@ -9,6 +9,8 @@ const workspaceApps = new Set();
 let finished = false;
 let commandsSent = false;
 let assistantGeneralReply = false;
+let designIntakeId = null;
+let designIntakeSuperseded = false;
 
 const timeout = setTimeout(() => {
   console.error(`Timed out waiting for WebSocket protocol coverage. Received: ${[...received].join(', ')}; command errors: ${[...commandErrors].join(', ')}; apps: ${[...workspaceApps].join(', ')}; assistant reply: ${assistantGeneralReply}`);
@@ -20,30 +22,50 @@ socket.on('open', () => {
   socket.send(JSON.stringify({ type: 'session_init', data: { sessionId: `smoke-${Date.now()}` } }));
 });
 
-socket.on('message', raw => {
+socket.on('message', async raw => {
   const message = JSON.parse(raw);
   received.add(message.type);
   if (message.type === 'workspace_state' && message.data?.appId) workspaceApps.add(message.data.appId);
   if (message.type === 'ui_testing_error' && message.data?.area) commandErrors.add(message.data.area);
   if (message.type === 'chat_reply' && /lists all projects/i.test(message.data?.text || '')) assistantGeneralReply = true;
+  if (message.type === 'design_intake_state'
+    && message.data?.id === designIntakeId
+    && message.data?.status === 'superseded') designIntakeSuperseded = true;
 
   const initialized = received.has('apps') && received.has('modules') && received.has('workspace_state') && received.has('agent_state');
   if (initialized && !commandsSent) {
     commandsSent = true;
+    const intakeResponse = await fetch(`${baseUrl}/api/apps/testapp/ui-testing/intakes`, { method: 'POST' });
+    designIntakeId = (await intakeResponse.json()).id;
     socket.send(JSON.stringify({ type: 'resolve_feature_session_gap', data: { sessionId: 'missing-session', analysisId: 'missing-analysis', gapId: 'missing-gap', optionId: 'missing-option' } }));
     socket.send(JSON.stringify({ type: 'approve_feature_session_cases', data: { sessionId: 'missing-session', analysisId: 'missing-analysis' } }));
     socket.send(JSON.stringify({ type: 'feature_session_chat', data: { sessionId: 'missing-session', text: 'Change the priority of the missing case.' } }));
     socket.send(JSON.stringify({ type: 'design_intake_chat', data: { intakeId: 'missing-intake', text: 'Test team invitations.' } }));
+    socket.send(JSON.stringify({ type: 'resolve_design_intake_gap', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', gapId: 'missing-gap', optionId: 'missing-option' } }));
+    socket.send(JSON.stringify({ type: 'update_design_intake_cases', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', proposalRevision: 0, cases: [] } }));
+    socket.send(JSON.stringify({ type: 'undo_design_intake_change', data: { intakeId: 'missing-intake', changeId: 'missing-change' } }));
+    socket.send(JSON.stringify({ type: 'approve_design_intake', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', proposalRevision: 0, caseIds: [] } }));
+    socket.send(JSON.stringify({ type: 'supersede_design_intake', data: { intakeId: designIntakeId, reason: 'integration_test' } }));
     socket.send(JSON.stringify({ type: 'undo_feature_session_change', data: { sessionId: 'missing-session', changeId: 'missing-change' } }));
     socket.send(JSON.stringify({ type: 'assistant_message', data: { text: 'What does the Projects module do?', context: { type: 'plan', entityId: 'missing-plan' }, workspaceContext: { workspace: 'overview' } } }));
     socket.send(JSON.stringify({ type: 'set_app', data: 'dataapp' }));
   }
 
-  const routedNewCommands = ['session_analysis', 'session_case_approval', 'session_chat', 'session_case_change', 'design_intake'].every(area => commandErrors.has(area));
-  if (!finished && initialized && routedNewCommands && assistantGeneralReply && workspaceApps.has('testapp') && workspaceApps.has('dataapp')) {
+  const routedNewCommands = [
+    'session_analysis',
+    'session_case_approval',
+    'session_chat',
+    'session_case_change',
+    'design_intake',
+    'design_intake_gap',
+    'design_intake_cases',
+    'design_intake_approval',
+  ].every(area => commandErrors.has(area));
+  if (!finished && initialized && routedNewCommands && designIntakeSuperseded && assistantGeneralReply && workspaceApps.has('testapp') && workspaceApps.has('dataapp')) {
     finished = true;
     clearTimeout(timeout);
-    console.log(`WebSocket protocol passed initialization, unified assistant routing, TestApp/DataApp isolation, design intake, gap resolution, session chat, and undo routing.`);
+    await fetch(`${baseUrl}/api/apps/testapp/ui-testing/intakes/${designIntakeId}`, { method: 'DELETE' }).catch(() => {});
+    console.log(`WebSocket protocol passed initialization, unified assistant routing, TestApp/DataApp isolation, gated design intake commands, session chat, and undo routing.`);
     socket.close();
   }
 });

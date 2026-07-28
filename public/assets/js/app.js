@@ -770,19 +770,57 @@ function renderAttachedAssistantContext() {
   const label = document.getElementById('assistant-context-chip-label');
   const sessionActions = document.getElementById('session-chat-actions');
   const analyzeAction = sessionActions?.querySelector('[data-action="analyzeActiveFeatureSession"]');
+  const input = document.getElementById('chat-input');
+  const sendButton = document.getElementById('send-btn');
+  const attachButton = document.getElementById('chat-attach-btn');
+  const intakeQuestionActive = context.type === 'test_design_intake'
+    && activeDesignIntake?.status === 'awaiting_answers';
+  const intakeTerminal = context.type === 'test_design_intake'
+    && ['converting', 'converted', 'superseded'].includes(activeDesignIntake?.status);
+  const composerLocked = intakeQuestionActive || intakeTerminal;
+  const attachmentsAllowed = ['test_design', 'test_design_intake'].includes(context.type) && !composerLocked;
   if (bar) bar.hidden = !contextual;
   if (label) label.textContent = context.label || context.type.replace(/_/g, ' ');
-  if (sessionActions) sessionActions.hidden = !['test_design', 'test_design_intake'].includes(context.type);
-  if (analyzeAction) analyzeAction.hidden = context.type === 'test_design_intake';
+  if (sessionActions) sessionActions.hidden = context.type !== 'test_design';
+  if (analyzeAction) analyzeAction.hidden = context.type !== 'test_design';
+  if (input) input.disabled = composerLocked;
+  if (sendButton) sendButton.disabled = composerLocked;
+  if (attachButton) {
+    attachButton.disabled = !attachmentsAllowed;
+    attachButton.title = intakeQuestionActive
+      ? 'Answer the active requirement question before attaching more files'
+      : attachmentsAllowed
+        ? 'Attach requirements or test data'
+        : 'Start or discuss a Test Design to attach files';
+  }
   document.getElementById('assistant-context-label').textContent = contextual ? 'Context attached' : 'General assistant';
   document.getElementById('assistant-title').textContent = 'AEGIS QA Assistant';
-  document.getElementById('chat-input').placeholder = contextual
-    ? `Ask about ${context.label || context.type.replace(/_/g, ' ')} or ask any QA question...`
-    : 'Ask about the application, test plans, or execution evidence...';
+  if (input) {
+    input.placeholder = intakeQuestionActive
+      ? 'Choose an answer above to continue...'
+      : intakeTerminal
+        ? 'This intake is no longer editable.'
+        : contextual
+          ? `Ask about ${context.label || context.type.replace(/_/g, ' ')} or ask any QA question...`
+          : 'Ask about the application, test plans, or execution evidence...';
+  }
 }
 
-function clearAssistantContext() {
+function clearAssistantContext({ supersede = true } = {}) {
+  const intake = activeDesignIntake;
+  if (supersede && intake?.id && !['converted', 'superseded'].includes(intake.status)
+    && ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({
+      type: 'supersede_design_intake',
+      data: { intakeId: intake.id, reason: 'context_detached' },
+    }));
+  }
   document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
+  document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
+    workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
+    const approval = workflow.querySelector('[data-ui-action="approve-design-intake"]');
+    if (approval) approval.textContent = 'Intake no longer active';
+  });
   activeSessionChatId = null;
   activeDesignIntake = null;
   activeExplanationContext = null;
@@ -1046,6 +1084,9 @@ ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height =
 ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 
 async function sendChat() {
+  if (activeDesignIntake?.status === 'awaiting_answers') {
+    return toast('Answer the active requirement question before continuing the conversation.');
+  }
   const enteredText = ta.value.trim();
   if (!enteredText && !pendingChatFiles.length) return;
   const val = enteredText || 'Analyze the attached files and tell me what information is still missing.';
@@ -1215,7 +1256,7 @@ function restoreConversation(history = []) {
   history.slice(-12).forEach(turn => addChatMsg(turn.text, turn.role === 'user' ? 'user' : 'agent', turn.role === 'agent' ? 'memory' : null));
 }
 
-function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuestions = [], actions = [], technicalDetails = null, messageId = null }) {
+function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuestions = [], actions = [], technicalDetails = null, messageId = null, caseChange = null, designIntakeId = null }) {
   removeTyping();
   const suppress = suppressNextWorkspaceChatReply && intent === 'system' && /^Switched to/i.test(text || '');
   suppressNextWorkspaceChatReply = false;
@@ -1234,6 +1275,13 @@ function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuest
   if (intent === 'EXECUTE' && scenarios?.length) {
     setDashboardHighlights(scenarios);
     switchWorkspaceTab('library');
+  }
+  if (caseChange && designIntakeId && activeDesignIntake?.id === designIntakeId) {
+    for (const caseId of caseChange.changedCaseIds || []) {
+      const card = document.querySelector(`[data-design-intake-case="${CSS.escape(caseId)}"]`);
+      card?.classList.add('case-changed');
+      window.setTimeout(() => card?.classList.remove('case-changed'), 2500);
+    }
   }
   if (!assistantOpen && !suppress) setAssistantBadge('answer');
   updateChatPlaceholder(intent === 'PLAN' ? 'planning' : 'idle');
@@ -2085,6 +2133,13 @@ function clearExecutionOutput() {
 }
 function updateChatPlaceholder(mode='idle') {
   const input = document.getElementById('chat-input');
+  if (activeDesignIntake) {
+    renderAttachedAssistantContext();
+    if (activeDesignIntake.status === 'reviewing_cases' && !input.disabled) {
+      input.placeholder = 'Refine a case, add coverage, or approve the final proposal above...';
+    }
+    return;
+  }
   const appName = currentApp?.name || 'this app';
   if (mode === 'idle' && !activeSessionChatId && !activeDesignIntake && !activeExplanationContext) {
     input.placeholder = 'Ask about the application, test plans, or execution evidence...';
@@ -2162,28 +2217,70 @@ function appendFeatureSessionMessage(message, session) {
   if (appended) appended.dataset.assistantContextKey = `session:${session.id}`;
 }
 
-function renderDesignIntakeReview(intake) {
+function intakeSourceDetails(source) {
+  const values = source.acceptanceCriteria
+    || source.requirementStatements
+    || source.columns
+    || source.fields
+    || [];
+  return values.slice(0, 5).join(' · ') || source.excerpt || 'Structured source extracted.';
+}
+
+function renderDesignIntakeWorkflow(intake) {
   const messages = document.getElementById('chat-msgs');
-  messages.querySelector(`[data-design-intake-review="${CSS.escape(intake.id)}"]`)?.remove();
-  const ready = intake.title?.trim().length >= 4 && intake.goal?.trim().length >= 12;
-  if (!ready) return;
-  const sourceCount = intake.artifacts?.length || intake.artifactIds?.length || 0;
-  const feature = intake.featureTarget?.mode === 'existing'
-    ? intake.featureTarget.id
-    : intake.featureTarget?.name || 'New feature';
+  messages.querySelector(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`)?.remove();
+  const status = intake.status || 'collecting_context';
+  const analysis = intake.analysis || {};
+  if (status === 'collecting_context' && !analysis.id) return null;
+  const sources = analysis.sourceSummaries || [];
+  const cases = intake.proposedCases || analysis.proposedCases || [];
+  const activeGap = (analysis.gaps || []).find(gap => gap.id === intake.activeQuestionGapId);
+  const selected = new Set(intake.selectedCaseIds || cases.filter(testCase => testCase.selected !== false).map(testCase => testCase.id));
+  const statusCopy = {
+    analyzing: ['Reading context', 'AEGIS is extracting requirements and checking for gaps.'],
+    awaiting_answers: ['Requirement decision needed', 'Answer one grounded question to continue.'],
+    generating_cases: ['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts.'],
+    reviewing_cases: ['Review proposed coverage', 'Edit or refine these cases before creating the Test Design.'],
+    converting: ['Creating Test Design', 'The approved cases and private sources are being transferred.'],
+    converted: ['Test Design created', 'The approved case set is now open in the Cases stage.'],
+    superseded: ['Intake closed', 'A newer intake or unrelated conversation replaced this draft.'],
+    failed: ['Analysis needs attention', analysis.error || 'AEGIS could not complete grounded analysis. Add detail and retry.'],
+  }[status] || ['Collecting context', 'Describe the feature behavior and attach supporting sources.'];
   const card = document.createElement('article');
-  card.className = 'design-intake-review';
-  card.dataset.designIntakeReview = intake.id;
+  card.className = 'design-intake-workflow';
+  card.dataset.designIntakeWorkflow = intake.id;
   card.dataset.assistantContextKey = `intake:${intake.id}`;
-  card.innerHTML = `<header><span>Ready to create</span><strong>${esc(intake.title)}</strong></header>
-    <div><span>Feature</span><strong>${esc(feature)}</strong></div>
-    <div><span>Testing goal</span><p>${esc(intake.goal)}</p></div>
-    <div><span>Sources</span><strong>${sourceCount} attached file${sourceCount === 1 ? '' : 's'}</strong></div>
-    <footer>
-      <button class="btn ghost compact" data-action="discardDesignIntake">Discard</button>
-      <button class="btn primary compact" data-action="confirmDesignIntake">Create test design</button>
-    </footer>`;
+  card.innerHTML = `<header><span>${esc(statusCopy[0])}</span><strong>${esc(intake.title || 'New test design')}</strong><p>${esc(statusCopy[1])}</p></header>
+    ${sources.length ? `<section><h4>What AEGIS read</h4><div class="intake-source-list">${sources.map(source => `<article class="intake-source"><div><strong>${esc(source.name || 'Session description')}</strong><span>${esc(String(source.kind || 'text').toUpperCase())}</span></div><p>${esc(intakeSourceDetails(source))}</p></article>`).join('')}</div></section>` : ''}
+    ${status === 'awaiting_answers' && activeGap ? `<section><h4>Requirement gap</h4><div class="intake-question" data-intake-gap-question>
+      <span>${esc(String(activeGap.classification || 'requirement').replace(/_/g, ' '))}</span>
+      <strong>${esc(activeGap.statement)}</strong><p>${esc(activeGap.impact)}</p>
+      <div class="intake-question-options">${activeGap.options.slice(0, 3).map(option => `<button data-ui-action="resolve-design-intake-gap" data-gap-id="${esc(activeGap.id)}" data-option-id="${esc(option.id)}"><strong>${esc(option.label)}</strong><small>${esc(option.resolution)}</small></button>`).join('')}
+        <div class="intake-custom-answer"><input data-intake-custom-resolution maxlength="1000" placeholder="Other: enter the exact behavior to use"><button data-ui-action="resolve-design-intake-gap" data-gap-id="${esc(activeGap.id)}" data-option-id="other">Use answer</button></div>
+      </div>
+    </div></section>` : ''}
+    ${status === 'reviewing_cases' ? `<section><h4>Proposed test cases</h4><p>${cases.length} cases across ${['critical', 'high', 'medium', 'low'].filter(risk => cases.some(testCase => testCase.priority === risk)).length} risk levels. Natural-language changes can also be requested below.</p>
+      ${['critical', 'high', 'medium', 'low'].map(risk => {
+        const group = cases.filter(testCase => testCase.priority === risk);
+        return group.length ? `<div class="intake-risk-group" data-risk="${risk}"><header><strong>${esc(risk)}</strong><span>${group.length} case${group.length === 1 ? '' : 's'}</span></header>${group.map(testCase => `<article class="intake-case-card" data-design-intake-case="${esc(testCase.id)}">
+          <input type="checkbox" data-intake-case-selected ${selected.has(testCase.id) ? 'checked' : ''} aria-label="Include ${esc(testCase.title)}">
+          <div class="intake-case-fields">
+            <input data-intake-case-field="title" value="${esc(testCase.title)}" aria-label="Case title">
+            <select data-intake-case-field="priority" aria-label="Risk">${['critical', 'high', 'medium', 'low'].map(value => `<option value="${value}" ${testCase.priority === value ? 'selected' : ''}>${value[0].toUpperCase() + value.slice(1)}</option>`).join('')}</select>
+            <textarea data-intake-case-field="objective" aria-label="Objective">${esc(testCase.objective)}</textarea>
+            <textarea data-intake-case-field="expectedResults" aria-label="Expected results">${esc((testCase.expectedResults || []).join('\n'))}</textarea>
+          </div>
+        </article>`).join('')}</div>` : '';
+      }).join('')}
+    </section>
+    <footer><button class="btn ghost compact" data-ui-action="save-design-intake-cases">Save case changes</button><button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Approve &amp; create Test Design (${selected.size})</button></footer>` : ''}
+    ${status === 'converted' ? '<footer><button class="btn ghost compact design-intake-created" disabled>Test Design created</button></footer>' : ''}`;
   messages.appendChild(card);
+  const space = document.createElement('div');
+  space.className = 'assistant-context-reset-space';
+  space.setAttribute('aria-hidden', 'true');
+  messages.appendChild(space);
+  return card;
 }
 
 function appendDesignIntakeMessage(message, intake) {
@@ -2194,6 +2291,20 @@ function appendDesignIntakeMessage(message, intake) {
     existing.dataset.assistantContextKey = contextKey;
     return;
   }
+  if (message.role === 'agent' && message.kind === 'analysis') return;
+  if (message.role === 'agent' && message.kind === 'case_change' && message.structured) {
+    const history = intake.caseChangeHistory || [];
+    const stored = history.find(item => item.id === message.structured.changeId);
+    const canUndo = message.structured.canUndo && stored && !stored.undoneAt;
+    const wrap = document.createElement('div');
+    wrap.className = 'session-case-change-message';
+    wrap.dataset.assistantMessageId = message.id;
+    wrap.dataset.assistantContextKey = contextKey;
+    wrap.innerHTML = `<div><span>Cases updated</span><strong>${esc(message.text || '')}</strong></div>
+      ${canUndo ? `<button data-ui-action="undo-design-intake-change" data-change-id="${esc(message.structured.changeId)}">Undo</button>` : ''}`;
+    document.getElementById('chat-msgs').appendChild(wrap);
+    return;
+  }
   addChatMsg(message.text, message.role === 'user' ? 'user' : 'agent', null, {
     messageId: message.id,
     contextKey,
@@ -2202,7 +2313,17 @@ function appendDesignIntakeMessage(message, intake) {
 
 function showDesignIntakeConversation(intake, { announce = false, passive = false } = {}) {
   if (!intake?.id) return;
+  if (intake.status === 'superseded') {
+    if (activeDesignIntake?.id === intake.id) clearAssistantContext({ supersede: false });
+    return;
+  }
   if (passive && activeDesignIntake?.id && activeDesignIntake.id !== intake.id) return;
+  document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
+    if (workflow.dataset.designIntakeWorkflow === intake.id) return;
+    workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
+    const approval = workflow.querySelector('[data-ui-action="approve-design-intake"]');
+    if (approval) approval.textContent = 'Intake no longer active';
+  });
   document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   activeSessionChatId = null;
   activeExplanationContext = null;
@@ -2222,22 +2343,11 @@ function showDesignIntakeConversation(intake, { announce = false, passive = fals
     );
     intro.classList.add('assistant-intake-start');
   }
-  renderDesignIntakeReview(intake);
+  document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
+  renderDesignIntakeWorkflow(intake);
   focusAssistantContext(`intake:${intake.id}`, 'start');
   document.getElementById('chat-intent-badge').textContent = 'test design intake';
   saveCurrentUiWorkspace();
-}
-
-async function confirmDesignIntake() {
-  if (!activeDesignIntake?.id) return;
-  try {
-    const session = await uiTesting?.convertDesignIntake?.(activeDesignIntake.id);
-    activeDesignIntake = null;
-    showFeatureSessionConversation(session);
-    toast('Test Design created. Review or refine its context before analysis.');
-  } catch (error) {
-    toast(error.message || 'The Test Design could not be created.');
-  }
 }
 
 async function discardDesignIntake() {
@@ -2246,7 +2356,7 @@ async function discardDesignIntake() {
   try {
     await uiTesting?.discardDesignIntake?.(intakeId);
     activeDesignIntake = null;
-    clearAssistantContext();
+    clearAssistantContext({ supersede: false });
     addChatMsg('The provisional Test Design was discarded. No Test Design entry was created.', 'agent');
   } catch (error) {
     toast(error.message || 'The provisional Test Design could not be discarded.');
@@ -2259,6 +2369,9 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
     return;
   }
   if (passive && activeSessionChatId !== session.id) return;
+  document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
+    workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
+  });
   activeDesignIntake = null;
   activeExplanationContext = null;
   activeAssistantContextKey = `session:${session.id}`;
@@ -2341,6 +2454,7 @@ function discussFeatureSession(session) {
 }
 
 function triggerSessionAttachment() {
+  if (activeDesignIntake?.status === 'awaiting_answers') return toast('Answer the active requirement question before attaching more files.');
   if (!activeSessionChatId && !activeDesignIntake?.id) return toast('Start or discuss a Test Design before attaching documents.');
   document.getElementById('session-chat-files')?.click();
 }
@@ -2418,7 +2532,6 @@ bindActions({
   askWorkspaceContext,
   answerTemporaryScenarioSave,
   clearAssistantContext,
-  confirmDesignIntake,
   closeAssistant,
   closeApiConsole,
   closeDrawer,
@@ -2470,6 +2583,28 @@ document.getElementById('session-chat-files')?.addEventListener('change', event 
   const files = event.target.files;
   if (files?.length) stageChatFiles(files);
   event.target.value = '';
+});
+
+document.getElementById('chat-msgs')?.addEventListener('input', event => {
+  if (!event.target.closest('[data-intake-case-field]')) return;
+  const workflow = event.target.closest('.design-intake-workflow');
+  workflow?.classList.add('dirty');
+  const approval = workflow?.querySelector('[data-ui-action="approve-design-intake"]');
+  if (approval) {
+    approval.disabled = true;
+    approval.title = 'Save case changes before approval';
+  }
+});
+
+document.getElementById('chat-msgs')?.addEventListener('change', event => {
+  if (!event.target.matches('[data-intake-case-selected]')) return;
+  const workflow = event.target.closest('.design-intake-workflow');
+  const selectedCount = workflow?.querySelectorAll('[data-intake-case-selected]:checked').length || 0;
+  const approval = workflow?.querySelector('[data-ui-action="approve-design-intake"]');
+  if (approval && !workflow.classList.contains('dirty')) {
+    approval.disabled = selectedCount === 0;
+    approval.textContent = `Approve & create Test Design (${selectedCount})`;
+  }
 });
 
 const assistantPanel = document.getElementById('assistant-panel');

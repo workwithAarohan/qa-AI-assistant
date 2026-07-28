@@ -98,6 +98,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     workspace: 'test_assets',
     changedDraftCaseIds: new Set(),
     caseHighlightTimer: null,
+    intakeApprovalPending: false,
   };
 
   const base = () => `/api/apps/${encodeURIComponent(state.appId)}/ui-testing`;
@@ -917,21 +918,19 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
 
   async function createDesignIntake() {
     const storageKey = `aegis.design-intake.${state.appId}`;
-    const savedId = sessionStorage.getItem(storageKey);
-    let intake = null;
-    if (savedId) {
-      intake = await request(`${base()}/intakes/${encodeURIComponent(savedId)}`).catch(() => null);
-      if (!intake) sessionStorage.removeItem(storageKey);
-    }
-    if (!intake) {
-      intake = await request(`${base()}/intakes`, { method: 'POST' });
-      sessionStorage.setItem(storageKey, intake.id);
-    }
+    const supersedeIntakeId = state.designIntake?.id || sessionStorage.getItem(storageKey) || null;
+    const intake = await request(`${base()}/intakes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supersedeIntakeId }),
+    });
+    sessionStorage.setItem(storageKey, intake.id);
     state.activeSession = null;
     state.sessionPlan = null;
     state.sessionRun = null;
     state.designIntake = intake;
     state.designIntakeMode = true;
+    state.intakeApprovalPending = false;
     onNavigate('sessions');
     renderSessions();
     renderSessionDetail();
@@ -948,14 +947,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     return result.artifacts || [];
   }
 
-  async function convertDesignIntake(intakeId) {
-    const session = await request(`${base()}/intakes/${encodeURIComponent(intakeId)}/convert`, { method: 'POST' });
-    sessionStorage.removeItem(`aegis.design-intake.${state.appId}`);
-    state.designIntake = null;
-    state.designIntakeMode = false;
-    await loadSessions();
-    await openSession(session.id);
-    return state.activeSession;
+  function approveDesignIntake(intakeId, input = {}) {
+    if (state.intakeApprovalPending) return;
+    state.intakeApprovalPending = true;
+    sendCommand('approve_design_intake', {
+      intakeId,
+      analysisId: input.analysisId,
+      proposalRevision: input.proposalRevision,
+      caseIds: input.caseIds,
+    });
   }
 
   async function discardDesignIntake(intakeId) {
@@ -1078,6 +1078,55 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         analysisId: state.activeSession.analysis?.id,
         gapId: button.dataset.gapId,
         optionId: button.dataset.optionId,
+      });
+      else if (action === 'resolve-design-intake-gap') {
+        const question = button.closest('[data-intake-gap-question]');
+        const customResolution = button.dataset.optionId === 'other'
+          ? question?.querySelector('[data-intake-custom-resolution]')?.value.trim()
+          : '';
+        sendCommand('resolve_design_intake_gap', {
+          intakeId: state.designIntake?.id,
+          analysisId: state.designIntake?.analysis?.id,
+          gapId: button.dataset.gapId,
+          ...(button.dataset.optionId === 'other'
+            ? { customResolution }
+            : { optionId: button.dataset.optionId }),
+        });
+      }
+      else if (action === 'save-design-intake-cases') {
+        const cards = [...document.querySelectorAll('[data-design-intake-case]')];
+        const cases = cards.map(card => ({
+          id: card.dataset.designIntakeCase,
+          selected: !!card.querySelector('[data-intake-case-selected]')?.checked,
+          priority: card.querySelector('[data-intake-case-field="priority"]')?.value,
+          title: card.querySelector('[data-intake-case-field="title"]')?.value,
+          objective: card.querySelector('[data-intake-case-field="objective"]')?.value,
+          expectedResults: String(card.querySelector('[data-intake-case-field="expectedResults"]')?.value || '')
+            .split('\n').map(value => value.trim()).filter(Boolean),
+          preconditions: state.designIntake.proposedCases.find(item => item.id === card.dataset.designIntakeCase)?.preconditions || [],
+          dependencies: state.designIntake.proposedCases.find(item => item.id === card.dataset.designIntakeCase)?.dependencies || [],
+        }));
+        sendCommand('update_design_intake_cases', {
+          intakeId: state.designIntake.id,
+          analysisId: state.designIntake.analysis?.id,
+          proposalRevision: state.designIntake.proposalRevision,
+          cases,
+        });
+      }
+      else if (action === 'approve-design-intake') {
+        button.disabled = true;
+        button.textContent = 'Creating Test Design...';
+        approveDesignIntake(state.designIntake.id, {
+          analysisId: state.designIntake.analysis?.id,
+          proposalRevision: state.designIntake.proposalRevision,
+          caseIds: [...document.querySelectorAll('[data-design-intake-case] [data-intake-case-selected]:checked')]
+            .map(input => input.closest('[data-design-intake-case]')?.dataset.designIntakeCase)
+            .filter(Boolean),
+        });
+      }
+      else if (action === 'undo-design-intake-change') sendCommand('undo_design_intake_change', {
+        intakeId: state.designIntake?.id,
+        changeId: button.dataset.changeId,
       });
       else if (action === 'review-generated-cases') setSessionStage('cases');
       else if (action === 'undo-session-case-change') sendCommand('undo_feature_session_change', {
@@ -1293,8 +1342,21 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     if (type === 'design_intake_state') {
       state.designIntake = data;
-      state.designIntakeMode = true;
-      state.activeSession = null;
+      state.intakeApprovalPending = data.status === 'converting';
+      if (data.status === 'converted' && data.convertedSession) {
+        sessionStorage.removeItem(`aegis.design-intake.${state.appId}`);
+        state.designIntakeMode = false;
+        state.activeSession = data.convertedSession;
+        state.activeSessionStage = 'cases';
+        localStorage.setItem(`aegis.ui-session.${state.appId}`, data.convertedSession.id);
+        localStorage.setItem(sessionStageStorageKey(data.convertedSession.id), 'cases');
+        const index = state.sessions.findIndex(session => session.id === data.convertedSession.id);
+        if (index >= 0) state.sessions[index] = data.convertedSession;
+        else state.sessions.unshift(data.convertedSession);
+      } else {
+        state.designIntakeMode = !['converted', 'superseded'].includes(data.status);
+        if (state.designIntakeMode) state.activeSession = null;
+      }
       renderSessions();
       renderSessionDetail();
       onDesignIntake(data, { passive: true });
@@ -1316,6 +1378,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return true;
     }
     if (type === 'ui_testing_error') {
+      if (String(data?.area || '').startsWith('design_intake')) state.intakeApprovalPending = false;
       toast(data?.message || 'UI testing operation failed.');
       if (state.activePlan && data?.area === 'plan_preparation') {
         state.activePlan.preparationStatus = 'failed';
@@ -1363,7 +1426,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return uploadFiles(state.activeSession.id, files);
     },
     createDesignIntake,
-    convertDesignIntake,
+    approveDesignIntake,
     discardDesignIntake,
     uploadIntakeFiles,
     async resumeDesignIntake(intakeId) {

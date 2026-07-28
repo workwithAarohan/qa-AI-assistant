@@ -310,11 +310,7 @@
     </div>
     <div id="quick-chips" class="quick-chips" style="display:none"></div>
     <div id="heal-card"></div>
-    <div id="chat-pending-files" hidden></div>
     <div id="session-chat-actions" hidden>
-      <button class="session-chat-action icon-only" data-action="triggerSessionAttachment" aria-label="Attach feature documents" title="Attach requirements or test data">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.6-9.6a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9"/></svg>
-      </button>
       <button class="session-chat-action primary icon-only" data-action="analyzeActiveFeatureSession" aria-label="Analyze context" title="Analyze attached context">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="4"/></svg>
       </button>
@@ -328,10 +324,16 @@
       </button>
     </div>
     <div id="chat-bar">
-      <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
-      <button id="send-btn" data-action="sendChat" aria-label="Send message" title="Send message">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z"/><path d="m12 13 7-8"/></svg>
-      </button>
+      <div id="chat-pending-files" hidden></div>
+      <div class="chat-compose-row">
+        <button id="chat-attach-btn" class="chat-compose-action" data-action="triggerSessionAttachment" aria-label="Attach files" title="Start or discuss a Test Design to attach files">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <textarea id="chat-input" rows="1" placeholder="Ask about modules, failures, or build a test..."></textarea>
+        <button id="send-btn" data-action="sendChat" aria-label="Send message" title="Send message">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z"/><path d="m12 13 7-8"/></svg>
+        </button>
+      </div>
     </div>
 </aside>
 </div>

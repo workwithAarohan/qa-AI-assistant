@@ -64,6 +64,9 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
 
   router.post('/intakes', (req, res) => {
     const app = appContext(req);
+    if (req.body?.supersedeIntakeId) {
+      repository.supersedeIntake(app.id, req.body.supersedeIntakeId, 'new_intake_started');
+    }
     res.status(201).json(repository.createIntake(app.id));
   });
 
@@ -76,7 +79,13 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
 
   router.patch('/intakes/:intakeId', (req, res) => {
     const app = appContext(req);
-    res.json(repository.updateIntake(app.id, req.params.intakeId, req.body || {}));
+    const body = req.body || {};
+    const allowed = new Set(['title', 'goal', 'featureId', 'featureName']);
+    const unsupported = Object.keys(body).filter(key => !allowed.has(key));
+    if (unsupported.length) {
+      return res.status(400).json({ error: `Intake workflow state must be changed through validated commands: ${unsupported.join(', ')}` });
+    }
+    res.json(repository.updateIntake(app.id, req.params.intakeId, body));
   });
 
   router.delete('/intakes/:intakeId', (req, res) => {
@@ -101,6 +110,12 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
   router.post('/intakes/:intakeId/convert', (req, res) => {
     const app = appContext(req);
     const session = repository.convertIntake(app.id, req.params.intakeId);
+    res.status(201).json({ ...session, artifacts: repository.listArtifacts(app.id, session.id) });
+  });
+
+  router.post('/intakes/:intakeId/approve', (req, res) => {
+    const app = appContext(req);
+    const session = featureSessionService.approveIntake(app.id, req.params.intakeId, req.body || {});
     res.status(201).json({ ...session, artifacts: repository.listArtifacts(app.id, session.id) });
   });
 

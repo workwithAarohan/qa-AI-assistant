@@ -227,7 +227,7 @@ or
   throw lastError || new Error('The instruction could not be interpreted.');
 }
 
-function changeMessage(change) {
+function changeMessage(change, undoAction = 'undo_feature_session_change') {
   return {
     kind: 'case_change',
     text: change.confirmation,
@@ -239,7 +239,7 @@ function changeMessage(change) {
       canUndo: !!change.changeId,
     },
     actions: change.changeId ? [{
-      id: 'undo_feature_session_change',
+      id: undoAction,
       label: 'Undo',
       payload: { changeId: change.changeId },
     }] : [],
@@ -251,21 +251,76 @@ export function looksLikeCaseModification(text) {
 }
 
 export function createCaseModificationService({ repository, generate }) {
-  async function modify(appId, sessionId, text) {
-    const session = repository.getSession(appId, sessionId);
+  function ownerAdapter(kind, appId, ownerId) {
+    if (kind === 'intake') {
+      const intake = repository.assertIntakeMutable(appId, ownerId);
+      return {
+        value: {
+          ...intake,
+          draftCases: intake.proposedCases,
+          caseRevision: intake.proposalRevision,
+        },
+        update(changes) {
+          const mapped = { ...changes };
+          if (mapped.draftCases !== undefined) {
+            mapped.proposedCases = mapped.draftCases;
+            mapped.selectedCaseIds = mapped.draftCases.filter(testCase => testCase.selected !== false).map(testCase => testCase.id);
+            mapped.analysis = {
+              ...intake.analysis,
+              proposedCases: mapped.draftCases,
+              proposalStatus: 'pending',
+              approvedAt: null,
+              riskCounts: Object.fromEntries(['critical', 'high', 'medium', 'low'].map(priority => [
+                priority,
+                mapped.draftCases.filter(testCase => testCase.priority === priority).length,
+              ])),
+            };
+            delete mapped.draftCases;
+          }
+          if (mapped.caseRevision !== undefined) {
+            mapped.proposalRevision = mapped.caseRevision;
+            delete mapped.caseRevision;
+          }
+          delete mapped.planId;
+          return repository.updateIntake(appId, ownerId, mapped);
+        },
+        addConversation(role, message) {
+          return repository.addIntakeConversation(appId, ownerId, role, message);
+        },
+        undoAction: 'undo_design_intake_change',
+        resultKey: 'intake',
+      };
+    }
+    const session = repository.getSession(appId, ownerId);
     if (!session) throw new Error('Feature test session not found.');
+    return {
+      value: session,
+      update(changes) {
+        return repository.updateSession(appId, ownerId, changes);
+      },
+      addConversation(role, message) {
+        return repository.addConversation(appId, ownerId, role, message);
+      },
+      undoAction: 'undo_feature_session_change',
+      resultKey: 'session',
+    };
+  }
+
+  async function modifyOwner(kind, appId, ownerId, text) {
+    const adapter = ownerAdapter(kind, appId, ownerId);
+    const session = adapter.value;
     try {
       const instruction = await interpret(generate, session, text);
       if (instruction.intent === 'clarify') {
-        const updated = repository.updateSession(appId, sessionId, {
+        adapter.update({
           pendingCaseInstruction: {
             instruction: session.pendingCaseInstruction?.instruction || text,
             question: instruction.question,
             createdAt: session.pendingCaseInstruction?.createdAt || new Date().toISOString(),
           },
         });
-        const withReply = repository.addConversation(appId, sessionId, 'agent', instruction.question);
-        return { session: withReply, reply: instruction.question, change: null };
+        const withReply = adapter.addConversation('agent', instruction.question);
+        return { [adapter.resultKey]: withReply, reply: instruction.question, change: null };
       }
 
       const applied = applyCaseOperation(session.draftCases, instruction);
@@ -278,35 +333,35 @@ export function createCaseModificationService({ repository, generate }) {
         createdAt: new Date().toISOString(),
         undoneAt: null,
       }].slice(-10) : session.caseChangeHistory;
-      repository.updateSession(appId, sessionId, {
+      adapter.update({
         draftCases: applied.cases,
         caseRevision: session.caseRevision + 1,
         pendingCaseInstruction: null,
         caseChangeHistory: history,
         planId: null,
       });
-      const message = changeMessage({ ...applied, changeId });
-      const updated = repository.addConversation(appId, sessionId, 'agent', message);
-      return { session: updated, reply: applied.confirmation, change: message.structured };
+      const message = changeMessage({ ...applied, changeId }, adapter.undoAction);
+      const updated = adapter.addConversation('agent', message);
+      return { [adapter.resultKey]: updated, reply: applied.confirmation, change: message.structured };
     } catch (error) {
       const question = error instanceof CaseInstructionError && error.question
         ? error.question
         : 'I could not safely apply that case change. Name the case and the exact change you want.';
-      const updated = repository.updateSession(appId, sessionId, {
+      adapter.update({
         pendingCaseInstruction: {
           instruction: session.pendingCaseInstruction?.instruction || text,
           question,
           createdAt: session.pendingCaseInstruction?.createdAt || new Date().toISOString(),
         },
       });
-      const withReply = repository.addConversation(appId, sessionId, 'agent', question);
-      return { session: withReply, reply: question, change: null };
+      const withReply = adapter.addConversation('agent', question);
+      return { [adapter.resultKey]: withReply, reply: question, change: null };
     }
   }
 
-  function undo(appId, sessionId, changeId) {
-    const session = repository.getSession(appId, sessionId);
-    if (!session) throw new Error('Feature test session not found.');
+  function undoOwner(kind, appId, ownerId, changeId) {
+    const adapter = ownerAdapter(kind, appId, ownerId);
+    const session = adapter.value;
     const change = session.caseChangeHistory.find(candidate => candidate.id === changeId);
     if (!change) throw new Error('Case change not found.');
     if (change.undoneAt) throw new Error('This case change has already been undone.');
@@ -314,7 +369,7 @@ export function createCaseModificationService({ repository, generate }) {
     const caseChangeHistory = session.caseChangeHistory.map(candidate => candidate.id === changeId
       ? { ...candidate, undoneAt: new Date().toISOString() }
       : candidate);
-    repository.updateSession(appId, sessionId, {
+    adapter.update({
       draftCases,
       caseRevision: session.caseRevision + 1,
       caseChangeHistory,
@@ -323,13 +378,13 @@ export function createCaseModificationService({ repository, generate }) {
     const confirmation = change.operation === 'split_case'
       ? 'Restored the original test case and removed its split replacements.'
       : 'Restored the removed test case selection.';
-    const updated = repository.addConversation(appId, sessionId, 'agent', {
+    const updated = adapter.addConversation('agent', {
       kind: 'case_change',
       text: confirmation,
       structured: { operation: 'undo', changedCaseIds: change.affectedCaseIds, removedCaseIds: [], changeId, canUndo: false },
     });
     return {
-      session: updated,
+      [adapter.resultKey]: updated,
       reply: confirmation,
       change: {
         operation: 'undo',
@@ -341,5 +396,10 @@ export function createCaseModificationService({ repository, generate }) {
     };
   }
 
-  return { modify, undo };
+  return {
+    modify: (appId, sessionId, text) => modifyOwner('session', appId, sessionId, text),
+    modifyIntake: (appId, intakeId, text) => modifyOwner('intake', appId, intakeId, text),
+    undo: (appId, sessionId, changeId) => undoOwner('session', appId, sessionId, changeId),
+    undoIntake: (appId, intakeId, changeId) => undoOwner('intake', appId, intakeId, changeId),
+  };
 }
