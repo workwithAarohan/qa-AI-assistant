@@ -36,11 +36,13 @@ try {
   const workspaceWidth = (await page.locator('#main-workspace').boundingBox())?.width;
   await page.locator('#ask-context-btn').click();
   await page.waitForFunction(() => document.querySelector('#assistant-panel')?.classList.contains('open'));
+  await page.waitForFunction(() => document.querySelector('#root')?.classList.contains('assistant-sidebar-compact'));
   const openWorkspaceBox = await page.locator('#main-workspace').boundingBox();
   const assistantBox = await page.locator('#assistant-panel').boundingBox();
   if (!openWorkspaceBox || !assistantBox || openWorkspaceBox.width >= workspaceWidth) throw new Error('Docked assistant did not resize the testing workspace');
   if (openWorkspaceBox.x + openWorkspaceBox.width > assistantBox.x + 1) throw new Error('Docked assistant overlaps the testing workspace');
   await page.locator('#ask-context-btn').click();
+  await page.waitForFunction(() => !document.querySelector('#root')?.classList.contains('assistant-sidebar-compact'));
   await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Quality Overview');
   if (!await page.locator('#overview-panel').isVisible()) throw new Error('Overview is not the default workspace');
   await page.locator('#ask-context-btn').click();
@@ -54,9 +56,12 @@ try {
   if (!testCaseCount) throw new Error('UI Test Library rendered no test cases');
   if (!await page.locator('.suite-actions summary').isVisible()) throw new Error('Suite actions are not available in Test Assets');
   if (await page.locator('[data-ui-action="run-case"]').count() !== testCaseCount) throw new Error('Every library case must expose a Run action');
+  if (await page.locator('[data-ui-action="add-case-to-plan"]').count()) throw new Error('Test Assets still exposes the redundant Add to plan action');
+  if (await page.locator('[data-ui-action="run-case"] svg').count() !== testCaseCount) throw new Error('Test Asset run actions are not icon controls');
 
   const preview = page.locator('[data-ui-action="preview-case"]:not([disabled])').first();
   if (!await preview.count()) throw new Error('No cached case is available for preview coverage');
+  if (!await preview.locator('svg').count() || await preview.innerText()) throw new Error('Preview steps is not an icon-only action');
   await preview.click();
   await page.waitForFunction(() => document.querySelector('#test-preview-drawer')?.classList.contains('open'));
   if (!await page.locator('#dashboard-panel').isVisible()) throw new Error('Preview left the Select Tests stage');
@@ -149,7 +154,11 @@ try {
   if (!await page.locator('#session-chat-actions').isHidden()) throw new Error('Provisional intake still exposes the legacy action strip');
   if (await page.locator('#chat-attach-btn').isDisabled()) throw new Error('Integrated intake attachment action is disabled');
   if (await page.locator('#new-session-dialog').count()) throw new Error('Feature Session still uses a creation dialog');
-  await page.locator('#session-chat-files').setInputFiles({ name: 'smoke-requirements.txt', mimeType: 'text/plain', buffer: Buffer.from('The new feature must show an observable success confirmation after submission.') });
+  await page.locator('#session-chat-files').setInputFiles({
+    name: 'smoke-requirements.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Test environment page: /dashboard. The page heading #page-title must display Dashboard.'),
+  });
   await page.waitForSelector('.pending-chat-file', { state: 'visible' });
   await page.locator('#chat-input').fill('Browser smoke feature: verify that submission shows an observable success confirmation.');
   await page.locator('#send-btn').click();
@@ -166,6 +175,7 @@ try {
     featureName: 'Browser smoke',
     activeQuestionGapId: 'confirmation_location',
     analysis: {
+      schemaVersion: 3,
       id: 'browser-intake-analysis',
       status: 'awaiting_gap_resolution',
       inputHash: 'browser-intake',
@@ -178,12 +188,21 @@ try {
         requirementStatements: ['The feature must show an observable success confirmation.'],
         warnings: [],
       }],
+      facts: [{
+        id: 'description:requirement:1',
+        kind: 'requirement',
+        text: 'The feature must show an observable success confirmation.',
+      }],
+      conflicts: [],
       gaps: [{
         id: 'confirmation_location',
+        question: 'Where should the successful confirmation appear?',
         statement: 'Where should the successful confirmation appear?',
         impact: 'The browser assertion needs a deterministic visible target.',
+        details: 'The requirement defines a visible confirmation but not its placement.',
         classification: 'expected_outcome',
         blocking: true,
+        evidenceIds: ['description:requirement:1'],
         options: [
           { id: 'banner', label: 'Page banner', resolution: 'Display a success banner above the form.' },
           { id: 'inline', label: 'Inline status', resolution: 'Display an inline status below the form.' },
@@ -197,14 +216,71 @@ try {
       error: null,
     },
   });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('.intake-question');
-  const intakeAnalysisOrder = await page.evaluate(() => {
-    const source = document.querySelector('.intake-source-list')?.getBoundingClientRect();
-    const question = document.querySelector('.intake-question')?.getBoundingClientRect();
-    return source && question ? source.top < question.top : false;
+  smokeRepository.addIntakeConversation('testapp', smokeIntakeId, 'agent', {
+    kind: 'source_summary',
+    text: 'I reviewed one source and organized the confirmed behavior before designing coverage.',
+    structured: {
+      analysisId: 'browser-intake-analysis',
+      summaryBullets: [
+        { text: 'Feature: Browser smoke feature.', sources: ['QA description'] },
+        { text: 'The feature must show an observable success confirmation.', sources: ['smoke-requirements.txt'] },
+        { text: 'Application area: /dashboard.', sources: ['smoke-requirements.txt'] },
+      ],
+      sourceSummaries: [{
+        artifactId: null,
+        name: 'smoke-requirements.txt',
+        kind: 'txt',
+        extractionStatus: 'ready',
+        requirementStatements: ['The feature must show an observable success confirmation.'],
+        warnings: [],
+      }],
+      gaps: [{
+        id: 'confirmation_location',
+        question: 'Where should the successful confirmation appear?',
+        statement: 'Where should the successful confirmation appear?',
+        impact: 'The browser assertion needs a deterministic visible target.',
+        details: 'The requirement defines a visible confirmation but not its placement.',
+        classification: 'expected_outcome',
+        blocking: true,
+        evidenceIds: ['description:requirement:1'],
+        options: [
+          { id: 'banner', label: 'Page banner', resolution: 'Display a success banner above the form.' },
+          { id: 'inline', label: 'Inline status', resolution: 'Display an inline status below the form.' },
+        ],
+        selectedOptionId: null,
+      }],
+      riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
+    },
   });
-  if (!intakeAnalysisOrder) throw new Error('The source extraction summary is not shown before the active requirement gap');
+  smokeRepository.addIntakeConversation('testapp', smokeIntakeId, 'agent', {
+    kind: 'gap_rationale',
+    text: 'I need to clarify one requirement because the browser assertion needs a deterministic visible target. I will not assume its placement.',
+    structured: {
+      analysisId: 'browser-intake-analysis',
+      gapId: 'confirmation_location',
+      classification: 'expected_outcome',
+      evidenceIds: ['description:requirement:1'],
+    },
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.intake-question-sequence');
+  const intakeAnalysisOrder = await page.evaluate(intakeId => {
+    const contextKey = `intake:${intakeId}`;
+    const source = document.querySelector(`.intake-analysis-message[data-assistant-context-key="${contextKey}"]`)?.getBoundingClientRect();
+    const rationale = [...document.querySelectorAll(`.msg-wrap.agent[data-assistant-context-key="${contextKey}"]`)]
+      .find(element => /need to clarify one requirement/i.test(element.textContent || ''))?.getBoundingClientRect();
+    const question = document.querySelector(`[data-design-intake-questions="${intakeId}"]`)?.getBoundingClientRect();
+    return source && rationale && question ? source.top < rationale.top && rationale.top < question.top : false;
+  }, smokeIntakeId);
+  if (!intakeAnalysisOrder) throw new Error('The source summary and clarification rationale are not shown before the active requirement gap');
+  if (await page.locator('.intake-summary-list li').count() !== 3) throw new Error('The concise source understanding summary was not rendered');
+  const questionAppearance = await page.locator('.intake-question-sequence').evaluate(element => ({
+    background: getComputedStyle(element.querySelector('.intake-question')).backgroundColor,
+    pager: element.querySelector('.intake-question-count')?.textContent,
+  }));
+  if (questionAppearance.background !== 'rgba(0, 0, 0, 0)' || questionAppearance.pager !== 'Question 1 of 1') {
+    throw new Error('Requirement question is not using the plain paged conversation treatment');
+  }
   if (!await page.locator('#chat-input').isDisabled() || !await page.locator('#send-btn').isDisabled() || !await page.locator('#chat-attach-btn').isDisabled()) {
     throw new Error('Normal composer controls remain active during structured intake Q&A');
   }
@@ -213,21 +289,86 @@ try {
   }
   const smokeCase = {
     id: 'browser_smoke_success',
-    title: 'Submit the browser smoke feature',
-    objective: 'Verify a successful submission has an observable outcome.',
+    title: 'Verify the browser smoke page heading',
+    objective: 'Verify the documented dashboard heading is visible.',
+    route: '/dashboard',
+    requirementEvidenceIds: ['description:requirement:1'],
+    browserEvidenceIds: ['browser:dashboard:page-title'],
     preconditions: [],
-    expectedResults: ['A success confirmation is visible after submission.'],
+    expectedResults: ['The browser URL is `/dashboard`.', 'The page heading is `Dashboard` (#page-title).'],
+    expectedOutcomes: ['The browser URL is `/dashboard`.', 'The page heading is `Dashboard` (#page-title).'],
+    testDataRows: [],
+    stateEffects: [],
+    feasibility: 'ready',
     dependencies: [],
     priority: 'critical',
     selected: true,
+  };
+  const smokePreparedPlan = {
+    id: smokeCase.id,
+    draftCaseId: smokeCase.id,
+    module: 'browser_smoke',
+    scenario: smokeCase.id,
+    groundingVersion: 3,
+    preparationContextHash: 'browser-smoke-context',
+    planHash: 'browser-smoke-plan',
+    steps: [
+      { action: 'navigate', value: '/dashboard' },
+      { action: 'expectUrl', value: '/dashboard' },
+      { action: 'assertText', selector: '#page-title', value: 'Dashboard' },
+    ],
   };
   smokeRepository.updateIntake('testapp', smokeIntakeId, {
     status: 'reviewing_cases',
     activeQuestionGapId: null,
     proposalRevision: 1,
     proposedCases: [smokeCase],
+    contracts: [smokeCase],
     selectedCaseIds: [smokeCase.id],
+    reconnaissance: {
+      version: 1,
+      status: 'ready',
+      inputHash: 'browser-intake',
+      adapterId: 'isolated-browser',
+      adapterVersion: 1,
+      routes: [{
+        route: '/dashboard',
+        url: 'http://localhost:4000/dashboard',
+        title: 'TestApp - Dashboard',
+        heading: 'Dashboard',
+        elements: [{ selector: '#page-title', visible: true, enabled: true }],
+      }],
+      browserEvidence: [{
+        id: 'browser:dashboard:page-title',
+        route: '/dashboard',
+        selector: '#page-title',
+        visible: true,
+      }],
+      mismatches: [],
+      environmentStatus: 'ready',
+      snapshotHash: 'browser-smoke-snapshot',
+      inspectedAt: new Date().toISOString(),
+    },
+    preflight: {
+      id: 'browser-smoke-preflight',
+      status: 'passed',
+      analysisId: 'browser-intake-analysis',
+      proposalRevision: 1,
+      completedCases: 1,
+      totalCases: 1,
+      currentCaseId: null,
+      caseResults: [{
+        caseId: smokeCase.id,
+        title: smokeCase.title,
+        status: 'passed',
+        planHash: smokePreparedPlan.planHash,
+      }],
+      preparedPlans: [smokePreparedPlan],
+      blockedIssue: null,
+      completedAt: new Date().toISOString(),
+    },
     analysis: {
+      schemaVersion: 3,
       id: 'browser-intake-analysis',
       status: 'ready',
       inputHash: 'browser-intake',
@@ -237,10 +378,30 @@ try {
         name: 'smoke-requirements.txt',
         kind: 'txt',
         extractionStatus: 'ready',
-        requirementStatements: ['The feature must show an observable success confirmation.'],
+        requirementStatements: ['The page heading #page-title must display Dashboard.'],
         warnings: [],
       }],
-      gaps: [],
+      facts: [{
+        id: 'description:requirement:1',
+        kind: 'requirement',
+        text: 'The page heading #page-title must display Dashboard.',
+      }],
+      conflicts: [],
+      gaps: [{
+        id: 'confirmation_location',
+        question: 'Where should the successful confirmation appear?',
+        statement: 'Where should the successful confirmation appear?',
+        impact: 'The browser assertion needs a deterministic visible target.',
+        details: 'The requirement defines a visible confirmation but not its placement.',
+        classification: 'expected_outcome',
+        blocking: true,
+        evidenceIds: ['description:requirement:1'],
+        options: [
+          { id: 'banner', label: 'Page banner', resolution: 'Display a success banner above the form.' },
+          { id: 'inline', label: 'Inline status', resolution: 'Display an inline status below the form.' },
+        ],
+        selectedOptionId: 'banner',
+      }],
       riskCounts: { critical: 1, high: 0, medium: 0, low: 0 },
       proposedCases: [smokeCase],
       proposalStatus: 'pending',
@@ -250,13 +411,17 @@ try {
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-design-intake-case="browser_smoke_success"]');
+  if (!await page.locator('.intake-question-sequence .intake-selected-answer').count()
+    || await page.locator('.intake-question-sequence > details').getAttribute('open') !== null) {
+    throw new Error('Answered intake question is not retained as collapsed read-only conversation history');
+  }
   if (await page.locator('#session-context-form').count()) throw new Error('Ready intake rendered the Test Design form before approval');
   if (await page.locator('.session-list-item').count() !== sessionCountBeforeIntake) throw new Error('Ready intake appeared in the Test Design list before approval');
   await page.locator('[data-ui-action="approve-design-intake"]').click();
-  await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="cases"]')?.classList.contains('active'));
+  await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="plan"]')?.classList.contains('active'));
   await page.waitForFunction(count => document.querySelectorAll('.session-list-item').length === count + 1, sessionCountBeforeIntake);
-  if (!await page.locator('.session-stage-strip [data-stage="cases"]').getAttribute('class').then(value => /active/.test(value || ''))) {
-    throw new Error('Approved intake did not open the canonical Test Design at Cases');
+  if (!await page.locator('.session-stage-strip [data-stage="plan"]').getAttribute('class').then(value => /active/.test(value || ''))) {
+    throw new Error('Approved intake did not open the canonical Test Design with a prepared plan');
   }
   if (!await page.locator('.design-intake-created').count()) throw new Error('The completed approval action is not permanently labeled');
   await page.locator('.session-stage-strip [data-stage="context"]').click();

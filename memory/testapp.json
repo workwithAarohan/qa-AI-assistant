@@ -6,6 +6,8 @@
     "testCaseId": "login__valid_login",
     "version": 1,
     "definitionHash": "2bba9e35118fb4328d3ddf60070680432f9be3f1baad363c65288665b9c2d1e4",
+    "groundingVersion": null,
+    "preparationContextHash": null,
     "steps": [
       {
         "action": "navigate",
@@ -30,7 +32,7 @@
         "value": "http://localhost:4000/dashboard"
       }
     ],
-    "savedAt": "2026-07-21T09:49:14.421Z"
+    "savedAt": "2026-07-29T21:28:19.694Z"
   },
   "login__invalid_password": {
     "id": "invalid_password",
@@ -365,6 +367,8 @@
     "testCaseId": "projects__create_project",
     "version": 1,
     "definitionHash": "b6a4e4a263dd1d7d8a5cf38451b6359e154a7be9f527e4846cc2ac39de97cce5",
+    "groundingVersion": null,
+    "preparationContextHash": null,
     "steps": [
       {
         "action": "navigate",
@@ -409,7 +413,7 @@
         "selector": "#success-msg"
       }
     ],
-    "savedAt": "2026-07-20T05:21:30.431Z"
+    "savedAt": "2026-07-29T21:43:41.149Z"
   },
   "projects__cancel_modal": {
     "id": "cancel_modal",
@@ -770,5 +774,66 @@
       }
     ],
     "savedAt": "2026-07-25T15:55:28.720Z"
+  },
+  "add_team_invitation_feature__stable_snake_case_id_1": {
+    "id": "stable_snake_case_id_1",
+    "module": "add_team_invitation_feature",
+    "scenario": "stable_snake_case_id_1",
+    "steps": [
+      {
+        "action": "navigate",
+        "value": "http://localhost:4000/testapp"
+      },
+      {
+        "action": "click",
+        "selector": "#login-btn"
+      },
+      {
+        "action": "type",
+        "selector": "#username",
+        "value": "admin@example.com"
+      },
+      {
+        "action": "type",
+        "selector": "#password",
+        "value": "password123"
+      },
+      {
+        "action": "click",
+        "selector": "#login-btn"
+      },
+      {
+        "action": "assertText",
+        "selector": "th:has-text('Email')",
+        "value": "admin@example.com"
+      },
+      {
+        "action": "assertText",
+        "selector": "td:has-text('Pending')"
+      },
+      {
+        "action": "assertText",
+        "selector": "#pending-invitation-note",
+        "value": "1 pending invitation."
+      },
+      {
+        "action": "type",
+        "selector": "#username",
+        "value": ""
+      },
+      {
+        "action": "click",
+        "selector": "#role-selector"
+      },
+      {
+        "action": "select",
+        "selector": "#role-selector",
+        "value": "Viewer"
+      }
+    ],
+    "testCaseId": "add_team_invitation_feature__stable_snake_case_id_1",
+    "version": 1,
+    "definitionHash": "cb2c5303404a6797a9146c7d82954de51b445515f55b9d67fdb83195fe243663",
+    "savedAt": "2026-07-28T16:11:19.924Z"
   }
 }

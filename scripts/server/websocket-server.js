@@ -71,16 +71,193 @@ import { createWorkspaceHandler } from '../websocket-handlers/workspace-handler.
 import { createPlanHandlers } from '../websocket-handlers/plan-handler.js';
 import { createUiTestRepository } from '../ui-testing/repository.js';
 import { createFeatureSessionService } from '../ui-testing/feature-session-service.js';
+import { createIntakeCertificationService } from '../ui-testing/certification-service.js';
+import { createIntakePreflightService } from '../ui-testing/preflight-service.js';
+import { createBrowserReconnaissanceService } from '../ui-testing/browser-reconnaissance.js';
+import { createTestEnvironmentAdapterRegistry } from '../applications/test-environment-adapters.js';
+import { createExecutionLeaseManager } from '../execution/execution-lease.js';
 import { createExplanationService } from '../explanations/explanation-service.js';
 import { createExplanationHandler } from '../websocket-handlers/explanation-handler.js';
 import { createQualityService } from '../quality/quality-service.js';
 import { createHelpService } from '../knowledge/help-service.js';
 import { routeAssistantMessage } from '../assistant/assistant-router.js';
+import {
+  STEP_GROUNDING_VERSION,
+  buildReadOnlyGroundedPlan,
+  normalizeGroundedPlanState,
+  preparationContextHash,
+  resolveScenarioUrl,
+  validatePlanGrounding,
+} from '../ui-testing/step-grounding.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '../..');
 const uiTestRepository = createUiTestRepository({ root: ROOT });
-const featureSessionService = createFeatureSessionService({ repository: uiTestRepository });
+const executionLeases = createExecutionLeaseManager();
+const testEnvironmentAdapters = createTestEnvironmentAdapterRegistry();
+const reconnaissanceService = createBrowserReconnaissanceService({
+  adapterRegistry: testEnvironmentAdapters,
+  getApplication: appId => getApp(appId),
+});
+
+async function prepareIntakePlans({ appId, intake, selectedCases, context, runtime = {} }) {
+  const targetApp = getApp(appId);
+  const featureId = intake.featureTarget?.id || slugify(intake.featureTarget?.name || intake.title);
+  const preparedPlans = [];
+  for (let index = 0; index < selectedCases.length; index++) {
+    const testCase = selectedCases[index];
+    runtime.onProgress?.({
+      index,
+      total: selectedCases.length,
+      testCase,
+      status: 'preparing',
+    });
+    const definitionHash = crypto.createHash('sha256').update(JSON.stringify(testCase)).digest('hex');
+    const scenario = {
+      id: testCase.id,
+      module: featureId,
+      name: testCase.title,
+      description: testCase.objective,
+      objective: testCase.objective,
+      preconditions: testCase.preconditions || [],
+      testDataRows: testCase.testDataRows || [],
+      expectedResults: testCase.expectedResults || [],
+      temporary: true,
+      sessionDraft: true,
+      definitionHash,
+    };
+    const prepared = await getPlan(scenario, targetApp, runtime.ws || null, {
+      allowMemorySave: false,
+      definitionHash,
+      docContext: context,
+      strictGrounding: true,
+      targetUrl: testCase.route || null,
+    });
+    preparedPlans.push({ ...prepared, draftCaseId: testCase.id });
+    runtime.onProgress?.({
+      index,
+      total: selectedCases.length,
+      testCase,
+      status: 'ready',
+    });
+  }
+  return preparedPlans;
+}
+
+async function executeIntakePlan({ appId, intakeId, testCase, plan, cycle = 0, finalSweep = false, attempt = 0, preflight = false }) {
+  const targetApp = getApp(appId);
+  const evidenceDir = path.join(
+    uiTestRepository.appDir(appId),
+    'artifacts',
+    String(intakeId).replace(/[^a-z0-9_-]/gi, '_'),
+    preflight ? 'preflight' : 'certification',
+  );
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const prefix = `${String(testCase.id).replace(/[^a-z0-9_-]/gi, '_')}-c${cycle}-a${attempt}-${Date.now()}`;
+  const screenshotPath = path.join(evidenceDir, `${prefix}.png`);
+  const tracePath = path.join(evidenceDir, `${prefix}.zip`);
+  const browser = await launchChromium({ headless: true });
+  const startedAt = Date.now();
+  let liveDom = null;
+  let liveUrl = null;
+  try {
+    const finalPlan = injectUrl(plan, targetApp.baseUrl);
+    const result = await runSteps(finalPlan.steps, {
+      browser,
+      baseUrl: targetApp.baseUrl,
+      screenshotPath,
+      tracePath,
+      onFail: async page => {
+        liveUrl = page.url();
+        liveDom = await captureLiveDom(page);
+      },
+    });
+    return {
+      result,
+      liveDom,
+      liveUrl,
+      durationMs: Date.now() - startedAt,
+      evidence: {
+        screenshotPath: result.evidence?.screenshotPath || null,
+        tracePath: result.evidence?.tracePath || null,
+        preflight: !!preflight,
+        finalSweep: !!finalSweep,
+      },
+    };
+  } finally {
+    await browser.close();
+  }
+}
+
+async function repairIntakePlan({
+  appId,
+  intakeId,
+  testCase,
+  plan,
+  execution,
+  failedStepResult,
+  failedIndex,
+}) {
+  const targetApp = getApp(appId);
+  const intakeContext = featureSessionService.getIntakeContext(appId, intakeId);
+  const healContext = buildHealCtx(plan, execution.result, failedStepResult, execution.liveDom);
+  const fixedRaw = await fixSteps(plan, execution.result?.error || failedStepResult?.error || '', '', healContext);
+  const fixedPlan = splicePlan(plan, fixedRaw, failedIndex);
+  const groundedPlan = normalizeGroundedPlanState(injectUrl(fixedPlan, targetApp.baseUrl), {
+    targetUrl: testCase.route || resolveScenarioUrl(intakeContext, targetApp.baseUrl),
+    expectedResults: testCase.expectedResults || [],
+    browserContext: execution.liveDom || '',
+  });
+  validatePlan(groundedPlan);
+  validatePlanGrounding(groundedPlan, {
+    applicationBaseUrl: targetApp.baseUrl,
+    targetUrl: testCase.route || resolveScenarioUrl(intakeContext, targetApp.baseUrl),
+    docContent: intakeContext,
+    browserContext: execution.liveDom || '',
+    expectedResults: testCase.expectedResults || [],
+  });
+  return {
+    plan: groundedPlan,
+    diff: computeDiff(plan.steps || [], groundedPlan.steps || []),
+  };
+}
+
+const certificationService = createIntakeCertificationService({
+  repository: uiTestRepository,
+  preparePlans: prepareIntakePlans,
+  executionLeases,
+  adapterRegistry: testEnvironmentAdapters,
+  getApplication: appId => getApp(appId),
+  classifyFailure,
+  onEvent: event => broadcastCertificationEvent(event),
+  executePlan: executeIntakePlan,
+  repairPlan: repairIntakePlan,
+});
+
+const preflightService = createIntakePreflightService({
+  repository: uiTestRepository,
+  preparePlans: prepareIntakePlans,
+  executePlan: executeIntakePlan,
+  repairPlan: repairIntakePlan,
+  classifyFailure,
+  adapterRegistry: testEnvironmentAdapters,
+  getApplication: appId => getApp(appId),
+  executionLeases,
+  onEvent: event => broadcastCertificationEvent(event),
+});
+
+const featureSessionService = createFeatureSessionService({
+  repository: uiTestRepository,
+  certificationService,
+  reconnaissanceService,
+  preflightService,
+  onActivity: ({ appId, intakeId, ...data }) => broadcastCertificationEvent({
+    appId,
+    intakeId,
+    type: 'activity',
+    data,
+  }),
+});
 const explanationService = createExplanationService({ repository: uiTestRepository });
 const qualityService = createQualityService({ repository: uiTestRepository });
 const helpService = createHelpService({
@@ -97,6 +274,7 @@ async function launchChromium(options) {
 
 for (const configuredApp of loadApps()) {
   uiTestRepository.migrateApplication(configuredApp, loadAllDocs(configuredApp.docsDir), findSimilarPlan);
+  uiTestRepository.interruptActiveCertifications(configuredApp.id);
 }
 
 // ── Per-connection state ──────────────────────────────────────────────────────
@@ -162,6 +340,96 @@ const commandHandlers = new Map([
 const app = createMainApp({ root: ROOT, uiTestRepository, featureSessionService, qualityService });
 const server = createServer(app);
 const wss = new WebSocketServer({ server });
+
+function designIntakeActivityLabel(data = {}) {
+  const total = Number(data.totalCases) || 0;
+  const completed = Number(data.completedCases) || 0;
+  const current = total ? Math.min(total, completed + 1) : 0;
+  const progress = (verb, fallback) => total ? `${verb} ${current} of ${total}` : fallback;
+  return data.label || {
+    reading_files: 'Reading uploaded files',
+    understanding_requirements: 'Understanding requirements',
+    inspecting_application: 'Inspecting the application',
+    checking_requirements: 'Checking requirement gaps',
+    generating_cases: 'Generating test cases',
+    preparing: progress('Preparing test', 'Compiling browser steps'),
+    preparing_preflight: progress('Preparing test', 'Compiling browser steps'),
+    prepared: 'Browser steps prepared',
+    preflighting: progress('Running preflight', 'Running sandbox preflight'),
+    running_preflight: progress('Running preflight', 'Running sandbox preflight'),
+    repairing: 'Reviewing automation evidence',
+    repairing_preflight: 'Reviewing automation evidence',
+    final_sweep: progress('Verifying test', 'Running final verification'),
+    running: progress('Certifying test', 'Running certification'),
+    awaiting_repair_review: 'Reviewing automation evidence',
+    converting: 'Creating Test Design',
+    completed: 'Test Design ready',
+    preflight_passed: 'Test cases ready for approval',
+  }[data.phase] || data.message || 'Thinking';
+}
+
+function broadcastCertificationEvent({ appId, intakeId, type, data }) {
+  const recipients = [...wss.clients].filter(client => {
+    try {
+      return getActiveContext(getState(client)).app.id === appId;
+    } catch {
+      return false;
+    }
+  });
+  const intake = uiTestRepository.getIntake(appId, intakeId);
+  if (!intake) return;
+  const withArtifacts = {
+    ...intake,
+    artifacts: uiTestRepository.listArtifacts(appId, intake.id),
+  };
+  if (type === 'activity') {
+    const label = designIntakeActivityLabel(data);
+    recipients.forEach(client => send(client, 'design_intake_activity', {
+      intakeId,
+      ...data,
+      label,
+      persistent: data.persistent === true,
+    }));
+    return;
+  }
+  if (type === 'result' && data.status === 'completed' && data.session) {
+    const { preparedPlan, ...session } = data.session;
+    const convertedPlan = data.plan || preparedPlan || null;
+    recipients.forEach(client => {
+      send(client, 'design_intake_state', {
+        ...withArtifacts,
+        convertedPlan,
+        convertedSession: {
+          ...session,
+          artifacts: uiTestRepository.listArtifacts(appId, session.id),
+        },
+      });
+      send(client, 'feature_session_state', {
+        ...session,
+        artifacts: uiTestRepository.listArtifacts(appId, session.id),
+        preparedPlan: convertedPlan,
+        openStage: 'plan',
+      });
+      send(client, 'design_intake_certification_result', {
+        intakeId,
+        certificationId: data.certificationId,
+        status: 'completed',
+        sessionId: session.id,
+        planId: convertedPlan?.id || null,
+      });
+    });
+    return;
+  }
+  recipients.forEach(client => {
+    send(client, 'design_intake_state', withArtifacts);
+    if (type === 'result') {
+      send(client, 'design_intake_certification_result', {
+        intakeId,
+        ...data,
+      });
+    }
+  });
+}
 
 function layerLabel(type) {
   return ({
@@ -274,21 +542,28 @@ function injectUrl(plan, baseUrl) {
   };
 }
 
-function moduleUrlFromDoc(docContent, fallbackUrl) {
-  const urlM = String(docContent || '').match(/##\s*URL\s*\n(https?:\/\/[^\s]+)/i);
-  return urlM?.[1] || fallbackUrl;
+function actionablePlanValidationFeedback(error) {
+  const message = String(error?.message || error || 'Generated steps were invalid.');
+  if (/assertText.*empty value/i.test(message)) {
+    return `${message}. assertText can only verify non-empty documented text. Replace it with an assertText using an exact expected message, heading, count, or status from the requirements, or use expect with a grounded selector to verify visibility. Do not use assertText to verify an empty input.`;
+  }
+  return message;
 }
 
 // ── Get or generate plan ──────────────────────────────────────────────────────
 // ws is optional — when provided, logs generation progress to the execution panel
 async function getPlan(scenario, app, ws = null, options = {}) {
   const allowMemorySave = options.allowMemorySave !== false && !scenario?.temporary;
+  const strictGrounding = options.strictGrounding === true || scenario?.sessionDraft === true;
   const logGen = (text, level = 'info') => {
     console.log(`[getPlan] ${text}`);
     if (ws) send(ws, 'log', { text, level });
   };
 
   if (Array.isArray(scenario?.preparedSteps) && scenario.preparedSteps.length) {
+    if (scenario.sessionDraft && Number(scenario.groundingVersion || 0) < STEP_GROUNDING_VERSION) {
+      throw new Error(`Prepared steps for "${scenario.name}" use outdated page grounding. Prepare the plan again.`);
+    }
     const prepared = injectUrl({
       id: scenario.id,
       module: scenario.module,
@@ -296,6 +571,8 @@ async function getPlan(scenario, app, ws = null, options = {}) {
       testCaseId: scenario.testCaseId,
       version: scenario.version,
       definitionHash: scenario.definitionHash,
+      groundingVersion: scenario.groundingVersion || null,
+      preparationContextHash: scenario.preparationContextHash || null,
       steps: scenario.preparedSteps,
     }, app.baseUrl);
     validatePlan(prepared);
@@ -328,18 +605,70 @@ async function getPlan(scenario, app, ws = null, options = {}) {
 
   const docs    = loadAllDocs(app.docsDir);
   const docCtx  = options.docContext || docs.find(d => d.name === scenario.module)?.content || '';
-  const scenarioBaseUrl = moduleUrlFromDoc(docCtx, app.baseUrl);
+  const scenarioBaseUrl = options.targetUrl || resolveScenarioUrl(docCtx, app.baseUrl);
 
   if (ws) send(ws, 'log', { text: 'Capturing live browser DOM...', level: 'info' });
-  const browserCtx = await captureBrowserContext(app.baseUrl).catch(() => '');
+  const browserCtx = await captureBrowserContext(scenarioBaseUrl).catch(() => '');
+
+  const deterministicPlan = buildReadOnlyGroundedPlan({
+    scenario,
+    targetUrl: scenarioBaseUrl,
+    browserContext: browserCtx,
+  });
+  if (deterministicPlan) {
+    const plan = {
+      ...deterministicPlan,
+      testCaseId: options.testCaseId || scenario.testCaseId || null,
+      version: options.version || scenario.version || null,
+      definitionHash: options.definitionHash || scenario.definitionHash || null,
+      groundingVersion: STEP_GROUNDING_VERSION,
+      preparationContextHash: preparationContextHash({
+        definitionHash: options.definitionHash || scenario.definitionHash || null,
+        targetUrl: scenarioBaseUrl,
+        docContent: docCtx,
+      }),
+    };
+    validatePlan(plan);
+    validatePlanGrounding(plan, {
+      applicationBaseUrl: app.baseUrl,
+      targetUrl: scenarioBaseUrl,
+      docContent: docCtx,
+      browserContext: browserCtx,
+      expectedResults: scenario.expectedResults || [],
+    });
+    if (allowMemorySave) saveToMemory(app.id, plan);
+    logGen(`Prepared deterministic read-only plan: ${plan.module}/${plan.scenario} (${plan.steps.length} steps)`, 'success');
+    return plan;
+  }
 
   if (ws) send(ws, 'log', { text: 'Asking LLM to generate test steps...', level: 'info' });
 
   let plan = null;
   let validationFeedback = '';
   for (let attempt = 0; attempt < 2; attempt++) {
-    const batch = await generateAllScenarioSteps([scenario], docCtx, browserCtx, scenarioBaseUrl, validationFeedback);
-    plan = injectUrl(batch[0], app.baseUrl);
+    let batch;
+    try {
+      batch = await generateAllScenarioSteps(
+        [scenario],
+        docCtx,
+        browserCtx,
+        scenarioBaseUrl,
+        validationFeedback,
+        { strictGrounding },
+      );
+    } catch (error) {
+      validationFeedback = actionablePlanValidationFeedback(error);
+      if (attempt === 0) {
+        logGen('Generated steps were malformed; retrying with strict validation feedback.', 'warn');
+        continue;
+      }
+      break;
+    }
+    plan = normalizeGroundedPlanState(injectUrl(batch[0], app.baseUrl), {
+      targetUrl: scenarioBaseUrl,
+      expectedResults: scenario.expectedResults || [],
+      browserContext: browserCtx,
+    });
     if (!plan || !plan.steps?.length) {
       validationFeedback = `The result had no steps for ${scenario.name}.`;
       continue;
@@ -350,14 +679,27 @@ async function getPlan(scenario, app, ws = null, options = {}) {
     plan.testCaseId = options.testCaseId || scenario.testCaseId || null;
     plan.version = options.version || scenario.version || null;
     plan.definitionHash = options.definitionHash || scenario.definitionHash || null;
+    plan.groundingVersion = STEP_GROUNDING_VERSION;
+    plan.preparationContextHash = preparationContextHash({
+      definitionHash: plan.definitionHash,
+      targetUrl: scenarioBaseUrl,
+      docContent: docCtx,
+    });
     try {
       validatePlan(plan);
+      validatePlanGrounding(plan, {
+        applicationBaseUrl: app.baseUrl,
+        targetUrl: scenarioBaseUrl,
+        docContent: docCtx,
+        browserContext: browserCtx,
+        expectedResults: scenario.expectedResults || [],
+      });
       validationFeedback = '';
       break;
     } catch (error) {
-      validationFeedback = error.message;
+      validationFeedback = actionablePlanValidationFeedback(error);
       plan = null;
-      if (attempt === 0) logGen(`Generated steps failed validation; retrying with strict action feedback.`, 'warn');
+      if (attempt === 0) logGen(`Generated steps failed validation (${validationFeedback}); retrying with grounded feedback.`, 'warn');
     }
   }
   if (!plan) throw new Error(`Could not prepare valid steps for "${scenario.name}": ${validationFeedback}`);
@@ -393,6 +735,8 @@ function uiPlanToExecutionPlan(plan) {
         version: item.version,
         definitionHash: item.definitionHash,
         preparedSteps: item.steps,
+        groundingVersion: item.groundingVersion || null,
+        preparationContextHash: item.preparationContextHash || null,
         status: item.status,
         autoAdded: item.autoAdded,
         draftCaseId: item.draftCaseId || null,
@@ -596,8 +940,18 @@ wss.on('connection', ws => {
         const items = [];
         for (let index = 0; index < storedPlan.items.length; index++) {
           const item = storedPlan.items[index];
-          send(ws, 'plan_progress', { layer: 'UI', scenario: { id: item.scenarioId, module: item.featureId }, status: item.steps?.length ? 'ready' : 'preparing', index, total: storedPlan.items.length });
-          if (item.steps?.length) {
+          const targetUrl = resolveScenarioUrl(sessionDocs, targetApp.baseUrl);
+          const expectedPreparationHash = preparationContextHash({
+            definitionHash: item.definitionHash,
+            targetUrl,
+            docContent: sessionDocs,
+          });
+          const itemReady = item.steps?.length
+            && (!storedPlan.featureSessionId
+              || (Number(item.groundingVersion || 0) >= STEP_GROUNDING_VERSION
+                && item.preparationContextHash === expectedPreparationHash));
+          send(ws, 'plan_progress', { layer: 'UI', scenario: { id: item.scenarioId, module: item.featureId }, status: itemReady ? 'ready' : 'preparing', index, total: storedPlan.items.length });
+          if (itemReady) {
             items.push(item);
             continue;
           }
@@ -625,8 +979,14 @@ wss.on('connection', ws => {
             version: testCase.version || item.version,
             definitionHash: item.definitionHash,
             docContext: sessionDocs,
+            strictGrounding: !!storedPlan.featureSessionId,
           });
-          items.push({ ...item, steps: prepared.steps });
+          items.push({
+            ...item,
+            steps: prepared.steps,
+            groundingVersion: prepared.groundingVersion,
+            preparationContextHash: prepared.preparationContextHash,
+          });
           if (item.testCaseId) uiTestRepository.updateTestCaseReadiness(currentApp.id, item.testCaseId, 'ready');
           send(ws, 'plan_progress', { layer: 'UI', scenario, status: 'ready', index, total: storedPlan.items.length });
         }
@@ -665,6 +1025,16 @@ wss.on('connection', ws => {
     if (type === 'design_intake_chat') {
       try {
         send(ws, 'agent_state', 'thinking');
+        const currentIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+        send(ws, 'design_intake_activity', {
+          intakeId: data?.intakeId,
+          phase: currentIntake?.status === 'reviewing_cases' ? 'refining_cases' : 'analyzing',
+          label: currentIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Thinking',
+          message: currentIntake?.status === 'reviewing_cases'
+            ? 'Applying the requested test-case change.'
+            : 'Reading the supplied context and checking requirement gaps.',
+          persistent: false,
+        });
         const response = await featureSessionService.chatIntake(
           currentApp.id,
           data?.intakeId,
@@ -693,9 +1063,39 @@ wss.on('connection', ws => {
       return;
     }
 
+    if (type === 'analyze_design_intake') {
+      try {
+        send(ws, 'agent_state', 'thinking');
+        send(ws, 'design_intake_activity', {
+          intakeId: data?.intakeId,
+          phase: 'reading_files',
+          label: 'Reading uploaded files',
+          message: 'Reading uploaded files',
+          persistent: false,
+        });
+        const intake = await featureSessionService.analyzeIntake(currentApp.id, data?.intakeId);
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
     if (type === 'resolve_design_intake_gap') {
       try {
         send(ws, 'agent_state', 'thinking');
+        send(ws, 'design_intake_activity', {
+          intakeId: data?.intakeId,
+          phase: 'checking_requirements',
+          label: 'Checking requirement gaps',
+          message: 'Applying the answer and checking whether more requirement decisions are needed.',
+          persistent: false,
+        });
         const intake = await featureSessionService.resolveIntakeGap(currentApp.id, data?.intakeId, data || {});
         send(ws, 'design_intake_state', {
           ...intake,
@@ -744,26 +1144,104 @@ wss.on('connection', ws => {
 
     if (type === 'approve_design_intake') {
       try {
+        if (st.activeRun?.status === 'running') {
+          throw new Error('Wait for the active application execution to finish before starting certification.');
+        }
         send(ws, 'agent_state', 'thinking');
-        const session = featureSessionService.approveIntake(currentApp.id, data?.intakeId, data || {});
-        const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+        const intake = await featureSessionService.approveIntake(currentApp.id, data?.intakeId, data || {}, {
+          ws,
+          onProgress: progress => {
+            const preparingIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+            send(ws, 'design_intake_state', {
+              ...preparingIntake,
+              artifacts: uiTestRepository.listArtifacts(currentApp.id, preparingIntake.id),
+              preparationProgress: progress,
+            });
+          },
+        });
         send(ws, 'design_intake_state', {
           ...intake,
           artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-          convertedSession: {
-            ...session,
-            artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id),
-          },
-        });
-        send(ws, 'feature_session_state', {
-          ...session,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id),
-          openStage: 'cases',
         });
       } catch (error) {
+        const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+        if (intake) {
+          send(ws, 'design_intake_state', {
+            ...intake,
+            artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+          });
+        }
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_approval' });
       } finally {
         send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'recheck_design_intake_environment') {
+      try {
+        send(ws, 'agent_state', 'thinking');
+        const intake = await featureSessionService.recheckIntakeEnvironment(currentApp.id, data?.intakeId);
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_environment' });
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'retry_design_intake_preflight') {
+      try {
+        const intake = featureSessionService.retryIntakePreflight(currentApp.id, data?.intakeId);
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_preflight' });
+      }
+      return;
+    }
+
+    if (type === 'review_design_intake_repair') {
+      try {
+        const intake = certificationService.reviewRepair(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
+      }
+      return;
+    }
+
+    if (type === 'resume_design_intake_certification') {
+      try {
+        const intake = certificationService.resume(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
+      }
+      return;
+    }
+
+    if (type === 'retry_design_intake_case') {
+      try {
+        const intake = certificationService.retry(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
       }
       return;
     }
@@ -1109,9 +1587,54 @@ Return ONLY valid JSON:
 
     // ── Run a full layer plan (from planFeature) ──────────────────────────────
     if (type === 'run_plan') {
-      const { plan, layerIndex } = data; // layerIndex = null means run all layers
+      let { plan } = data;
+      const { layerIndex } = data; // layerIndex = null means run all layers
       const runApp = st.currentApp;
+      if (executionLeases.isBusy(runApp.id)) {
+        send(ws, 'ui_testing_error', {
+          message: 'Test Design certification is using this application. Run the plan after certification pauses or completes.',
+          area: 'execution',
+        });
+        return;
+      }
+      if (plan?.uiPlanId) {
+        const storedPlan = uiTestRepository.getPlan(runApp.id, plan.uiPlanId);
+        if (!storedPlan) {
+          send(ws, 'ui_testing_error', { message: 'UI test plan not found.', area: 'plan_preparation' });
+          return;
+        }
+        if (storedPlan.preparationStatus !== 'ready' || storedPlan.items.some(item => !item.steps?.length)) {
+          send(ws, 'ui_testing_error', {
+            message: 'The plan must be prepared with the current application context before it can run.',
+            area: 'plan_preparation',
+          });
+          return;
+        }
+        plan = uiPlanToExecutionPlan(storedPlan);
+      }
       const layers = layerIndex != null ? [plan.layers[layerIndex]] : plan.layers;
+      const preflightPlans = new Map();
+      try {
+        send(ws, 'agent_state', 'thinking');
+        for (const layer of layers) {
+          if (layer.runner !== 'ui') continue;
+          for (const scenario of layer.scenarios || []) {
+            const scenarioWithRunner = { ...scenario, runner: layer.runner };
+            const prepared = await getPlan(scenarioWithRunner, runApp, ws, {
+              allowMemorySave: !scenarioWithRunner.temporary,
+              strictGrounding: !!scenarioWithRunner.sessionDraft,
+            });
+            preflightPlans.set(`${scenarioWithRunner.module}:${scenarioWithRunner.id}`, prepared);
+          }
+        }
+      } catch (error) {
+        send(ws, 'ui_testing_error', {
+          message: `Plan preparation failed: ${error.message}`,
+          area: 'plan_preparation',
+        });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
       const runId = crypto.randomUUID();
       const startedAt = new Date().toISOString();
       const totalPlannedScenarios = layers.reduce((n, l) => n + ((l.scenarios || []).length), 0);
@@ -1155,7 +1678,8 @@ Return ONLY valid JSON:
             // Standard Playwright execution
             let browser = null;
             try {
-              const p = await getPlan(scenarioWithRunner, runApp, ws, { allowMemorySave });
+              const p = preflightPlans.get(`${scenarioWithRunner.module}:${scenarioWithRunner.id}`);
+              if (!p) throw new Error(`Prepared steps are missing for "${scenarioWithRunner.name}".`);
               if (scenarioWithRunner.temporary) {
                 st.temporaryScenarioPlans[scenarioKeyId(layer.type, scenarioWithRunner)] = p;
               }
@@ -1342,12 +1866,24 @@ Return ONLY valid JSON:
     if (type === 'run_scenario') {
       const { module: modId, scenarioId, scenarioName, scenarioDesc } = data;
       const runApp = st.currentApp;
-      send(ws,'agent_state','running'); send(ws,'execution_start',{module:modId,scenario:scenarioId,app:runApp.name});
-      phase(ws,`── ${modId} / ${scenarioName||scenarioId} ──`);
+      if (executionLeases.isBusy(runApp.id)) {
+        send(ws, 'ui_testing_error', { message: 'Test Design certification is currently using this application.', area: 'execution' });
+        return;
+      }
       const scenario = { id:scenarioId, name:scenarioName||scenarioId.replace(/_/g,' '), description:scenarioDesc||'', module:modId };
       let browser = null;
+      let plan;
       try {
-        const plan = await getPlan(scenario, runApp, ws);
+        send(ws, 'agent_state', 'thinking');
+        plan = await getPlan(scenario, runApp, ws);
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: `Test preparation failed: ${error.message}`, area: 'plan_preparation' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+      send(ws,'agent_state','running'); send(ws,'execution_start',{module:modId,scenario:scenarioId,app:runApp.name});
+      phase(ws,`── ${modId} / ${scenarioName||scenarioId} ──`);
+      try {
         browser = await launchChromium({ headless: false });
         const { result, healCount, healMeta } = await executeScenario(ws, plan, scenario, runApp.baseUrl, browser, runApp.id);
         const rpt = { status:result.status, healCount, scenarios:[{scenario,result,healCount,healMeta}], summary:{total:1,passed:(result.status==='success'&&!healCount)?1:0,failed:result.status==='failed'?1:0,skipped:0,healed:healCount} };
@@ -1362,24 +1898,46 @@ Return ONLY valid JSON:
     if (type === 'run_module') {
       const { module: modId, runnerId = 'ui', appId } = data;
       const runApp = appId ? getApp(appId) : st.currentApp;
-      send(ws,'agent_state','running'); send(ws,'execution_start',{module:modId,scenario:'all',app:runApp.name,runner:runnerId});
+      if (executionLeases.isBusy(runApp.id)) {
+        send(ws, 'ui_testing_error', { message: 'Test Design certification is currently using this application.', area: 'execution' });
+        return;
+      }
       const docs = loadAllDocs(runApp.docsDir);
       const doc = docs.find(d=>d.name===modId);
       const scenarios = parseScenariosFromDoc(doc);
       if(!scenarios.length){send(ws,'chat_reply',{text:`No scenarios for "${modId}".`,intent:'warn'});send(ws,'agent_state','idle');return;}
       if (runnerId !== 'ui') {
+        send(ws,'agent_state','running'); send(ws,'execution_start',{module:modId,scenario:'all',app:runApp.name,runner:runnerId});
         const rpt = await runSpecialistSuite(ws, runnerId, scenarios, runApp, 'module');
         if (rpt) st.lastRun = rpt;
         send(ws,'agent_state','idle');
         return;
       }
+      const preparedPlans = new Map();
+      try {
+        send(ws, 'agent_state', 'thinking');
+        for (const scenario of scenarios) {
+          preparedPlans.set(`${scenario.module}:${scenario.id}`, await getPlan(scenario, runApp, ws));
+        }
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: `Module preparation failed: ${error.message}`, area: 'plan_preparation' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+      send(ws,'agent_state','running'); send(ws,'execution_start',{module:modId,scenario:'all',app:runApp.name,runner:runnerId});
       const results=[]; let healed=0, browser=null;
       try {
         browser = await launchChromium({headless:false});
         for(const s of scenarios){
           phase(ws,`── ${s.name} ──`); send(ws,'scenario_start',s);
-          try { const plan=await getPlan(s,runApp,ws); const {result,healCount,healMeta}=await executeScenario(ws,plan,s,runApp.baseUrl,browser,runApp.id); results.push({scenario:s,result,healCount,healMeta}); healed+=healCount; }
-          catch(e){ log(ws,`Failed to get plan for ${s.name}: ${e.message}`,'error'); results.push({scenario:s,result:{status:'failed',results:[],error:e.message},healCount:0,healMeta:null}); }
+          try {
+            const plan = preparedPlans.get(`${s.module}:${s.id}`);
+            const {result,healCount,healMeta}=await executeScenario(ws,plan,s,runApp.baseUrl,browser,runApp.id);
+            results.push({scenario:s,result,healCount,healMeta}); healed+=healCount;
+          } catch (error) {
+            log(ws, `Execution failed for ${s.name}: ${error.message}`, 'error');
+            results.push({scenario:s,result:{status:'failed',results:[],error:error.message},healCount:0,healMeta:null});
+          }
           await new Promise(r=>setTimeout(r,300));
         }
       } finally { if(browser) await browser.close(); }
@@ -1392,23 +1950,45 @@ Return ONLY valid JSON:
     if (type === 'run_regression') {
       const { runnerId = 'ui', appId } = data || {};
       const runApp = appId ? getApp(appId) : st.currentApp;
-      send(ws,'agent_state','running'); send(ws,'execution_start',{module:'all',scenario:'regression',app:runApp.name,runner:runnerId});
+      if (executionLeases.isBusy(runApp.id)) {
+        send(ws, 'ui_testing_error', { message: 'Test Design certification is currently using this application.', area: 'execution' });
+        return;
+      }
       const docs = loadAllDocs(runApp.docsDir);
       const all = [];
       docs.forEach(d=>all.push(...parseScenariosFromDoc(d)));
       if (runnerId !== 'ui') {
+        send(ws,'agent_state','running'); send(ws,'execution_start',{module:'all',scenario:'regression',app:runApp.name,runner:runnerId});
         const rpt = await runSpecialistSuite(ws, runnerId, all, runApp, 'regression');
         if (rpt) st.lastRun = rpt;
         send(ws,'agent_state','idle');
         return;
       }
+      const preparedPlans = new Map();
+      try {
+        send(ws, 'agent_state', 'thinking');
+        for (const scenario of all) {
+          preparedPlans.set(`${scenario.module}:${scenario.id}`, await getPlan(scenario, runApp, ws));
+        }
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: `Regression preparation failed: ${error.message}`, area: 'plan_preparation' });
+        send(ws, 'agent_state', 'idle');
+        return;
+      }
+      send(ws,'agent_state','running'); send(ws,'execution_start',{module:'all',scenario:'regression',app:runApp.name,runner:runnerId});
       const results=[]; let healed=0, browser=null;
       try {
         browser=await launchChromium({headless:false});
         for(const s of all){
           phase(ws,`── ${s.module}/${s.name} ──`); send(ws,'scenario_start',s);
-          try{const plan=await getPlan(s,runApp,ws);const {result,healCount,healMeta}=await executeScenario(ws,plan,s,runApp.baseUrl,browser,runApp.id);results.push({scenario:s,result,healCount,healMeta});healed+=healCount;}
-          catch(e){log(ws,`Failed to get plan for ${s.name}: ${e.message}`,'error');results.push({scenario:s,result:{status:'failed',results:[],error:e.message},healCount:0,healMeta:null});}
+          try {
+            const plan=preparedPlans.get(`${s.module}:${s.id}`);
+            const {result,healCount,healMeta}=await executeScenario(ws,plan,s,runApp.baseUrl,browser,runApp.id);
+            results.push({scenario:s,result,healCount,healMeta});healed+=healCount;
+          } catch (error) {
+            log(ws, `Execution failed for ${s.name}: ${error.message}`, 'error');
+            results.push({scenario:s,result:{status:'failed',results:[],error:error.message},healCount:0,healMeta:null});
+          }
           await new Promise(r=>setTimeout(r,300));
         }
       } finally{if(browser)await browser.close();}

@@ -5,6 +5,9 @@
     "description": "Demo web app \u2014 login, dashboard, projects, profile, team access",
     "baseUrl": "http://localhost:4000/testapp",
     "docsDir": "./docs",
+    "testEnvironment": {
+      "adapter": "isolated-browser"
+    },
     "color": "4F46E5",
     "icon": "T"
   },
@@ -14,6 +17,9 @@
     "description": "Backend-driven tables with filters and form validation",
     "baseUrl": "http://localhost:4001",
     "docsDir": "./docs-dataapp",
+    "testEnvironment": {
+      "adapter": "dataapp-mock-browser"
+    },
     "color": "059669",
     "icon": "D"
   }

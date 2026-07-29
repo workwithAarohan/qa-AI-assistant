@@ -11,6 +11,15 @@ import { buildSourceAnalysis, parseCsv, summarizeArtifact } from '../../scripts/
 import { applyCaseOperation, applyCaseUndo, createCaseModificationService } from '../../scripts/ui-testing/case-modification-service.js';
 import { resolveApplicationUrl } from '../../shared/app-url.js';
 import { canonicalUiAction, normalizeGeneratedUiAction } from '../../shared/ui-actions.js';
+import {
+  STEP_GROUNDING_VERSION,
+  buildReadOnlyGroundedPlan,
+  extractDocumentedSelectors,
+  normalizeGroundedPlanState,
+  preparationContextHash,
+  resolveScenarioUrl,
+  validatePlanGrounding,
+} from '../../scripts/ui-testing/step-grounding.js';
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-ui-testing-'));
@@ -35,11 +44,14 @@ function stageIntakeProposal(repository, appId, intakeId, cases = [{
   selected: true,
 }]) {
   const analysis = {
+    schemaVersion: 3,
     id: 'analysis-1',
     status: 'ready',
     inputHash: 'fixture',
     analyzedAt: new Date().toISOString(),
     sourceSummaries: [],
+    facts: [],
+    conflicts: [],
     gaps: [],
     riskCounts: { critical: cases.length, high: 0, medium: 0, low: 0 },
     proposedCases: cases,
@@ -54,6 +66,25 @@ function stageIntakeProposal(repository, appId, intakeId, cases = [{
     selectedCaseIds: cases.map(testCase => testCase.id),
     proposalRevision: 1,
   });
+}
+
+function preparedIntakePlans(cases = [{
+  id: 'successful_invitation',
+  title: 'Successful invitation',
+}]) {
+  return cases.map(testCase => ({
+    id: testCase.id,
+    draftCaseId: testCase.id,
+    module: 'team_invitations',
+    scenario: testCase.id,
+    definitionHash: `hash-${testCase.id}`,
+    groundingVersion: STEP_GROUNDING_VERSION,
+    preparationContextHash: `context-${testCase.id}`,
+    steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'assertText', selector: '#team-heading', value: 'Team access' },
+    ],
+  }));
 }
 
 test('UI library migration is idempotent and cached steps do not imply verification', t => {
@@ -137,16 +168,97 @@ test('provisional design intake stays out of the session list until final approv
   assert.throws(() => repository.convertIntake('testapp', intake.id), /Finalize and approve/);
 
   stageIntakeProposal(repository, 'testapp', intake.id);
-  const approval = { analysisId: 'analysis-1', proposalRevision: 1, caseIds: ['successful_invitation'] };
+  assert.throws(() => repository.approveIntake('testapp', intake.id, {
+    analysisId: 'analysis-1',
+    proposalRevision: 1,
+    caseIds: ['successful_invitation'],
+  }), /validated browser steps/);
+  assert.equal(repository.listSessions('testapp').length, 0);
+  const approval = {
+    analysisId: 'analysis-1',
+    proposalRevision: 1,
+    caseIds: ['successful_invitation'],
+    preparedPlans: preparedIntakePlans(),
+  };
   const session = repository.approveIntake('testapp', intake.id, approval);
   const duplicate = repository.approveIntake('testapp', intake.id, approval);
   assert.equal(repository.listSessions('testapp').length, 1);
   assert.equal(session.title, 'Team invitations');
   assert.equal(session.conversation.length, 1);
   assert.equal(session.draftCases.length, 1);
+  assert.equal(session.preparedPlan.preparationStatus, 'ready');
   assert.equal(duplicate.id, session.id);
   assert.equal(repository.getIntake('testapp', intake.id).status, 'converted');
   assert.equal(repository.getIntake('testapp', intake.id).convertedSessionId, session.id);
+});
+
+test('intake approval prepares every selected case before creating a run-ready design', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Team invitations',
+    goal: 'Verify the documented Team access behavior with validated browser steps.',
+    featureName: 'Team invitations',
+  });
+  stageIntakeProposal(repository, 'testapp', intake.id);
+  const approval = {
+    analysisId: 'analysis-1',
+    proposalRevision: 1,
+    caseIds: ['successful_invitation'],
+  };
+  const failingService = createFeatureSessionService({
+    repository,
+    prepareIntakePlans: async () => {
+      throw new Error('Step 2 action "assertText" has an empty value');
+    },
+  });
+  await assert.rejects(() => failingService.approveIntake('testapp', intake.id, approval), /empty value/);
+  assert.equal(repository.listSessions('testapp').length, 0);
+  assert.equal(repository.getIntake('testapp', intake.id).status, 'reviewing_cases');
+
+  const service = createFeatureSessionService({
+    repository,
+    prepareIntakePlans: async ({ selectedCases }) => preparedIntakePlans(selectedCases),
+  });
+  const session = await service.approveIntake('testapp', intake.id, approval);
+  assert.equal(session.preparedPlan.preparationStatus, 'ready');
+  assert.equal(session.preparedPlan.items[0].steps[1].value, 'Team access');
+  assert.equal(repository.getSession('testapp', session.id).planId, session.preparedPlan.id);
+});
+
+test('unfinished legacy intake analysis is retained as stale and requires re-analysis', t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    status: 'awaiting_answers',
+    title: 'Legacy intake',
+    goal: 'Verify retained sources can be analyzed again after the grounding upgrade.',
+    activeQuestionGapId: 'old_gap',
+    analysis: {
+      id: 'legacy-analysis',
+      status: 'awaiting_gap_resolution',
+      sourceSummaries: [{ name: 'requirements.md', kind: 'md' }],
+      gaps: [{
+        id: 'old_gap',
+        statement: 'Old ungrounded question',
+        impact: 'Old ungrounded impact',
+        blocking: true,
+        options: [],
+      }],
+    },
+    proposedCases: [{ id: 'old_case', title: 'Old case', objective: 'Old objective', expectedResults: ['Old result'], priority: 'high' }],
+    selectedCaseIds: ['old_case'],
+  });
+
+  const restored = repository.getIntake('testapp', intake.id);
+  assert.equal(restored.status, 'collecting_context');
+  assert.equal(restored.analysis.status, 'stale');
+  assert.equal(restored.activeQuestionGapId, null);
+  assert.deepEqual(restored.proposedCases, []);
+  assert.deepEqual(restored.selectedCaseIds, []);
+  assert.equal(restored.analysis.sourceSummaries[0].name, 'requirements.md');
 });
 
 test('intake conversion transfers private artifacts to the canonical session', async t => {
@@ -176,6 +288,7 @@ test('intake conversion transfers private artifacts to the canonical session', a
     analysisId: 'analysis-1',
     proposalRevision: 1,
     caseIds: ['successful_invitation'],
+    preparedPlans: preparedIntakePlans(),
   });
   const transferred = repository.listArtifacts('testapp', session.id);
   assert.equal(transferred.length, 1);
@@ -205,6 +318,7 @@ test('intake chat analyzes context and proposes cases without creating a canonic
         objective: 'Verify a successful invite appears in the pending member list.',
         expectedResults: ['The pending member list contains the invitation.'],
         priority: 'critical',
+        evidenceIds: ['description:requirement:1'],
       }],
     },
   ];
@@ -223,7 +337,18 @@ test('intake chat analyzes context and proposes cases without creating a canonic
   assert.equal(result.intake.status, 'reviewing_cases');
   assert.equal(result.intake.proposedCases.length, 1);
   assert.equal(repository.listSessions('testapp').length, 0);
-  assert.match(result.reply, /prepared 1 risk-ranked test case/i);
+  assert.match(result.reply, /prepared 1 grounded test case/i);
+  const sourceSummaryIndex = result.intake.conversation.findIndex(message => message.kind === 'source_summary');
+  const proposalSummaryIndex = result.intake.conversation.findIndex(message => message.kind === 'proposal_summary');
+  assert.ok(sourceSummaryIndex >= 0);
+  assert.ok(proposalSummaryIndex > sourceSummaryIndex);
+  assert.ok(result.intake.conversation[sourceSummaryIndex].structured.summaryBullets.length >= 3);
+  assert.deepEqual(result.intake.conversation[proposalSummaryIndex].structured.riskCounts, {
+    critical: 1,
+    high: 0,
+    medium: 0,
+    low: 0,
+  });
 });
 
 test('feature session navigation remains inside the active application origin', () => {
@@ -330,7 +455,124 @@ test('structured artifact analysis extracts markdown criteria and quoted CSV sam
   assert.deepEqual(csv.columns, ['email', 'role', 'note']);
   assert.equal(csv.rowCount, 2);
   assert.deepEqual(csv.sampleValues.note, ['First, invited', 'Existing']);
+  assert.deepEqual(csv.sampleRows[0], { email: 'qa@example.com', role: 'Viewer', note: 'First, invited' });
   assert.equal(csv.malformedRows, 0);
+});
+
+test('Team Invitation sources preserve requirement hierarchy and CSV row relationships', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const requirements = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-requirements.md'), 'utf8');
+  const data = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-test-data.csv'), 'utf8');
+  const markdown = summarizeArtifact(
+    { id: 'team-requirements', name: 'team-invitations-requirements.md', extension: '.md', extractionStatus: 'ready' },
+    requirements,
+  );
+  const csv = summarizeArtifact(
+    { id: 'team-data', name: 'team-invitations-test-data.csv', extension: '.csv', extractionStatus: 'ready' },
+    data,
+  );
+
+  assert.ok(markdown.acceptanceCriteria.some(item => item.includes('Email address is required')));
+  assert.ok(markdown.acceptanceCriteria.some(item => item.includes('normalized lowercase email')));
+  assert.ok(markdown.selectors.includes('#invite-email'));
+  assert.ok(markdown.selectors.includes('#invitation-note'));
+  assert.ok(markdown.routes.includes('/team'));
+  assert.equal(csv.sampleRows.length, 6);
+  assert.equal(csv.sampleRows.find(row => row.case === 'valid_editor').expected_status, 'Pending');
+  assert.equal(csv.sampleRows.find(row => row.case === 'empty_email').expected_status, 'No new row');
+
+  const session = repository.createSession('testapp', {
+    title: 'Team invitations',
+    goal: 'Verify the documented Team invitation requirements and expected outcomes.',
+    featureName: 'Team invitations',
+  });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: session.id,
+    file: { originalname: 'team-invitations-requirements.md', mimetype: 'text/markdown', buffer: Buffer.from(requirements) },
+  });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: session.id,
+    file: { originalname: 'team-invitations-test-data.csv', mimetype: 'text/csv', buffer: Buffer.from(data) },
+  });
+  const analysis = buildSourceAnalysis(repository, 'testapp', repository.getSession('testapp', session.id));
+  assert.equal(analysis.schemaVersion, 3);
+  assert.equal(analysis.conflicts.length, 0);
+  assert.ok(analysis.facts.some(fact => fact.text.includes('must create one new table row')));
+});
+
+test('Team Invitation analysis rejects a model-invented CSV conflict', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const requirements = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-requirements.md'), 'utf8');
+  const data = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-test-data.csv'), 'utf8');
+  const session = repository.createSession('testapp', {
+    title: 'Team invitations',
+    goal: 'Verify the documented Team invitation requirements and observable outcomes.',
+    featureName: 'Team invitations',
+  });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: session.id,
+    file: { originalname: 'team-invitations-requirements.md', mimetype: 'text/markdown', buffer: Buffer.from(requirements) },
+  });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: session.id,
+    file: { originalname: 'team-invitations-test-data.csv', mimetype: 'text/csv', buffer: Buffer.from(data) },
+  });
+  const facts = buildSourceAnalysis(repository, 'testapp', repository.getSession('testapp', session.id)).facts;
+  const requirementEvidenceId = facts.find(fact => fact.text.includes('must create one new table row')).id;
+  const rowEvidenceId = facts.find(fact => fact.row?.case === 'valid_editor').id;
+  const responses = [
+    { gaps: [{
+      id: 'invented_conflict',
+      question: 'Do valid Editor invitations conflict with the pending-row requirement?',
+      impact: 'The expected member-list result would be uncertain.',
+      details: 'The model incorrectly separated values that belong to complete CSV rows.',
+      classification: 'expected_outcome',
+      blocking: true,
+      evidenceIds: [rowEvidenceId],
+      options: [
+        { id: 'row', label: 'Add pending row', resolution: 'Add one Pending row for every valid role.' },
+        { id: 'none', label: 'Do not add row', resolution: 'Show only the success message for Editor invitations.' },
+      ],
+    }] },
+    { gaps: [] },
+    { testCases: [{
+      id: 'stable_snake_case_id',
+      title: 'Send a valid Editor invitation',
+      objective: 'Verify a valid Editor invitation creates a pending member row.',
+      expectedResults: ['One Pending row shows the normalized email and Editor role.'],
+      priority: 'critical',
+      evidenceIds: [requirementEvidenceId],
+    }] },
+    { testCases: [{
+      id: 'valid_editor_invitation',
+      title: 'Send a valid Editor invitation',
+      objective: 'Verify a valid Editor invitation creates a pending member row.',
+      expectedResults: ['One Pending row shows the normalized email and Editor role.'],
+      priority: 'critical',
+      evidenceIds: [requirementEvidenceId],
+    }] },
+  ];
+  let calls = 0;
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify(responses[calls++]) } }),
+  });
+
+  const result = await service.analyze('testapp', session.id);
+  assert.equal(result.analysis.status, 'ready');
+  assert.equal(result.analysis.gaps.length, 0);
+  assert.equal(result.analysis.proposedCases[0].id, 'send_a_valid_editor_invitation');
+  assert.equal(calls, 4);
 });
 
 test('structured artifact analysis covers JSON, document text, and description-only sessions', t => {
@@ -390,6 +632,9 @@ test('UI step validation rejects aliases outside the shared action contract', ()
   assert.throws(() => validatePlan({ module: 'table', scenario: 'sort', steps: [{ action: 'expectText', selector: '#result', value: 'Done' }] }), /invalid action/);
   const plan = { module: 'table', scenario: 'sort', steps: [{ action: 'assertText', selector: '#result', value: 'Done' }] };
   assert.equal(validatePlan(plan), true);
+  assert.throws(() => validatePlan({ module: 'team', scenario: 'fill', steps: [{ action: 'fill', selector: '#invite-email' }] }), /missing value/);
+  assert.throws(() => validatePlan({ module: 'team', scenario: 'text', steps: [{ action: 'assertText', selector: '#invite-error', value: '' }] }), /empty value/);
+  assert.throws(() => validatePlan({ module: 'team', scenario: 'wait', steps: [{ action: 'wait' }] }), /missing value/);
 });
 
 test('generated legacy aliases are normalized before strict validation', () => {
@@ -402,6 +647,128 @@ test('generated legacy aliases are normalized before strict validation', () => {
   ] };
   assert.equal(validatePlan(plan), true);
   assert.throws(() => validatePlan({ module: 'team', scenario: 'open', steps: [{ action: 'expectUrl', value: 'Team access' }] }), /path beginning/);
+});
+
+test('grounded state normalization repairs supported URL, empty-input, and selected-option checks', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team',
+    scenario: 'initial_state',
+    steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'expectUrl', value: 'Team access' },
+      { action: 'assertText', selector: '#invite-email', value: '' },
+      { action: 'assertText', selector: '#invite-role', value: 'Viewer' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: [
+      'The browser URL is `/team`.',
+      'The Work email field (#invite-email) is empty.',
+      "The Role selection (#invite-role) defaults to 'Viewer'.",
+    ],
+    browserContext: 'input #invite-email placeholder="teammate@company.com"\nselect #invite-role',
+  });
+  assert.equal(plan.steps[1].value, '/team');
+  assert.deepEqual(plan.steps[2], { action: 'expect', selector: '#invite-email:placeholder-shown' });
+  assert.equal(plan.steps[3].selector, '#invite-role option:checked');
+  assert.equal(validatePlan(plan), true);
+});
+
+test('read-only scenarios compile from documented state without an LLM interaction', () => {
+  const plan = buildReadOnlyGroundedPlan({
+    scenario: {
+      id: 'initial_state',
+      module: 'team',
+      name: 'Verify Team Access page initial load and state',
+      objective: 'Verify the documented initial page state.',
+      expectedResults: [
+        'The browser URL is `/team`.',
+        'The page heading is `Team access` (#team-heading).',
+        'The Work email field (#invite-email) is empty.',
+        "The Role selection (#invite-role) defaults to 'Viewer'.",
+      ],
+    },
+    targetUrl: 'http://localhost:4000/team',
+    browserContext: 'h1 #team-heading "Team access"\ninput #invite-email placeholder="teammate@company.com"\nselect #invite-role',
+  });
+  assert.deepEqual(plan.steps, [
+    { action: 'navigate', value: '/team' },
+    { action: 'expectUrl', value: '/team' },
+    { action: 'assertText', selector: '#team-heading', value: 'Team access' },
+    { action: 'expect', selector: '#invite-email:placeholder-shown' },
+    { action: 'assertText', selector: '#invite-role option:checked', value: 'Viewer' },
+  ]);
+  assert.equal(buildReadOnlyGroundedPlan({
+    scenario: {
+      id: 'submit',
+      name: 'Send a valid invitation',
+      objective: 'Submit the invitation form.',
+      expectedResults: ['The success message (#invite-success) displays `Invitation sent`.'],
+    },
+    targetUrl: 'http://localhost:4000/team',
+  }), null);
+});
+
+test('feature preparation resolves the documented route and rejects selectors from another page', () => {
+  const requirements = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-requirements.md'), 'utf8');
+  const targetUrl = resolveScenarioUrl(requirements, 'http://localhost:4000/testapp');
+  assert.equal(targetUrl, 'http://localhost:4000/team');
+  assert.ok(extractDocumentedSelectors(requirements).has('#invite-email'));
+
+  const context = 'URL: http://localhost:4000/team\n  input #invite-email\n  button #send-invite-btn\n  div #invite-error';
+  const plan = {
+    module: 'team',
+    scenario: 'required_email',
+    steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'click', selector: '#send-invite-btn' },
+      { action: 'assertText', selector: '#invite-error', value: 'Email address is required' },
+    ],
+  };
+  assert.equal(validatePlanGrounding(plan, {
+    applicationBaseUrl: 'http://localhost:4000/testapp',
+    targetUrl,
+    docContent: requirements,
+    browserContext: context,
+  }), true);
+  assert.throws(() => validatePlanGrounding({
+    ...plan,
+    steps: [{ action: 'fill', selector: '#password', value: 'secret' }],
+  }, {
+    applicationBaseUrl: 'http://localhost:4000/testapp',
+    targetUrl,
+    docContent: requirements,
+    browserContext: context,
+  }), /not present/);
+  assert.throws(() => validatePlanGrounding({
+    ...plan,
+    steps: [{ action: 'assertText', selector: '#member-count', value: '3 active members' }],
+  }, {
+    applicationBaseUrl: 'http://localhost:4000/testapp',
+    targetUrl,
+    docContent: requirements,
+    browserContext: context,
+    expectedResults: [
+      'The success message (#invite-success) displays `Invitation sent`.',
+      'The pending note (#invitation-note) displays `1 pending invitation.`.',
+    ],
+  }), /not part of this scenario's expected results/);
+  assert.throws(() => validatePlanGrounding({
+    ...plan,
+    steps: [{ action: 'assertText', selector: '#invitation-note', value: '2 pending invitations.' }],
+  }, {
+    applicationBaseUrl: 'http://localhost:4000/testapp',
+    targetUrl,
+    docContent: requirements,
+    browserContext: context,
+    expectedResults: ['The pending note (#invitation-note) displays `1 pending invitation.`.'],
+  }), /not stated in this scenario's expected results/);
+  assert.equal(preparationContextHash({
+    definitionHash: 'definition',
+    targetUrl,
+    docContent: requirements,
+  }).length, 64);
+  assert.equal(STEP_GROUNDING_VERSION, 3);
 });
 
 test('feature session source URLs are reduced to paths before LLM use', async t => {
@@ -445,7 +812,7 @@ test('feature analysis stores grounded proposals only inside its session', async
   const two = repository.createSession('testapp', { title: 'Delete', goal: 'Verify the documented delete confirmation behavior', featureName: 'Delete' });
   const generate = async () => ({ response: { text: () => JSON.stringify({
     clarificationQuestions: [],
-    testCases: [{ id: 'save_success', title: 'Save succeeds', objective: 'Verify save confirmation', preconditions: [], expectedResults: ['Confirmation is visible'], priority: 'high' }],
+    testCases: [{ id: 'save_success', title: 'Save succeeds', objective: 'Verify save confirmation', preconditions: [], expectedResults: ['Confirmation is visible'], priority: 'high', evidenceIds: ['description:requirement:1'] }],
   }) } });
   const service = createFeatureSessionService({ repository, generate });
 
@@ -479,6 +846,7 @@ test('blocking requirement gaps prevent generation until a validated resolution 
         impact: 'The expected result for a repeated email cannot be asserted.',
         classification: 'business_rule',
         blocking: true,
+        evidenceIds: ['description:requirement:1'],
         options: [
           { id: 'reject', label: 'Reject duplicates', resolution: 'Show a duplicate warning and create no second invitation.' },
           { id: 'replace', label: 'Replace pending invitation', resolution: 'Replace the existing pending invitation with the latest role.' },
@@ -491,6 +859,7 @@ test('blocking requirement gaps prevent generation until a validated resolution 
         objective: 'Verify a repeated email is rejected',
         expectedResults: ['A duplicate warning is visible'],
         priority: 'high',
+        evidenceIds: ['description:requirement:1'],
       }],
     }) } };
   };
@@ -530,6 +899,7 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
         impact: 'A repeated email needs a deterministic expected outcome.',
         classification: 'business_rule',
         blocking: true,
+        evidenceIds: ['description:requirement:1'],
         options: [
           { id: 'reject', label: 'Reject duplicate', resolution: 'Show an error and create no row.' },
           { id: 'replace', label: 'Replace invitation', resolution: 'Replace the existing pending invitation.' },
@@ -541,6 +911,7 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
         impact: 'The success assertion needs an observable message or row.',
         classification: 'expected_outcome',
         blocking: true,
+        evidenceIds: ['description:requirement:1'],
         options: [
           { id: 'row_only', label: 'Pending row only', resolution: 'Show the invitation in the pending list.' },
           { id: 'message_only', label: 'Message only', resolution: 'Show a success confirmation.' },
@@ -553,6 +924,7 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
       objective: 'Verify a valid invitation.',
       expectedResults: ['The invitation is visible in the pending list.'],
       priority: 'critical',
+      evidenceIds: ['description:requirement:1'],
     }] },
   ];
   const service = createFeatureSessionService({
@@ -575,6 +947,9 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
   });
   assert.equal(second.activeQuestionGapId, 'success_message');
   assert.equal(second.proposedCases.length, 0);
+  assert.ok(second.conversation.some(message => message.kind === 'gap_transition' && /1 decision remains/i.test(message.text)));
+  assert.equal(second.conversation.at(-1).kind, 'gap_rationale');
+  assert.match(second.conversation.at(-1).text, /will not assume/i);
 
   const ready = await service.resolveIntakeGap('testapp', intake.id, {
     analysisId: awaiting.analysis.id,
@@ -584,6 +959,7 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
   assert.equal(ready.status, 'reviewing_cases');
   assert.equal(ready.proposedCases.length, 1);
   assert.equal(ready.proposalRevision, 1);
+  assert.ok(ready.conversation.some(message => /All blocking decisions are resolved/i.test(message.text)));
   assert.throws(() => service.updateIntakeCases('testapp', intake.id, {
     analysisId: ready.analysis.id,
     proposalRevision: 0,
@@ -603,7 +979,7 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
   assert.throws(() => repository.assertIntakeMutable('testapp', intake.id), /expired/);
 });
 
-test('invalid gap classifications and case risk values receive one corrective retry', async t => {
+test('gap classifications normalize safely while invalid case risk receives one corrective retry', async t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const session = repository.createSession('testapp', {
@@ -613,13 +989,18 @@ test('invalid gap classifications and case risk values receive one corrective re
   });
   let calls = 0;
   const responses = [
-    { gaps: [{ id: 'outcome', statement: 'Outcome is unclear.', impact: 'No assertion is available.', classification: 'mystery', blocking: false, options: [
-      { id: 'pending', label: 'Show pending row', resolution: 'Add one pending row.' },
-      { id: 'success', label: 'Show confirmation only', resolution: 'Show a success confirmation.' },
-    ] }] },
-    { gaps: [] },
-    { testCases: [{ id: 'invite', title: 'Invite teammate', objective: 'Verify invitation', expectedResults: ['Pending row appears'], priority: 'urgent' }] },
-    { testCases: [{ id: 'invite', title: 'Invite teammate', objective: 'Verify invitation', expectedResults: ['Pending row appears'], priority: 'critical' }] },
+    { gaps: [
+      { id: 'outcome', statement: 'Outcome is unclear.', impact: 'No assertion is available.', classification: 'expected_behavior', blocking: false, evidenceIds: ['description:requirement:1'], options: [
+        { id: 'pending', label: 'Show pending row', resolution: 'Add one pending row.' },
+        { id: 'success', label: 'Show confirmation only', resolution: 'Show a success confirmation.' },
+      ] },
+      { id: 'ownership', statement: 'Ownership is unclear.', impact: 'The responsible role is not documented.', classification: 'mystery', blocking: false, evidenceIds: ['description:requirement:1'], options: [
+        { id: 'admin', label: 'Administrator owns it', resolution: 'Assign this responsibility to administrators.' },
+        { id: 'editor', label: 'Editor owns it', resolution: 'Assign this responsibility to editors.' },
+      ] },
+    ] },
+    { testCases: [{ id: 'invite', title: 'Invite teammate', objective: 'Verify invitation', expectedResults: ['Pending row appears'], priority: 'urgent', evidenceIds: ['description:requirement:1'] }] },
+    { testCases: [{ id: 'invite', title: 'Invite teammate', objective: 'Verify invitation', expectedResults: ['Pending row appears'], priority: 'critical', evidenceIds: ['description:requirement:1'] }] },
   ];
   const service = createFeatureSessionService({
     repository,
@@ -628,8 +1009,53 @@ test('invalid gap classifications and case risk values receive one corrective re
 
   const result = await service.analyze('testapp', session.id);
   assert.equal(result.analysis.status, 'ready');
+  assert.equal(result.analysis.gaps[0].classification, 'expected_outcome');
+  assert.equal(result.analysis.gaps[1].classification, 'other');
   assert.equal(result.analysis.proposedCases[0].priority, 'critical');
-  assert.equal(calls, 4);
+  assert.equal(calls, 3);
+});
+
+test('case generation retries invented evidence IDs using the extracted evidence allowlist', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = repository.createSession('testapp', {
+    title: 'Invitations',
+    goal: 'Verify that a documented invitation appears in the pending member list.',
+    featureName: 'Invitations',
+  });
+  const prompts = [];
+  const responses = [
+    { gaps: [] },
+    { testCases: [{
+      title: 'Invite teammate',
+      objective: 'Verify invitation',
+      expectedResults: ['Pending row appears'],
+      priority: 'critical',
+      evidenceIds: ['source:requirement:1'],
+    }] },
+    { testCases: [{
+      title: 'Invite teammate',
+      objective: 'Verify invitation',
+      expectedResults: ['Pending row appears'],
+      priority: 'critical',
+      evidenceIds: ['description:requirement:1'],
+    }] },
+  ];
+  const service = createFeatureSessionService({
+    repository,
+    generate: async prompt => {
+      prompts.push(prompt);
+      return { response: { text: () => JSON.stringify(responses.shift()) } };
+    },
+  });
+
+  const result = await service.analyze('testapp', session.id);
+  assert.equal(result.analysis.status, 'ready');
+  assert.equal(result.analysis.proposedCases[0].evidenceIds[0], 'description:requirement:1');
+  assert.doesNotMatch(prompts[0], /"source:requirement:1"/);
+  assert.doesNotMatch(prompts[1], /"source:requirement:1"/);
+  assert.match(prompts[2], /references unknown evidence: source:requirement:1/);
+  assert.match(prompts[2], /Allowed source evidence IDs:\s+- description:requirement:1/);
 });
 
 test('empty structured analysis responses preserve source findings and create no cases', async t => {
@@ -650,6 +1076,32 @@ test('empty structured analysis responses preserve source findings and create no
   assert.equal(result.analysis.sourceSummaries[0].name, 'Session description');
   assert.equal(result.draftCases.length, 0);
   assert.match(result.analysis.error, /empty response/i);
+});
+
+test('intake analysis keeps extracted evidence visible and hides raw model validation behind technical details', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Profile preferences',
+    goal: 'Verify that a saved profile preference has an observable confirmation.',
+    featureName: 'Profile',
+  });
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => '' } }),
+  });
+
+  const result = await service.analyzeIntake('testapp', intake.id);
+  assert.equal(result.status, 'failed');
+  assert.match(result.analysis.error, /understood the supplied context/i);
+  assert.doesNotMatch(result.analysis.error, /empty response/i);
+  assert.match(result.analysis.technicalError, /empty response/i);
+  const sourceIndex = result.conversation.findIndex(message => message.kind === 'source_summary');
+  const failureIndex = result.conversation.findIndex(message => message.kind === 'analysis_failure');
+  assert.ok(sourceIndex >= 0);
+  assert.ok(failureIndex > sourceIndex);
+  assert.equal(result.conversation[failureIndex].structured.retryable, true);
 });
 
 test('case operations patch only requested cases and destructive changes are reversible', () => {

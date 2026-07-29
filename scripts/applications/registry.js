@@ -7,6 +7,7 @@ const fallbackApp = () => ({
   description: 'Primary application',
   baseUrl: process.env.BASE_URL || 'http://localhost:4000/testapp',
   docsDir: process.env.DOCS_DIR || './docs',
+  testEnvironment: { adapter: 'isolated-browser' },
   color: '4F46E5',
   icon: 'T',
 });
@@ -24,4 +25,3 @@ export function loadApps(configPath = path.join(process.cwd(), 'apps.json')) {
 export function getApp(id, apps = loadApps()) {
   return apps.find(app => app.id === id) || apps[0];
 }
-
