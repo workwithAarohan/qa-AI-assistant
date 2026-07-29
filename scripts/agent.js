@@ -605,12 +605,21 @@ function normalizeGeneratedStep(step = {}) {
   return { ...step, action: normalizedAction };
 }
 
-export async function generateAllScenarioSteps(scenarios, docContext = '', browserContext = '', baseUrl = '', validationFeedback = '') {
+export async function generateAllScenarioSteps(
+  scenarios,
+  docContext = '',
+  browserContext = '',
+  baseUrl = '',
+  validationFeedback = '',
+  options = {},
+) {
+  const strictGrounding = options.strictGrounding === true;
   const scenarioList = scenarios
     .map((s, i) => `${i + 1}. id: "${s.id}"
    Name: ${s.name}
    Objective: ${s.objective || s.description || '(no description)'}
    Preconditions: ${(s.preconditions || []).join('; ') || '(none)'}
+   Test data: ${(s.testDataRows || []).map(item => JSON.stringify(item.row || item)).join('; ') || '(none)'}
    Expected results: ${(s.expectedResults || []).join('; ') || '(none)'}`)
     .join('\n');
 
@@ -624,8 +633,10 @@ You are a senior QA analyst. You ALWAYS return valid Playwright test steps — n
 Priority order for generating steps:
 1. Documentation (use exact selectors from docs)
 2. Live DOM snapshot (use real element ids/roles you can see)
-3. Scenario name + common sense (use text-based selectors and common patterns)
-You always have enough to make a reasonable attempt. Never refuse.`,
+${strictGrounding
+	    ? '3. Use exact documented selectors and the target DOM. If validation feedback lists valid selectors, regenerate with those exact selectors. Return an empty result only when no documented or live selector can represent the required flow.'
+    : '3. Scenario name + common sense (use text-based selectors and common patterns)'}
+${strictGrounding ? 'Do not use generic fallback steps.' : 'You always have enough to make a reasonable attempt. Never refuse.'}`,
     hasDoc ? `## Documentation\n${docContext}` : '## Documentation\nNone — use DOM and scenario name.',
     hasDOM ? `## Live DOM snapshot\n${browserContext}` : '## Live DOM\nNot captured — infer from scenario name and common patterns.',
     validationFeedback ? `## Previous validation failure\n${validationFeedback}\nRegenerate the full result and correct this error.` : '',
@@ -635,16 +646,21 @@ ${scenarioList}
 Base URL: ${baseUrl || 'http://localhost:4000'}
 
 	## Rules
-	- ALWAYS generate steps — never return empty steps array
-	- Minimum 3 steps per scenario: navigate → interact → assert
+	- ${strictGrounding ? 'Return an empty steps array rather than inventing an ungrounded selector' : 'ALWAYS generate steps — never return empty steps array'}
+		- Use the minimum complete sequence. Read-only initial-state scenarios may use navigate → assert without an interaction.
 		- Use ONLY these exact, case-sensitive action strings: ${uiActionPromptList()}
 		- Never output Playwright API names or invented aliases as actions. Do NOT use "page.goto", "page.click", "locator.click", "getByRole", "getByText", "expectText", "verifyText", or "checkText" as action values.
 		- For navigation, output exactly: { "action": "navigate", "value": "<absolute-or-relative-url>" }
 		- For clicks/assertions/typing, put CSS or Playwright text selectors in "selector"; do not put selectors in "action".
 		- To check that an element contains text, output exactly: { "action": "assertText", "selector": "<selector>", "value": "<expected text>" }
+		- Never use assertText with an empty value. It only verifies non-empty documented text.
+		- To verify that an element is present or visible without checking text, use: { "action": "expect", "selector": "<selector>" }
+		- The supported action set cannot verify an input's empty value directly. For an initial-state scenario, assert other documented observable state instead of inventing an empty text assertion.
 		- Action field requirements: navigate/expectUrl need value; click/expect need selector; type/fill/select/assertText need selector and value.
 		- An expectUrl value must be an absolute URL or a path beginning with "/". Never use heading text as an expectUrl value.
 		- An assertText selector must be the element that actually renders the expected text. Error/success feedback must target its documented message element, never a data table or unrelated container.
+		- Every assertion must verify an expected result stated for that scenario. Do not add inferred counts, messages, or state checks from another scenario or precondition.
+		- Use exact documented stable containers for dynamic content. Do not invent descendant row positions when the documented list or table selector can contain the expected text.
 		- Build the interaction sequence from the stated preconditions. Do not enter a value that contradicts the expected result.
 		- Use selectors from documentation when available
 	- Use element ids from DOM snapshot when docs missing
@@ -670,6 +686,9 @@ Base URL: ${baseUrl || 'http://localhost:4000'}
     // Validate each plan — if steps empty, inject fallback
     return arr.map((plan, i) => {
       const scenario = scenarios[i] || scenarios[0];
+      if ((!plan.steps || plan.steps.length === 0) && strictGrounding) {
+        throw new Error(`No grounded steps were returned for ${scenario.name}.`);
+      }
       if (!plan.steps || plan.steps.length === 0) {
         console.warn(`[generateAllScenarioSteps] Empty steps for ${plan.id} — applying fallback`);
         plan.steps = getFallbackSteps(scenario, baseUrl);
@@ -683,6 +702,7 @@ Base URL: ${baseUrl || 'http://localhost:4000'}
     });
 
   } catch (err) {
+    if (strictGrounding) throw err;
     // Total LLM failure — return fallback plans for every scenario
     console.error('[generateAllScenarioSteps] LLM failed, using fallbacks:', err.message);
     return scenarios.map(s => ({

@@ -27,7 +27,15 @@ async function smartClick(page, step) {
   }
 }
 
-export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail }) {
+export async function runSteps(steps, {
+  browser,
+  baseUrl,
+  onStep,
+  onLog,
+  onFail,
+  screenshotPath = null,
+  tracePath = null,
+}) {
   let internalBrowser = browser;
   let ownsBrowser = false;
 
@@ -43,10 +51,12 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
   });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
+  if (tracePath) await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
 
   const results = [];
   let status = 'success';
   let error = null;
+  let screenshotCaptured = false;
 
   try {
     for (let i = 0; i < steps.length; i++) {
@@ -129,15 +139,38 @@ export async function runSteps(steps, { browser, baseUrl, onStep, onLog, onFail 
         if (onFail) {
           try { await onFail(page); } catch (e) { /* non-fatal */ }
         }
+        if (screenshotPath) {
+          try {
+            await page.screenshot({ path: screenshotPath, fullPage: true });
+            screenshotCaptured = true;
+          } catch {}
+        }
 
         break;
       }
     }
   } finally {
+    if (screenshotPath && !screenshotCaptured) {
+      try {
+        await page.screenshot({ path: screenshotPath, fullPage: true });
+        screenshotCaptured = true;
+      } catch {}
+    }
     await page.waitForTimeout(800);
+    if (tracePath) {
+      try { await context.tracing.stop({ path: tracePath }); } catch {}
+    }
     await context.close();
     if (ownsBrowser) await internalBrowser.close();
   }
 
-  return { status, results, error };
+  return {
+    status,
+    results,
+    error,
+    evidence: {
+      screenshotPath: screenshotCaptured ? screenshotPath : null,
+      tracePath,
+    },
+  };
 }

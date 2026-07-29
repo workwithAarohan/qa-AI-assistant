@@ -56,11 +56,19 @@ test('root prototype entrypoint no longer owns frontend logic', () => {
 test('frontend modules do not generate inline click handlers or global exports', () => {
   const app = fs.readFileSync('public/assets/js/app.js', 'utf8');
   const uiTesting = fs.readFileSync('public/assets/js/features/ui-testing.js', 'utf8');
+  const styles = fs.readFileSync('public/assets/styles/app.css', 'utf8');
   assert.doesNotMatch(app, /onclick=/);
   assert.doesNotMatch(app, /Object\.assign\(globalThis/);
   assert.match(app, /type: 'assistant_message'/);
   assert.match(app, /function discussFeatureSession\(session\)[\s\S]+showFeatureSessionConversation\(session[\s\S]+setAssistantOpen\(true\)/);
   assert.match(app, /function clearAssistantContext/);
+  assert.match(app, /function showAssistantActivity/);
+  assert.match(app, /Reading uploaded files/);
+  assert.match(app, /Reviewing evidence/);
+  assert.doesNotMatch(app, /function showTyping/);
+  assert.doesNotMatch(app, /typing-wrap/);
+  assert.match(styles, /\.assistant-activity-label/);
+  assert.doesNotMatch(styles, /#typing|\.td\{/);
   assert.doesNotMatch(uiTesting, /name="targetUrl"/);
   assert.match(uiTesting, /data-session-content="context"/);
   assert.match(uiTesting, /data-session-content="cases"/);

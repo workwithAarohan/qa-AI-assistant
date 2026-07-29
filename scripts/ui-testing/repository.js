@@ -3,6 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { parseScenariosFromDoc } from '../applications/module-catalog.js';
 import { validatePlan } from '../validator.js';
+import { ANALYSIS_SCHEMA_VERSION } from './artifact-analysis.js';
+import { STEP_GROUNDING_VERSION } from './step-grounding.js';
 
 const SCHEMA_VERSION = 1;
 const CASE_STATUSES = new Set(['draft', 'verified', 'review_required']);
@@ -13,12 +15,38 @@ const INTAKE_STATUSES = new Set([
   'awaiting_answers',
   'generating_cases',
   'reviewing_cases',
+  'preflighting',
+  'preflight_blocked',
+  'environment_blocked',
+  'preparing_plan',
+  'certifying',
+  'awaiting_repair_review',
+  'certification_blocked',
   'converting',
   'converted',
   'superseded',
   'failed',
 ]);
 const TERMINAL_INTAKE_STATUSES = new Set(['converted', 'superseded']);
+const LOCKED_INTAKE_STATUSES = new Set([
+  'preparing_plan',
+  'preflighting',
+  'certifying',
+  'awaiting_repair_review',
+  'converting',
+]);
+const CERTIFICATION_STATUSES = new Set([
+  'queued',
+  'preparing',
+  'running',
+  'repairing',
+  'awaiting_repair_review',
+  'final_sweep',
+  'blocked',
+  'converting',
+  'completed',
+  'interrupted',
+]);
 
 function safeId(value, fallback = 'item') {
   return String(value || fallback).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || fallback;
@@ -38,17 +66,93 @@ function clone(value) {
 
 function emptyAnalysis() {
   return {
+    schemaVersion: ANALYSIS_SCHEMA_VERSION,
     id: null,
     status: 'not_started',
     inputHash: null,
     analyzedAt: null,
     sourceSummaries: [],
+    facts: [],
+    conflicts: [],
     gaps: [],
     riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
     proposedCases: [],
     proposalStatus: null,
     approvedAt: null,
     error: null,
+  };
+}
+
+function emptyReconnaissance() {
+  return {
+    version: 1,
+    status: 'not_started',
+    inputHash: null,
+    adapterId: null,
+    adapterVersion: null,
+    routes: [],
+    browserEvidence: [],
+    mismatches: [],
+    environmentStatus: 'not_checked',
+    snapshotHash: null,
+    inspectedAt: null,
+  };
+}
+
+function normalizeReconnaissance(reconnaissance) {
+  if (!reconnaissance) return emptyReconnaissance();
+  return {
+    ...emptyReconnaissance(),
+    ...reconnaissance,
+    routes: Array.isArray(reconnaissance.routes) ? reconnaissance.routes : [],
+    browserEvidence: Array.isArray(reconnaissance.browserEvidence) ? reconnaissance.browserEvidence : [],
+    mismatches: Array.isArray(reconnaissance.mismatches) ? reconnaissance.mismatches : [],
+  };
+}
+
+function normalizePreflight(preflight) {
+  if (!preflight?.id) return null;
+  return {
+    id: String(preflight.id),
+    status: String(preflight.status || 'interrupted'),
+    analysisId: preflight.analysisId || null,
+    proposalRevision: Number(preflight.proposalRevision) || 0,
+    completedCases: Number(preflight.completedCases) || 0,
+    totalCases: Number(preflight.totalCases) || 0,
+    currentCaseId: preflight.currentCaseId || null,
+    caseResults: Array.isArray(preflight.caseResults) ? preflight.caseResults : [],
+    preparedPlans: Array.isArray(preflight.preparedPlans) ? preflight.preparedPlans : [],
+    blockedIssue: preflight.blockedIssue || null,
+    activity: preflight.activity || null,
+    startedAt: preflight.startedAt || null,
+    updatedAt: preflight.updatedAt || null,
+    completedAt: preflight.completedAt || null,
+  };
+}
+
+function normalizeCertification(certification) {
+  if (!certification?.id) return null;
+  const status = CERTIFICATION_STATUSES.has(certification.status)
+    ? certification.status
+    : 'interrupted';
+  return {
+    id: String(certification.id),
+    status,
+    proposalRevision: Number(certification.proposalRevision) || 0,
+    cycle: Number(certification.cycle) || 0,
+    maxCycles: Number(certification.maxCycles) || 3,
+    currentCaseId: certification.currentCaseId || null,
+    completedCases: Number(certification.completedCases) || 0,
+    totalCases: Number(certification.totalCases) || 0,
+    caseResults: Array.isArray(certification.caseResults) ? certification.caseResults : [],
+    preparedPlans: Array.isArray(certification.preparedPlans) ? certification.preparedPlans : [],
+    approvedRepairs: Array.isArray(certification.approvedRepairs) ? certification.approvedRepairs : [],
+    pendingRepair: certification.pendingRepair || null,
+    blockedFailure: certification.blockedFailure || null,
+    activity: certification.activity || null,
+    startedAt: certification.startedAt || null,
+    updatedAt: certification.updatedAt || null,
+    completedAt: certification.completedAt || null,
   };
 }
 
@@ -73,33 +177,55 @@ function normalizeSession(session) {
     caseRevision: Number(session.caseRevision) || 0,
     pendingCaseInstruction: session.pendingCaseInstruction || null,
     caseChangeHistory: Array.isArray(session.caseChangeHistory) ? session.caseChangeHistory.slice(-10) : [],
+    certification: normalizeCertification(session.certification),
   };
 }
 
 function normalizeIntake(intake) {
   if (!intake) return null;
   const storedAnalysis = intake.analysis || {};
+  const staleAnalysis = !!storedAnalysis.id
+    && Number(storedAnalysis.schemaVersion || 1) < ANALYSIS_SCHEMA_VERSION
+    && !TERMINAL_INTAKE_STATUSES.has(intake.status);
   const analysis = { ...emptyAnalysis(), ...storedAnalysis };
+  if (staleAnalysis) {
+    analysis.status = 'stale';
+    analysis.error = 'Source analysis is outdated. Analyze the retained files and conversation again.';
+    analysis.gaps = [];
+    analysis.proposedCases = [];
+  }
   analysis.proposedCases = Array.isArray(storedAnalysis.proposedCases)
-    ? storedAnalysis.proposedCases.map(normalizeDraftCase)
+    && !staleAnalysis ? storedAnalysis.proposedCases.map(normalizeDraftCase)
     : [];
   return {
     ...intake,
-    status: INTAKE_STATUSES.has(intake.status) ? intake.status : 'collecting_context',
+    status: staleAnalysis
+      ? 'collecting_context'
+      : INTAKE_STATUSES.has(intake.status) ? intake.status : 'collecting_context',
     title: String(intake.title || '').trim(),
     goal: String(intake.goal || '').trim(),
     featureTarget: intake.featureTarget || { mode: 'new', name: '' },
     artifactIds: Array.isArray(intake.artifactIds) ? intake.artifactIds : [],
     conversation: Array.isArray(intake.conversation) ? intake.conversation : [],
     analysis,
-    proposedCases: Array.isArray(intake.proposedCases)
+    proposedCases: !staleAnalysis && Array.isArray(intake.proposedCases)
       ? intake.proposedCases.map(normalizeDraftCase)
       : analysis.proposedCases,
     proposalRevision: Number(intake.proposalRevision) || 0,
-    selectedCaseIds: Array.isArray(intake.selectedCaseIds) ? intake.selectedCaseIds.map(String) : [],
+    selectedCaseIds: staleAnalysis
+      ? []
+      : Array.isArray(intake.selectedCaseIds) ? intake.selectedCaseIds.map(String) : [],
     caseChangeHistory: Array.isArray(intake.caseChangeHistory) ? intake.caseChangeHistory.slice(-10) : [],
     pendingCaseInstruction: intake.pendingCaseInstruction || null,
-    activeQuestionGapId: intake.activeQuestionGapId || null,
+    activeQuestionGapId: staleAnalysis ? null : intake.activeQuestionGapId || null,
+    reconnaissance: staleAnalysis
+      ? emptyReconnaissance()
+      : normalizeReconnaissance(intake.reconnaissance),
+    contracts: !staleAnalysis && Array.isArray(intake.contracts)
+      ? intake.contracts.map(normalizeDraftCase)
+      : [],
+    preflight: staleAnalysis ? null : normalizePreflight(intake.preflight),
+    certification: staleAnalysis ? null : normalizeCertification(intake.certification),
     convertedSessionId: intake.convertedSessionId || null,
     supersededAt: intake.supersededAt || null,
     supersededReason: intake.supersededReason || null,
@@ -137,6 +263,27 @@ function normalizeDraftCase(input, index = 0) {
     expectedResults: Array.isArray(input.expectedResults) ? input.expectedResults.map(String).filter(Boolean) : [],
     dependencies: Array.isArray(input.dependencies) ? input.dependencies.map(String).filter(Boolean) : [],
     priority: ['low', 'medium', 'high', 'critical'].includes(input.priority) ? input.priority : 'medium',
+    route: input.route || null,
+    requirementEvidenceIds: Array.isArray(input.requirementEvidenceIds)
+      ? input.requirementEvidenceIds.map(String).filter(Boolean)
+      : Array.isArray(input.evidenceIds) ? input.evidenceIds.map(String).filter(Boolean) : [],
+    browserEvidenceIds: Array.isArray(input.browserEvidenceIds) ? input.browserEvidenceIds.map(String).filter(Boolean) : [],
+    evidenceIds: Array.isArray(input.evidenceIds)
+      ? input.evidenceIds.map(String).filter(Boolean)
+      : Array.isArray(input.requirementEvidenceIds) ? input.requirementEvidenceIds.map(String).filter(Boolean) : [],
+    expectedOutcomes: Array.isArray(input.expectedOutcomes)
+      ? input.expectedOutcomes.filter(Boolean).map(outcome => typeof outcome === 'string'
+        ? { description: outcome, evidenceIds: [] }
+        : clone(outcome))
+      : (Array.isArray(input.expectedResults) ? input.expectedResults : []).map(description => ({
+          description: String(description),
+          evidenceIds: [],
+        })),
+    testDataRows: Array.isArray(input.testDataRows) ? clone(input.testDataRows) : [],
+    stateEffects: Array.isArray(input.stateEffects) ? input.stateEffects.map(String).filter(Boolean) : [],
+    feasibility: ['ready', 'blocked', 'needs_context'].includes(input.feasibility)
+      ? input.feasibility
+      : 'needs_context',
     selected: input.selected !== false,
   };
 }
@@ -392,7 +539,21 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   function getPlan(appId, planId) {
-    return withoutTargetUrl(readDocument(appId, 'plans').plans.find(plan => plan.id === planId) || null);
+    const stored = readDocument(appId, 'plans').plans.find(plan => plan.id === planId) || null;
+    const plan = withoutTargetUrl(stored);
+    if (!plan?.featureSessionId) return plan;
+    const staleGrounding = plan.items.some(item =>
+      item.steps?.length && Number(item.groundingVersion || 0) < STEP_GROUNDING_VERSION
+    );
+    if (!staleGrounding) return plan;
+    return {
+      ...plan,
+      status: 'draft',
+      preparationStatus: 'needs_preparation',
+      items: plan.items.map(item => Number(item.groundingVersion || 0) < STEP_GROUNDING_VERSION
+        ? { ...item, steps: [], groundingVersion: null, preparationContextHash: null }
+        : item),
+    };
   }
 
   function updatePlan(appId, planId, changes) {
@@ -403,6 +564,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     if (changes.status) plan.status = changes.status;
     if (changes.preparationStatus) plan.preparationStatus = changes.preparationStatus;
     if (changes.name) plan.name = String(changes.name).trim();
+    if (changes.certification !== undefined) plan.certification = clone(changes.certification);
     plan.updatedAt = now();
     writeDocument(appId, 'plans', plans);
     return withoutTargetUrl(plan);
@@ -478,6 +640,10 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       caseChangeHistory: [],
       pendingCaseInstruction: null,
       activeQuestionGapId: null,
+      reconnaissance: emptyReconnaissance(),
+      contracts: [],
+      preflight: null,
+      certification: null,
       convertedSessionId: null,
       supersededAt: null,
       supersededReason: null,
@@ -505,6 +671,9 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     if (TERMINAL_INTAKE_STATUSES.has(intake.status)) {
       throw new Error(`This Test Design intake is ${intake.status} and can no longer be changed.`);
     }
+    if (LOCKED_INTAKE_STATUSES.has(intake.status) && intake.certification?.id) {
+      throw new Error('This Test Design is being certified and cannot be changed.');
+    }
     if (intake.status === 'converting') throw new Error('This Test Design is already being created.');
     return intake;
   }
@@ -530,6 +699,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     for (const key of [
       'status', 'artifactIds', 'conversation', 'expiresAt', 'analysis', 'proposedCases', 'proposalRevision',
       'selectedCaseIds', 'caseChangeHistory', 'pendingCaseInstruction', 'activeQuestionGapId',
+      'reconnaissance', 'contracts', 'preflight', 'certification',
       'convertedSessionId', 'supersededAt', 'supersededReason',
     ]) {
       if (changes[key] !== undefined) intake[key] = clone(changes[key]);
@@ -556,10 +726,35 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     });
   }
 
+  function addIntakeMilestone(appId, intakeId, text, structured = null) {
+    const intake = getIntake(appId, intakeId);
+    if (!intake) throw new Error('Test design intake not found.');
+    const message = {
+      id: crypto.randomUUID(),
+      role: 'agent',
+      text: String(text || '').slice(0, 4000),
+      kind: 'certification',
+      structured: structured ? clone(structured) : undefined,
+      at: now(),
+    };
+    return updateIntake(appId, intakeId, {
+      conversation: [...intake.conversation, message].slice(-100),
+    }, { allowTerminal: true });
+  }
+
   function supersedeIntake(appId, intakeId, reason = 'context_changed') {
     const intake = getIntake(appId, intakeId);
     if (!intake) return null;
     if (intake.status === 'converted' || intake.status === 'superseded') return intake;
+    if (intake.certification?.id && [
+      'preflighting',
+      'preparing_plan',
+      'certifying',
+      'awaiting_repair_review',
+      'converting',
+    ].includes(intake.status)) {
+      return intake;
+    }
     return updateIntake(appId, intakeId, {
       status: 'superseded',
       supersededAt: now(),
@@ -587,12 +782,17 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return true;
   }
 
-  function convertIntake(appId, intakeId) {
+  function convertIntake(appId, intakeId, { preparedPlans = [] } = {}) {
     const intake = getIntake(appId, intakeId);
     if (!intake) throw new Error('Test design intake not found.');
     if (intake.status === 'converted' && intake.convertedSessionId) {
       const existing = getSession(appId, intake.convertedSessionId);
-      if (existing) return existing;
+      if (existing) {
+        return {
+          ...existing,
+          preparedPlan: existing.planId ? getPlan(appId, existing.planId) : null,
+        };
+      }
     }
     if (intake.analysis?.proposalStatus !== 'approved' || !intake.proposedCases.length) {
       throw new Error('Finalize and approve the proposed test cases before creating the Test Design.');
@@ -610,6 +810,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     };
     let session = null;
     const artifactSnapshot = readDocument(appId, 'artifacts');
+    const planSnapshot = readDocument(appId, 'plans');
     const artifactRoot = path.resolve(appDir(appId), 'artifacts');
     const oldDir = path.resolve(artifactRoot, safeId(intakeId));
     let newDir = null;
@@ -636,13 +837,45 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         analysisStatus: 'ready',
         draftCases: intake.proposedCases,
         caseRevision: intake.proposalRevision,
+        certification: intake.certification,
       });
+      const preparedByCaseId = new Map(preparedPlans.map(plan => [String(plan.draftCaseId || plan.scenario), plan]));
+      const plan = createSessionPlan(appId, session.id, {
+        draftCaseIds: intake.proposedCases.map(testCase => testCase.id),
+      });
+      const preparedItems = plan.items.map(item => {
+        const prepared = preparedByCaseId.get(String(item.draftCaseId));
+        if (!prepared?.steps?.length) {
+          throw new Error(`Prepared steps are missing for "${item.title}".`);
+        }
+        validatePlan({
+          ...prepared,
+          module: prepared.module || item.featureId,
+          scenario: prepared.scenario || item.scenarioId,
+        });
+        if (Number(prepared.groundingVersion || 0) < STEP_GROUNDING_VERSION) {
+          throw new Error(`Prepared steps for "${item.title}" use outdated page grounding.`);
+        }
+        return {
+          ...item,
+          steps: clone(prepared.steps),
+          groundingVersion: prepared.groundingVersion,
+          preparationContextHash: prepared.preparationContextHash,
+        };
+      });
+      const preparedPlan = updatePlan(appId, plan.id, {
+        items: preparedItems,
+        status: 'ready',
+        preparationStatus: 'ready',
+        certification: intake.certification,
+      });
+      session = getSession(appId, session.id);
       updateIntake(appId, intakeId, {
         status: 'converted',
         convertedSessionId: session.id,
         activeQuestionGapId: null,
       }, { allowTerminal: true });
-      return session;
+      return { ...session, preparedPlan };
     } catch (error) {
       if (session) {
         try {
@@ -656,18 +889,21 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         writeDocument(appId, 'artifacts', artifactSnapshot);
         deleteSession(appId, session.id);
         writeDocument(appId, 'artifacts', artifactSnapshot);
+        writeDocument(appId, 'plans', planSnapshot);
       }
-      updateIntake(appId, intakeId, { status: 'failed' }, { allowTerminal: true });
+      updateIntake(appId, intakeId, { status: 'reviewing_cases' }, { allowTerminal: true });
       throw error;
     }
   }
 
-  function approveIntake(appId, intakeId, input = {}) {
+  function validateIntakeApproval(appId, intakeId, input = {}) {
     const intake = getIntake(appId, intakeId);
     if (!intake) throw new Error('Test design intake not found.');
-    if (intake.status === 'converted' && intake.convertedSessionId) return convertIntake(appId, intakeId);
+    if (intake.status === 'converted' && intake.convertedSessionId) {
+      return { intake, selectedCases: [], converted: convertIntake(appId, intakeId) };
+    }
     assertIntakeMutable(appId, intakeId);
-    if (intake.status !== 'reviewing_cases' || intake.analysis?.status !== 'ready') {
+    if (!['reviewing_cases', 'preparing_plan', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
       throw new Error('Review the latest proposed test cases before creating the Test Design.');
     }
     if (input.analysisId !== intake.analysis.id) throw new Error('These proposed cases are no longer current.');
@@ -679,6 +915,226 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const selectedCases = intake.proposedCases.filter(testCase => selectedIds.has(testCase.id));
     if (!selectedCases.length) throw new Error('Select at least one proposed test case.');
     if (selectedCases.length !== selectedIds.size) throw new Error('One or more selected test cases are stale.');
+    return { intake, selectedCases, converted: null };
+  }
+
+  function beginIntakeCertification(appId, intakeId, input = {}) {
+    const current = getIntake(appId, intakeId);
+    if (current?.status === 'converted' && current.convertedSessionId) {
+      return { intake: current, selectedCases: [], converted: convertIntake(appId, intakeId) };
+    }
+    if (current?.certification?.id
+      && current.certification.proposalRevision === Number(input.proposalRevision)
+      && ['preparing_plan', 'certifying', 'awaiting_repair_review'].includes(current.status)) {
+      const selected = current.proposedCases.filter(testCase => current.selectedCaseIds.includes(testCase.id));
+      return { intake: current, selectedCases: selected, converted: null };
+    }
+    const approval = validateIntakeApproval(appId, intakeId, input);
+    if (approval.converted) return approval;
+    const { intake, selectedCases } = approval;
+    if (!intake.preflight
+      || intake.preflight.status !== 'passed'
+      || intake.preflight.analysisId !== intake.analysis.id
+      || intake.preflight.proposalRevision !== intake.proposalRevision) {
+      throw new Error('Every selected test case must pass the current sandbox preflight before certification.');
+    }
+    const preflightCaseIds = new Set(intake.preflight.caseResults
+      .filter(result => result.status === 'passed')
+      .map(result => String(result.caseId)));
+    if (selectedCases.some(testCase => !preflightCaseIds.has(testCase.id))) {
+      throw new Error('One or more selected test cases have not passed sandbox preflight.');
+    }
+    const approvedAt = now();
+    const certification = normalizeCertification({
+      id: crypto.randomUUID(),
+      status: 'queued',
+      proposalRevision: intake.proposalRevision,
+      cycle: 0,
+      maxCycles: 3,
+      currentCaseId: null,
+      completedCases: 0,
+      totalCases: selectedCases.length,
+      caseResults: [],
+      preparedPlans: intake.preflight.preparedPlans,
+      approvedRepairs: [],
+      pendingRepair: null,
+      blockedFailure: null,
+      activity: { phase: 'queued', message: 'Certification is queued.', at: approvedAt },
+      startedAt: approvedAt,
+      updatedAt: approvedAt,
+      completedAt: null,
+    });
+    const approvedAnalysis = {
+      ...intake.analysis,
+      proposedCases: selectedCases,
+      riskCounts: Object.fromEntries(['critical', 'high', 'medium', 'low'].map(priority => [
+        priority,
+        selectedCases.filter(testCase => testCase.priority === priority).length,
+      ])),
+      proposalStatus: 'approved',
+      approvedAt,
+    };
+    const updated = updateIntake(appId, intakeId, {
+      status: 'preparing_plan',
+      analysis: approvedAnalysis,
+      proposedCases: selectedCases,
+      selectedCaseIds: selectedCases.map(testCase => testCase.id),
+      certification,
+    }, { allowTerminal: true });
+    return { intake: updated, selectedCases, converted: null };
+  }
+
+  function updateIntakePreflight(appId, intakeId, changes = {}) {
+    const intake = getIntake(appId, intakeId);
+    if (!intake) throw new Error('Test design intake not found.');
+    if (changes.preflightId && intake.preflight?.id && changes.preflightId !== intake.preflight.id) {
+      throw new Error('This preflight state is stale.');
+    }
+    if (changes.analysisId && changes.analysisId !== intake.analysis?.id) {
+      throw new Error('The source analysis changed during preflight.');
+    }
+    if (changes.proposalRevision !== undefined
+      && Number(changes.proposalRevision) !== intake.proposalRevision) {
+      throw new Error('The proposed cases changed during preflight.');
+    }
+    const nextPreflight = normalizePreflight({
+      ...(intake.preflight || {}),
+      ...changes,
+      id: intake.preflight?.id || changes.id || crypto.randomUUID(),
+      analysisId: intake.analysis?.id || changes.analysisId || null,
+      proposalRevision: intake.proposalRevision,
+      updatedAt: now(),
+    });
+    const status = nextPreflight.status === 'blocked'
+      ? 'preflight_blocked'
+      : ['queued', 'preparing', 'running', 'repairing'].includes(nextPreflight.status)
+        ? 'preflighting'
+        : 'reviewing_cases';
+    return updateIntake(appId, intakeId, {
+      status,
+      preflight: nextPreflight,
+    }, { allowTerminal: true });
+  }
+
+  function updateIntakeCertification(appId, intakeId, changes = {}) {
+    const intake = getIntake(appId, intakeId);
+    if (!intake?.certification) throw new Error('Test Design certification has not started.');
+    if (changes.certificationId && changes.certificationId !== intake.certification.id) {
+      throw new Error('This certification state is stale.');
+    }
+    if (changes.proposalRevision !== undefined
+      && Number(changes.proposalRevision) !== intake.certification.proposalRevision) {
+      throw new Error('The proposed cases changed after certification started.');
+    }
+    const nextCertification = normalizeCertification({
+      ...intake.certification,
+      ...changes,
+      id: intake.certification.id,
+      proposalRevision: intake.certification.proposalRevision,
+      updatedAt: now(),
+    });
+    const statusMap = {
+      queued: 'preparing_plan',
+      preparing: 'preparing_plan',
+      running: 'certifying',
+      repairing: 'certifying',
+      final_sweep: 'certifying',
+      awaiting_repair_review: 'awaiting_repair_review',
+      blocked: 'certification_blocked',
+      converting: 'converting',
+      completed: 'converted',
+      interrupted: 'certification_blocked',
+    };
+    return updateIntake(appId, intakeId, {
+      status: statusMap[nextCertification.status] || intake.status,
+      certification: nextCertification,
+    }, { allowTerminal: true });
+  }
+
+  function finalizeIntakeCertification(appId, intakeId, input = {}) {
+    const intake = getIntake(appId, intakeId);
+    if (!intake?.certification) throw new Error('Test Design certification has not started.');
+    if (input.certificationId !== intake.certification.id) throw new Error('This certification result is stale.');
+    if (Number(input.proposalRevision) !== intake.proposalRevision) {
+      throw new Error('The proposed cases changed during certification.');
+    }
+    if (intake.certification.status !== 'converting') {
+      throw new Error('Certification must complete a clean final sweep before conversion.');
+    }
+    if (!intake.certification.caseResults.length
+      || intake.certification.caseResults.some(result => result.status !== 'passed')) {
+      throw new Error('Every selected test case must pass the final certification sweep.');
+    }
+    if (intake.certification.pendingRepair) throw new Error('A repaired step still requires QA approval.');
+    updateIntake(appId, intakeId, {
+      status: 'converting',
+      certification: normalizeCertification({
+        ...intake.certification,
+        status: 'completed',
+        completedAt: intake.certification.completedAt || now(),
+        activity: {
+          phase: 'completed',
+          message: 'Certification completed successfully.',
+          at: now(),
+        },
+      }),
+    }, { allowTerminal: true });
+    return convertIntake(appId, intakeId, {
+      preparedPlans: intake.certification.preparedPlans,
+    });
+  }
+
+  function interruptActiveCertifications(appId) {
+    const intakes = readDocument(appId, 'intakes');
+    let changed = false;
+    for (const intake of intakes.intakes) {
+      const certification = normalizeCertification(intake.certification);
+      if (certification && ['queued', 'preparing', 'running', 'repairing', 'final_sweep'].includes(certification.status)) {
+        certification.status = 'interrupted';
+        certification.activity = {
+          phase: 'interrupted',
+          message: 'Certification was interrupted by a server restart. Resume when the application is ready.',
+          at: now(),
+        };
+        certification.updatedAt = now();
+        intake.certification = certification;
+        intake.status = 'certification_blocked';
+        intake.updatedAt = now();
+        changed = true;
+        continue;
+      }
+      const preflight = normalizePreflight(intake.preflight);
+      if (preflight && ['queued', 'preparing', 'running', 'repairing'].includes(preflight.status)) {
+        preflight.status = 'blocked';
+        preflight.blockedIssue = {
+          type: 'environment_error',
+          error: 'Sandbox preflight was interrupted by a server restart.',
+        };
+        preflight.activity = {
+          phase: 'preflight_blocked',
+          message: 'Sandbox preflight was interrupted. Retry when the application is ready.',
+          at: now(),
+        };
+        preflight.updatedAt = now();
+        intake.preflight = preflight;
+        intake.status = 'preflight_blocked';
+        intake.updatedAt = now();
+        changed = true;
+      }
+    }
+    if (changed) writeDocument(appId, 'intakes', intakes);
+    return changed;
+  }
+
+  function approveIntake(appId, intakeId, input = {}) {
+    const approval = validateIntakeApproval(appId, intakeId, input);
+    if (approval.converted) return approval.converted;
+    const { intake, selectedCases } = approval;
+    const preparedPlans = Array.isArray(input.preparedPlans) ? input.preparedPlans : [];
+    const preparedIds = new Set(preparedPlans.map(plan => String(plan.draftCaseId || plan.scenario)));
+    if (selectedCases.some(testCase => !preparedIds.has(testCase.id))) {
+      throw new Error('Every approved test case must have validated browser steps before the Test Design is created.');
+    }
     const approvedAt = now();
     const approvedAnalysis = {
       ...intake.analysis,
@@ -695,7 +1151,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       proposedCases: selectedCases,
       selectedCaseIds: selectedCases.map(testCase => testCase.id),
     });
-    return convertIntake(appId, intakeId);
+    return convertIntake(appId, intakeId, { preparedPlans });
   }
 
   function listSessions(appId, status = null) {
@@ -751,6 +1207,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const allowed = [
       'status', 'analysisStatus', 'clarificationQuestions', 'analysis', 'draftCases', 'planId', 'runIds',
       'promotedDraftCaseIds', 'artifactIds', 'conversation', 'caseRevision', 'pendingCaseInstruction', 'caseChangeHistory',
+      'certification',
     ];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
     if (contextChanged && changes.analysis === undefined) {
@@ -1000,12 +1457,14 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   return {
+    addIntakeMilestone,
     approveHealedSteps,
     approveIntake,
     addArtifact,
     addConversation,
     addIntakeConversation,
     appDir,
+    beginIntakeCertification,
     createPlan,
     createSessionPlan,
     deleteSession,
@@ -1019,6 +1478,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     getSession,
     getIntake,
     getTestCase,
+    finalizeIntakeCertification,
+    interruptActiveCertifications,
     listArtifacts,
     listRuns,
     listSessions,
@@ -1033,6 +1494,9 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     updatePlan,
     updateSession,
     updateIntake,
+    updateIntakeCertification,
+    updateIntakePreflight,
+    validateIntakeApproval,
     assertIntakeMutable,
     updateTestCaseReadiness,
   };

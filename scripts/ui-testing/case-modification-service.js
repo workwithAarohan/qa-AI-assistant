@@ -264,6 +264,7 @@ export function createCaseModificationService({ repository, generate }) {
           const mapped = { ...changes };
           if (mapped.draftCases !== undefined) {
             mapped.proposedCases = mapped.draftCases;
+            mapped.contracts = mapped.draftCases;
             mapped.selectedCaseIds = mapped.draftCases.filter(testCase => testCase.selected !== false).map(testCase => testCase.id);
             mapped.analysis = {
               ...intake.analysis,
@@ -276,6 +277,9 @@ export function createCaseModificationService({ repository, generate }) {
               ])),
             };
             delete mapped.draftCases;
+            mapped.status = 'reviewing_cases';
+            mapped.preflight = null;
+            mapped.certification = null;
           }
           if (mapped.caseRevision !== undefined) {
             mapped.proposalRevision = mapped.caseRevision;

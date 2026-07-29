@@ -109,15 +109,23 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
 
   router.post('/intakes/:intakeId/convert', (req, res) => {
     const app = appContext(req);
+    const intake = repository.getIntake(app.id, req.params.intakeId);
+    if (!intake) return res.status(404).json({ error: 'Test design intake not found.' });
+    if (intake.status !== 'converted' && intake.certification?.status !== 'completed') {
+      return res.status(409).json({ error: 'The Test Design can be created only after certification completes successfully.' });
+    }
     const session = repository.convertIntake(app.id, req.params.intakeId);
     res.status(201).json({ ...session, artifacts: repository.listArtifacts(app.id, session.id) });
   });
 
-  router.post('/intakes/:intakeId/approve', (req, res) => {
+  router.post('/intakes/:intakeId/approve', asyncRoute(async (req, res) => {
     const app = appContext(req);
-    const session = featureSessionService.approveIntake(app.id, req.params.intakeId, req.body || {});
-    res.status(201).json({ ...session, artifacts: repository.listArtifacts(app.id, session.id) });
-  });
+    const intake = await featureSessionService.approveIntake(app.id, req.params.intakeId, req.body || {});
+    res.status(202).json({
+      ...intake,
+      artifacts: repository.listArtifacts(app.id, intake.id),
+    });
+  }));
 
   router.get('/sessions/:sessionId', (req, res) => {
     const app = appContext(req);

@@ -19,6 +19,8 @@ function icon(name) {
     check: '<path d="M20 6 9 17l-5-5"/>',
     archive: '<path d="M3 6h18M5 6v14h14V6M9 10h6"/><path d="M4 3h16v3H4z"/>',
     trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 10v6M14 10v6"/>',
+    preview: '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+    play: '<path d="m8 5 11 7-11 7z"/>',
   };
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
 }
@@ -229,10 +231,9 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
               <span class="readiness ${esc(testCase.stepReadiness)}">${testCase.stepReadiness === 'ready' ? 'Ready' : 'Needs preparation'}</span>
               <div class="last-result"><strong class="${esc(testCase.lastResult || '')}">${esc(humanStatus(testCase.lastResult || 'Not run'))}</strong><small>${esc(formatDate(testCase.lastRunAt))}</small></div>
               <div class="case-actions">
-                ${testCase.status === 'review_required' ? `<button class="text-command" data-ui-action="approve-heal" data-id="${esc(testCase.id)}">Review heal</button>` : ''}
-                <button class="text-command" data-ui-action="preview-case" data-id="${esc(testCase.id)}" ${testCase.previewSteps?.length ? '' : 'disabled'}>Preview steps</button>
-                <button class="text-command" data-ui-action="add-case-to-plan" data-id="${esc(testCase.id)}">${state.selectedCases.has(testCase.id) ? 'Added' : 'Add to plan'}</button>
-                <button class="btn compact" data-ui-action="run-case" data-id="${esc(testCase.id)}">${testCase.stepReadiness === 'ready' ? 'Quick run' : 'Run now'}</button>
+                ${testCase.status === 'review_required' ? `<button class="icon-command review" data-ui-action="approve-heal" data-id="${esc(testCase.id)}" aria-label="Review healed steps for ${attr(testCase.title)}" title="Review healed steps">${icon('check')}</button>` : ''}
+                <button class="icon-command" data-ui-action="preview-case" data-id="${esc(testCase.id)}" aria-label="Preview steps for ${attr(testCase.title)}" title="Preview steps" ${testCase.previewSteps?.length ? '' : 'disabled'}>${icon('preview')}</button>
+                <button class="icon-command primary" data-ui-action="run-case" data-id="${esc(testCase.id)}" aria-label="${testCase.stepReadiness === 'ready' ? 'Quick run' : 'Run'} ${attr(testCase.title)}" title="${testCase.stepReadiness === 'ready' ? 'Quick run' : 'Run test'}">${icon('play')}</button>
               </div>
             </div>`).join('')}
           </div>
@@ -332,7 +333,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         <span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps` : 'Needs preparation'}</span>
         <div class="order-actions">
           ${item.autoAdded ? `<button class="text-command" data-ui-action="explain-plan-item" data-id="${esc(item.testCaseId || item.draftCaseId || item.scenarioId)}">Why included?</button>` : ''}
-          ${item.steps?.length ? `<button class="text-command" data-ui-action="preview-plan-case" data-id="${esc(item.testCaseId || item.draftCaseId)}">Preview steps</button>` : ''}
+          ${item.steps?.length ? `<button class="icon-command" data-ui-action="preview-plan-case" data-id="${esc(item.testCaseId || item.draftCaseId)}" aria-label="Preview steps for ${attr(item.title)}" title="Preview steps">${icon('preview')}</button>` : ''}
           ${editableLibraryPlan && !item.autoAdded ? `<button class="text-command danger" data-ui-action="remove-plan-item" data-id="${esc(item.testCaseId)}" ${explicitItemCount <= 1 ? 'disabled title="A plan requires at least one selected case"' : ''}>Remove</button>` : ''}
         </div>
       </div>`; }).join('')}
@@ -746,7 +747,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       <div class="session-stage-heading"><div><span>Step 3</span><h3>${esc(plan.name)}</h3><p>Review the exact session-only scope and prepare supported browser actions before execution.</p></div><span class="readiness ${ready ? 'ready' : 'needs_preparation'}">${esc(humanStatus(plan.preparationStatus))}</span></div>
       <div class="session-plan-list">${plan.items.map((item, index) => `<article class="session-plan-row">
         <span class="session-plan-order">${index + 1}</span><div><strong>${esc(item.title)}</strong><p>${esc(item.objective)}</p></div><span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps` : 'Needs preparation'}</span>
-        ${item.steps?.length ? `<button class="text-command" data-ui-action="preview-session-plan-case" data-id="${esc(item.draftCaseId || item.scenarioId)}">Preview steps</button>` : '<span></span>'}
+        ${item.steps?.length ? `<button class="icon-command" data-ui-action="preview-session-plan-case" data-id="${esc(item.draftCaseId || item.scenarioId)}" aria-label="Preview steps for ${attr(item.title)}" title="Preview steps">${icon('preview')}</button>` : '<span></span>'}
       </article>`).join('')}</div>
       <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="cases">Modify cases</button><span>${ready ? 'The ordered steps are ready for QA execution.' : 'Preparation validates every generated action before Run is enabled.'}</span><button class="btn primary" data-ui-action="session-plan-primary" ${preparing ? 'disabled' : ''}>${preparing ? 'Preparing...' : ready ? 'Run plan' : 'Prepare plan'}</button></div>
     </div>`;
@@ -917,6 +918,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   async function createDesignIntake() {
+    if (state.designIntake && [
+      'preflighting',
+      'preparing_plan',
+      'certifying',
+      'awaiting_repair_review',
+      'converting',
+    ].includes(state.designIntake.status)) {
+      throw new Error('Complete or review the active Test Design certification before starting another design.');
+    }
     const storageKey = `aegis.design-intake.${state.appId}`;
     const supersedeIntakeId = state.designIntake?.id || sessionStorage.getItem(storageKey) || null;
     const intake = await request(`${base()}/intakes`, {
@@ -988,11 +998,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       else if (action === 'close-preview') clearPreviewAction();
       else if (action === 'clear-selection') { state.selectedCases.clear(); state.editingPlan = false; renderLibrary(); onStateChange(); }
       else if (action === 'create-library-plan') await createLibraryPlan();
-      else if (action === 'add-case-to-plan') {
-        state.selectedCases.add(button.dataset.id);
-        renderLibrary();
-        onStateChange();
-      }
       else if (action === 'toggle-asset-view') {
         state.assetView = state.assetView === 'grouped' ? 'flat' : 'grouped';
         renderLibrary();
@@ -1093,6 +1098,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
             : { optionId: button.dataset.optionId }),
         });
       }
+      else if (action === 'retry-design-intake-analysis') {
+        if (!state.designIntake?.id) throw new Error('No Test Design intake is available to analyze.');
+        button.disabled = true;
+        button.textContent = 'Retrying...';
+        sendCommand('analyze_design_intake', {
+          intakeId: state.designIntake.id,
+        });
+      }
       else if (action === 'save-design-intake-cases') {
         const cards = [...document.querySelectorAll('[data-design-intake-case]')];
         const cases = cards.map(card => ({
@@ -1115,7 +1128,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       }
       else if (action === 'approve-design-intake') {
         button.disabled = true;
-        button.textContent = 'Creating Test Design...';
+        button.textContent = 'Starting certification...';
         approveDesignIntake(state.designIntake.id, {
           analysisId: state.designIntake.analysis?.id,
           proposalRevision: state.designIntake.proposalRevision,
@@ -1123,6 +1136,50 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
             .map(input => input.closest('[data-design-intake-case]')?.dataset.designIntakeCase)
             .filter(Boolean),
         });
+      }
+      else if (action === 'recheck-design-intake-environment') {
+        button.disabled = true;
+        sendCommand('recheck_design_intake_environment', {
+          intakeId: state.designIntake?.id,
+        });
+      }
+      else if (action === 'retry-design-intake-preflight') {
+        button.disabled = true;
+        sendCommand('retry_design_intake_preflight', {
+          intakeId: state.designIntake?.id,
+          analysisId: state.designIntake?.analysis?.id,
+          proposalRevision: state.designIntake?.proposalRevision,
+        });
+      }
+      else if (action === 'review-design-intake-repair') {
+        const certification = state.designIntake?.certification;
+        if (!certification?.pendingRepair) throw new Error('No repaired step is awaiting review.');
+        button.disabled = true;
+        sendCommand('review_design_intake_repair', {
+          intakeId: state.designIntake.id,
+          certificationId: certification.id,
+          proposalRevision: certification.proposalRevision,
+          repairId: certification.pendingRepair.id,
+          decision: button.dataset.decision,
+        });
+      }
+      else if (action === 'retry-design-intake-case' || action === 'resume-design-intake-certification') {
+        const certification = state.designIntake?.certification;
+        if (!certification) throw new Error('Certification state is unavailable.');
+        button.disabled = true;
+        sendCommand(action === 'retry-design-intake-case'
+          ? 'retry_design_intake_case'
+          : 'resume_design_intake_certification', {
+          intakeId: state.designIntake.id,
+          certificationId: certification.id,
+          proposalRevision: certification.proposalRevision,
+          caseId: certification.blockedFailure?.caseId || null,
+        });
+      }
+      else if (action === 'edit-blocked-design-intake') {
+        state.designIntake = { ...state.designIntake, status: 'reviewing_cases' };
+        state.intakeApprovalPending = false;
+        onDesignIntake(state.designIntake, { passive: true });
       }
       else if (action === 'undo-design-intake-change') sendCommand('undo_design_intake_change', {
         intakeId: state.designIntake?.id,
@@ -1310,6 +1367,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       const previousAnalysisStatus = state.activeSession?.analysis?.status;
       const previousProposalStatus = state.activeSession?.analysis?.proposalStatus;
       state.activeSession = data;
+      if (data.preparedPlan) state.sessionPlan = data.preparedPlan;
       const index = state.sessions.findIndex(session => session.id === data.id);
       if (index >= 0) state.sessions[index] = data;
       else state.sessions.unshift(data);
@@ -1317,8 +1375,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       if (data.analysis?.id && (data.analysis.id !== previousAnalysisId || data.analysis.status !== previousAnalysisStatus)
         && ['ready', 'awaiting_gap_resolution', 'failed'].includes(data.analysis.status)) onAssistantReady('analysis', data);
       if (data.analysis?.proposalStatus === 'approved' && previousProposalStatus === 'pending') {
-        state.activeSessionStage = 'cases';
-        localStorage.setItem(sessionStageStorageKey(data.id), 'cases');
+        state.activeSessionStage = data.openStage === 'plan' && state.sessionPlan ? 'plan' : 'cases';
+        localStorage.setItem(sessionStageStorageKey(data.id), state.activeSessionStage);
       }
       if (data.planId && state.sessionPlan?.id !== data.planId) {
         request(`${base()}/plans/${encodeURIComponent(data.planId)}`).then(plan => {
@@ -1342,14 +1400,19 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     if (type === 'design_intake_state') {
       state.designIntake = data;
-      state.intakeApprovalPending = data.status === 'converting';
+      state.intakeApprovalPending = [
+        'certifying',
+        'awaiting_repair_review',
+        'converting',
+      ].includes(data.status);
       if (data.status === 'converted' && data.convertedSession) {
         sessionStorage.removeItem(`aegis.design-intake.${state.appId}`);
         state.designIntakeMode = false;
         state.activeSession = data.convertedSession;
-        state.activeSessionStage = 'cases';
+        state.sessionPlan = data.convertedPlan || null;
+        state.activeSessionStage = state.sessionPlan?.preparationStatus === 'ready' ? 'plan' : 'cases';
         localStorage.setItem(`aegis.ui-session.${state.appId}`, data.convertedSession.id);
-        localStorage.setItem(sessionStageStorageKey(data.convertedSession.id), 'cases');
+        localStorage.setItem(sessionStageStorageKey(data.convertedSession.id), state.activeSessionStage);
         const index = state.sessions.findIndex(session => session.id === data.convertedSession.id);
         if (index >= 0) state.sessions[index] = data.convertedSession;
         else state.sessions.unshift(data.convertedSession);
@@ -1360,6 +1423,63 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       renderSessions();
       renderSessionDetail();
       onDesignIntake(data, { passive: true });
+      return true;
+    }
+    if (type === 'design_intake_activity') {
+      if (!state.designIntake || data.intakeId !== state.designIntake.id) return true;
+      if (data.preflightId || state.designIntake.preflight?.id) {
+        state.designIntake = {
+          ...state.designIntake,
+          preflight: {
+            ...(state.designIntake.preflight || {}),
+            activity: {
+              phase: data.phase,
+              label: data.label,
+              message: data.message,
+              persistent: data.persistent === true,
+              at: data.at,
+            },
+            completedCases: data.completedCases,
+            totalCases: data.totalCases,
+          },
+        };
+      } else if (data.certificationId || state.designIntake.certification?.id) {
+        state.designIntake = {
+          ...state.designIntake,
+          certification: {
+            ...(state.designIntake.certification || {}),
+            activity: {
+              phase: data.phase,
+              label: data.label,
+              message: data.message,
+              persistent: data.persistent === true,
+              at: data.at,
+            },
+            completedCases: data.completedCases,
+            totalCases: data.totalCases,
+            cycle: data.cycle,
+            maxCycles: data.maxCycles,
+          },
+        };
+      } else {
+        state.designIntake = {
+          ...state.designIntake,
+          transientActivity: {
+            phase: data.phase,
+            label: data.label,
+            message: data.message,
+            persistent: data.persistent === true,
+            at: data.at,
+          },
+        };
+      }
+      onDesignIntake(state.designIntake, { passive: true });
+      return true;
+    }
+    if (type === 'design_intake_certification_result') {
+      if (state.designIntake && data.intakeId === state.designIntake.id && data.status === 'blocked') {
+        state.intakeApprovalPending = false;
+      }
       return true;
     }
     if (type === 'feature_session_case_change') {
