@@ -153,6 +153,38 @@ function buildUnderstandingSummary(owner, analysis) {
   }));
 }
 
+function intakeSourceExtractionLabel(source) {
+  if (source.kind === 'csv') return `${Number(source.rowCount) || 0} complete test-data rows`;
+  const requirements = (source.facts || []).filter(fact => fact.kind === 'requirement').length;
+  if (requirements) return `${requirements} requirement${requirements === 1 ? '' : 's'} and supporting structure`;
+  if (source.fields?.length) return `${source.fields.length} structured fields`;
+  return 'structured context and supporting details';
+}
+
+function buildCoverageIntent(analysis) {
+  const requirementFacts = (analysis.facts || []).filter(fact => fact.kind === 'requirement');
+  const otherFacts = (analysis.facts || []).filter(fact => fact.kind !== 'requirement');
+  const candidates = [...requirementFacts, ...otherFacts].slice(0, 7);
+  const intent = candidates.map(fact => ({
+    text: concise(`Verify ${String(fact.text || '').replace(/[.!?]+$/, '')}.`, 180),
+    evidenceIds: [fact.id],
+  }));
+  while (intent.length < 5 && candidates.length) {
+    const source = analysis.sourceSummaries[intent.length % Math.max(1, analysis.sourceSummaries.length)];
+    const route = source?.routes?.[0];
+    const selector = source?.selectors?.[intent.length % Math.max(1, source?.selectors?.length || 1)];
+    intent.push({
+      text: route
+        ? `Verify the confirmed behavior on ${route}.`
+        : selector
+          ? `Verify the documented UI behavior associated with ${selector}.`
+          : 'Verify the confirmed observable outcome from the supplied source.',
+      evidenceIds: [candidates[intent.length % candidates.length].id],
+    });
+  }
+  return intent.slice(0, 7);
+}
+
 function friendlyAnalysisFailure(error) {
   const technicalError = String(error?.message || error || 'Unknown analysis error.');
   if (/empty response|structured json|json/i.test(technicalError)) {
@@ -339,7 +371,7 @@ function normalizeGapOptions(options, gapIndex) {
   return [...unique.values()];
 }
 
-function normalizeGaps(parsed, availableEvidenceIds = new Set(), conflictEvidenceIds = new Set()) {
+function normalizeGaps(parsed, availableEvidenceIds = new Set(), conflictEvidenceIds = new Set(), maxGaps = 8) {
   const supplied = Array.isArray(parsed.gaps) ? parsed.gaps : [];
   const legacyQuestions = Array.isArray(parsed.clarificationQuestions) ? parsed.clarificationQuestions : [];
   const candidates = supplied.length ? supplied : legacyQuestions.map((question, index) => ({
@@ -362,7 +394,7 @@ function normalizeGaps(parsed, availableEvidenceIds = new Set(), conflictEvidenc
     ],
   }));
   const ids = new Set();
-  return candidates.slice(0, 8).map((gap, index) => {
+  return candidates.slice(0, maxGaps).map((gap, index) => {
     const question = String(gap.question || gap.statement || '').trim();
     const id = safeId(gap.id || question, `gap_${index + 1}`);
     const impact = String(gap.impact || '').trim();
@@ -538,12 +570,25 @@ export function createFeatureSessionService({
     const existing = (repository.getIntake(appId, owner.id)?.conversation || [])
       .find(message => message.kind === 'source_summary' && message.structured?.analysisId === analysis.id);
     if (existing) return repository.getIntake(appId, owner.id);
-    const sourceCount = analysis.sourceSummaries.length;
     return repository.addIntakeConversation(appId, owner.id, 'agent', {
       kind: 'source_summary',
-      text: `I reviewed ${sourceCount} source${sourceCount === 1 ? '' : 's'} and organized the confirmed behavior before designing coverage.`,
+      text: `I understand that ${concise(owner.goal || owner.title || 'this feature must be verified', 180).replace(/[.!?]+$/, '')}.`,
       structured: {
         analysisId: analysis.id,
+        understood: `This Test Design will verify ${concise(owner.title || owner.featureTarget?.name || 'the supplied feature', 100)} against the confirmed requirements.`,
+        found: analysis.sourceSummaries.map(source => ({
+          name: source.name || 'Session description',
+          extracted: intakeSourceExtractionLabel(source),
+          requirementCount: (source.facts || []).filter(fact => fact.kind === 'requirement').length,
+          rowCount: Number(source.rowCount) || 0,
+          columns: Array.isArray(source.columns) ? source.columns : [],
+        })),
+        gaps: (analysis.gaps || []).filter(gap => gap.blocking && !gap.selectedOptionId).map(gap => ({
+          id: gap.id,
+          question: gap.question || gap.statement,
+          evidenceIds: gap.evidenceIds || [],
+        })),
+        coverageIntent: buildCoverageIntent(analysis),
         summaryBullets: buildUnderstandingSummary(owner, analysis),
         sourceSummaries: analysis.sourceSummaries,
         evidenceCount: analysis.facts.length,
@@ -590,6 +635,7 @@ export function createFeatureSessionService({
         caseTitles: cases.map(testCase => testCase.title),
         advisoryExclusions,
         grounded: true,
+        waitingForConfirmation: true,
       },
     });
   }
@@ -744,7 +790,7 @@ Return only JSON:
     };
     const changes = kind === 'intake'
       ? {
-          status: 'reviewing_cases',
+          status: 'waiting_for_confirmation',
           proposedCases: cases,
           contracts: cases,
           selectedCaseIds: cases.map(testCase => testCase.id),
@@ -755,15 +801,50 @@ Return only JSON:
       : { planId: null };
     let updated = storeAnalysis(appId, session.id, readyAnalysis, changes, kind);
     updated = appendAnalysisMessage(appId, session.id, readyAnalysis, cases, kind);
-    if (kind === 'intake' && preflightService) {
-      return preflightService.start(appId, session.id, {
-        analysisId: readyAnalysis.id,
-        proposalRevision: updated.proposalRevision,
-      }, {
-        context: sessionContext(repository, appId, updated),
-      });
-    }
     return updated;
+  }
+
+  function confirmIntakeCases(appId, intakeId, input = {}) {
+    let intake = repository.assertIntakeMutable(appId, intakeId);
+    if (!['waiting_for_confirmation', 'reviewing_cases'].includes(intake.status)
+      || intake.analysis?.status !== 'ready') {
+      throw new Error('The current test-case proposal is not waiting for confirmation.');
+    }
+    if (input.analysisId !== intake.analysis.id
+      || Number(input.proposalRevision) !== intake.proposalRevision) {
+      throw new Error('The proposed cases changed. Review the latest proposal before continuing.');
+    }
+    const action = String(input.action || '').trim();
+    if (action === 'review') return intake;
+    if (action === 'modify') {
+      return repository.updateIntake(appId, intakeId, { status: 'reviewing_cases' });
+    }
+    if (action !== 'approve') throw new Error('Choose Review cases, Approve all, or Modify.');
+
+    const requestedIds = input.caseIds?.length ? input.caseIds : intake.selectedCaseIds;
+    const selectedIds = new Set(requestedIds.map(String));
+    const selectedCases = intake.proposedCases.filter(testCase => selectedIds.has(testCase.id));
+    if (!selectedCases.length) throw new Error('Approve at least one proposed test case.');
+    if (selectedCases.length !== selectedIds.size) throw new Error('One or more proposed test cases are stale.');
+    const analysis = {
+      ...intake.analysis,
+      proposalStatus: 'confirmed',
+      approvedAt: new Date().toISOString(),
+    };
+    intake = repository.updateIntake(appId, intakeId, {
+      status: 'waiting_for_confirmation',
+      analysis,
+      selectedCaseIds: selectedCases.map(testCase => testCase.id),
+      preflight: null,
+      certification: null,
+    });
+    if (!preflightService) throw new Error('Sandbox validation is unavailable.');
+    return preflightService.start(appId, intakeId, {
+      analysisId: analysis.id,
+      proposalRevision: intake.proposalRevision,
+    }, {
+      context: sessionContext(repository, appId, intake),
+    });
   }
 
   function approveProposedCases(appId, sessionId, input = {}) {
@@ -869,7 +950,6 @@ Return only JSON:
         }
       : {}, kind);
     if (kind === 'intake') {
-      appendSourceSummaryMessage(appId, owner, baseAnalysis);
       emitIntakeActivity(appId, owner.id, 'understanding_requirements', 'Understanding requirements');
     }
 
@@ -885,6 +965,7 @@ Return only JSON:
           inputHash,
         });
       } catch (error) {
+        appendSourceSummaryMessage(appId, owner, baseAnalysis);
         return appendAnalysisFailureMessage(appId, owner.id, baseAnalysis, error);
       }
       if (reconnaissance.status !== 'ready') {
@@ -895,12 +976,13 @@ Return only JSON:
           error: reconnaissance.mismatches[0]?.application
             || 'The application environment does not match the supplied requirements.',
         };
-        const blocked = storeAnalysis(appId, owner.id, failed, {
+        storeAnalysis(appId, owner.id, failed, {
           status: 'environment_blocked',
           reconnaissance,
           contracts: [],
           preflight: null,
         }, kind);
+        appendSourceSummaryMessage(appId, owner, failed);
         return repository.addIntakeConversation(appId, owner.id, 'agent', {
           kind: 'environment_alignment',
           text: `I checked the documented application routes and found ${reconnaissance.mismatches.length} blocking environment mismatch${reconnaissance.mismatches.length === 1 ? '' : 'es'}. Resolve them before I generate executable cases.`,
@@ -968,6 +1050,7 @@ Return only JSON:
         parsed,
         new Set(facts.map(fact => fact.id)),
         new Set(conflicts.map(conflict => conflict.id)),
+        kind === 'intake' ? 1 : 8,
       ));
       const awaiting = gaps.some(gap => gap.blocking);
       const analysis = {
@@ -979,13 +1062,17 @@ Return only JSON:
       storeAnalysis(appId, owner.id, analysis, kind === 'intake'
         ? { status: awaiting ? 'awaiting_answers' : 'generating_cases' }
         : {}, kind);
+      if (kind === 'intake') appendSourceSummaryMessage(appId, owner, analysis);
       if (awaiting) return appendAnalysisMessage(appId, owner.id, analysis, [], kind);
       const currentOwner = kind === 'intake'
         ? repository.getIntake(appId, owner.id)
         : repository.getSession(appId, owner.id);
       return await generateCases(appId, currentOwner, analysis, kind);
     } catch (error) {
-      if (kind === 'intake') return appendAnalysisFailureMessage(appId, owner.id, baseAnalysis, error);
+      if (kind === 'intake') {
+        appendSourceSummaryMessage(appId, owner, baseAnalysis);
+        return appendAnalysisFailureMessage(appId, owner.id, baseAnalysis, error);
+      }
       const failed = {
         ...baseAnalysis,
         status: 'failed',
@@ -1118,7 +1205,7 @@ Return only JSON:
 
   function updateIntakeCases(appId, intakeId, input = {}) {
     const intake = repository.assertIntakeMutable(appId, intakeId);
-    if (!['reviewing_cases', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
+    if (!['waiting_for_confirmation', 'reviewing_cases', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
       throw new Error('Proposed cases are not ready for editing.');
     }
     if (input.analysisId !== intake.analysis.id || Number(input.proposalRevision) !== intake.proposalRevision) {
@@ -1147,7 +1234,7 @@ Return only JSON:
       approvedAt: null,
     };
     const updated = repository.updateIntake(appId, intakeId, {
-      status: 'reviewing_cases',
+      status: 'waiting_for_confirmation',
       analysis,
       proposedCases: contracts,
       contracts,
@@ -1156,13 +1243,8 @@ Return only JSON:
       preflight: null,
       certification: null,
     });
-    if (!preflightService) return updated;
-    return preflightService.start(appId, intakeId, {
-      analysisId: updated.analysis.id,
-      proposalRevision: updated.proposalRevision,
-    }, {
-      context: sessionContext(repository, appId, updated),
-    });
+    appendProposalSummaryMessage(appId, intakeId, analysis, contracts);
+    return repository.getIntake(appId, intakeId);
   }
 
   async function collectSessionContext(appId, session, text) {
@@ -1259,7 +1341,7 @@ Return only:
     });
     if (intake.status === 'reviewing_cases' && looksLikeCaseModification(text)) {
       const response = await caseModificationService.modifyIntake(appId, intakeId, text);
-      if (!response.change || !preflightService) return response;
+      if (!response.change) return response;
       const changedIds = new Set(response.change.changedCaseIds || []);
       const conversationEvidenceId = `conversation:${crypto.createHash('sha256').update(text).digest('hex').slice(0, 12)}`;
       const routeEvidenceId = response.intake.reconnaissance?.browserEvidence
@@ -1291,20 +1373,21 @@ Return only:
         proposedCases: groundedCases,
       };
       response.intake = repository.updateIntake(appId, intakeId, {
+        status: 'waiting_for_confirmation',
         analysis: groundedAnalysis,
         proposedCases: groundedCases,
         contracts: groundedCases,
       });
-      const preflight = preflightService.start(appId, intakeId, {
-        analysisId: response.intake.analysis.id,
-        proposalRevision: response.intake.proposalRevision,
-      }, {
-        context: sessionContext(repository, appId, response.intake),
-      });
-      return { ...response, intake: preflight };
+      appendProposalSummaryMessage(appId, intakeId, groundedAnalysis, groundedCases);
+      return { ...response, intake: repository.getIntake(appId, intakeId) };
     }
     if (intake.status === 'reviewing_cases' && !looksLikeRequirementContext(text)) {
-      const reply = 'Review or refine the proposed cases, then use “Approve & create Test Design” when the selected coverage is final.';
+      const reply = 'Describe the case change you want, or return to the proposal and approve the final selection.';
+      intake = repository.addIntakeConversation(appId, intakeId, 'agent', reply);
+      return { intake, reply, contextPatch: null, readyForCreation: false };
+    }
+    if (intake.status === 'waiting_for_confirmation') {
+      const reply = 'The proposal is waiting for your decision. Review the cases, approve all, or choose Modify to change the proposal in chat.';
       intake = repository.addIntakeConversation(appId, intakeId, 'agent', reply);
       return { intake, reply, contextPatch: null, readyForCreation: false };
     }
@@ -1462,14 +1545,9 @@ Respond in no more than 120 words.`;
 
   function undoIntakeChange(appId, intakeId, changeId) {
     const response = caseModificationService.undoIntake(appId, intakeId, changeId);
-    if (!preflightService) return response;
-    const preflight = preflightService.start(appId, intakeId, {
-      analysisId: response.intake.analysis.id,
-      proposalRevision: response.intake.proposalRevision,
-    }, {
-      context: sessionContext(repository, appId, response.intake),
-    });
-    return { ...response, intake: preflight };
+    const intake = repository.updateIntake(appId, intakeId, { status: 'waiting_for_confirmation' });
+    appendProposalSummaryMessage(appId, intakeId, intake.analysis, intake.proposedCases);
+    return { ...response, intake: repository.getIntake(appId, intakeId) };
   }
 
   async function recheckIntakeEnvironment(appId, intakeId) {
@@ -1497,7 +1575,50 @@ Respond in no more than 120 words.`;
     });
   }
 
+  function resolveIntakeDefect(appId, intakeId, input = {}) {
+    const intake = repository.assertIntakeMutable(appId, intakeId);
+    if (intake.status !== 'validation_complete' || intake.preflight?.status !== 'passed') {
+      throw new Error('Possible defects can be reviewed only after sandbox validation completes.');
+    }
+    if (input.preflightId !== intake.preflight.id) throw new Error('This validation result is stale.');
+    const caseId = String(input.caseId || '');
+    const defect = intake.preflight.excludedDefects.find(item => String(item.caseId) === caseId);
+    if (!defect) throw new Error('Possible defect not found.');
+    const decision = String(input.decision || '');
+    if (!['keep', 'exclude', 'known_defect'].includes(decision)) {
+      throw new Error('Choose whether to keep, exclude, or mark the possible defect as known.');
+    }
+    const selected = new Set(intake.selectedCaseIds);
+    if (decision === 'keep') selected.add(caseId);
+    else selected.delete(caseId);
+    return repository.updateIntake(appId, intakeId, {
+      selectedCaseIds: [...selected],
+      preflight: {
+        ...intake.preflight,
+        excludedDefects: intake.preflight.excludedDefects.map(item =>
+          String(item.caseId) === caseId
+            ? { ...item, decision, decidedAt: new Date().toISOString() }
+            : item
+        ),
+      },
+    });
+  }
+
   async function approveIntake(appId, intakeId, input = {}, runtime = {}) {
+    const current = repository.getIntake(appId, intakeId);
+    if (current?.status === 'validation_complete' && current.preflight?.status === 'passed') {
+      const converted = repository.approveIntake(appId, intakeId, {
+        ...input,
+        caseIds: input.caseIds?.length ? input.caseIds : current.selectedCaseIds,
+        preparedPlans: current.preflight.preparedPlans,
+      });
+      const { preparedPlan, ...convertedSession } = converted;
+      return {
+        ...repository.getIntake(appId, intakeId),
+        convertedSession,
+        convertedPlan: preparedPlan || null,
+      };
+    }
     if (certificationService) {
       return certificationService.start(appId, intakeId, input, {
         ...runtime,
@@ -1525,7 +1646,7 @@ Respond in no more than 120 words.`;
     } catch (error) {
       const latest = repository.getIntake(appId, intakeId);
       if (latest && latest.status === 'preparing_plan') {
-        repository.updateIntake(appId, intakeId, { status: 'reviewing_cases' });
+        repository.updateIntake(appId, intakeId, { status: 'validation_complete' });
       }
       throw error;
     }
@@ -1540,11 +1661,13 @@ Respond in no more than 120 words.`;
     analyzeIntake,
     approveIntake,
     approveProposedCases,
+    confirmIntakeCases,
     chat,
     chatIntake,
     getContext,
     getIntakeContext,
     recheckIntakeEnvironment,
+    resolveIntakeDefect,
     resolveGap,
     resolveIntakeGap,
     retryIntakePreflight,

@@ -277,7 +277,7 @@ export function createCaseModificationService({ repository, generate }) {
               ])),
             };
             delete mapped.draftCases;
-            mapped.status = 'reviewing_cases';
+            mapped.status = 'waiting_for_confirmation';
             mapped.preflight = null;
             mapped.certification = null;
           }

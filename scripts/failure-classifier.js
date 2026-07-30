@@ -97,10 +97,10 @@ export function classifyFailure(step, errorMessage, results = [], context = {}) 
         };
       }
       return {
-        type: FAILURE_TYPE.UNKNOWN,
-        decision: HEAL_DECISION.ASK,
-        confidence: 'medium',
-        reason: 'An unverified generated assertion failed. Review the test steps and application behavior before classifying this as a product bug.',
+        type: FAILURE_TYPE.ASSERTION,
+        decision: HEAL_DECISION.BUG_REPORT,
+        confidence: 'high',
+        reason: 'The expected outcome is absent from the live page, so changing the assertion would hide a possible application defect.',
       };
     }
     if (AUTOMATION_PATTERNS.some(p => p.test(err))) {
