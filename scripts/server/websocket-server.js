@@ -874,6 +874,7 @@ wss.on('connection', ws => {
           intakeId: context.entityId,
           text,
           messageId: data?.messageId,
+          autoAnalyze: !!data?.autoAnalyze,
         };
       } else if (decision.route === 'test_design') {
         type = 'feature_session_chat';
@@ -1039,7 +1040,7 @@ wss.on('connection', ws => {
           currentApp.id,
           data?.intakeId,
           String(data?.text || '').trim(),
-          { messageId: data?.messageId },
+          { messageId: data?.messageId, autoAnalyze: !!data?.autoAnalyze },
         );
         const intake = {
           ...response.intake,

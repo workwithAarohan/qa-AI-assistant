@@ -185,6 +185,15 @@ function buildCoverageIntent(analysis) {
   return intent.slice(0, 7);
 }
 
+function sourceBackedGoal(repository, appId, owner) {
+  if (String(owner.goal || '').trim().length >= 12) return null;
+  if (!repository.listArtifacts(appId, owner.id).some(artifact => artifact.extractionStatus === 'ready')) return null;
+  const sourceAnalysis = buildSourceAnalysis(repository, appId, owner);
+  if (!sourceAnalysis.facts.some(fact => fact.kind === 'requirement')) return null;
+  const feature = owner.featureTarget?.name || owner.title || 'the supplied feature';
+  return `Verify the documented requirements and observable outcomes for ${feature}.`;
+}
+
 function friendlyAnalysisFailure(error) {
   const technicalError = String(error?.message || error || 'Unknown analysis error.');
   if (/empty response|structured json|json/i.test(technicalError)) {
@@ -431,6 +440,74 @@ function riskCounts(cases) {
     priority,
     cases.filter(testCase => testCase.priority === priority).length,
   ]));
+}
+
+function functionalRequirementGroups(analysis) {
+  const groups = new Map();
+  for (const fact of analysis.facts || []) {
+    if (fact.kind !== 'requirement') continue;
+    const section = String(fact.section || '');
+    const match = section.match(/(?:^| > )(R\d+)\s*-\s*([^>]+)$/i);
+    if (!match) continue;
+    const key = match[1].toUpperCase();
+    if (!groups.has(key)) {
+      groups.set(key, {
+        id: key,
+        title: match[2].trim(),
+        facts: [],
+        evidenceIds: [],
+      });
+    }
+    const group = groups.get(key);
+    group.facts.push(fact);
+    group.evidenceIds.push(fact.id);
+  }
+  return [...groups.values()].sort((left, right) =>
+    Number(left.id.slice(1)) - Number(right.id.slice(1))
+  );
+}
+
+function validateFunctionalRequirementCoverage(cases, groups) {
+  if (!groups.length) return cases;
+  const missing = groups.filter(group => !cases.some(testCase =>
+    (testCase.evidenceIds || []).some(evidenceId => group.evidenceIds.includes(evidenceId))
+  ));
+  if (cases.length < groups.length || missing.length) {
+    const missingLabels = missing.map(group => `${group.id} ${group.title}`).join(', ');
+    throw new Error(
+      `The proposal must include at least ${groups.length} cases and cover every documented functional requirement group.${missingLabels ? ` Missing: ${missingLabels}.` : ''}`,
+    );
+  }
+  return cases;
+}
+
+function requirementRisk(group) {
+  if (group.id === 'R5') return 'critical';
+  if (new Set(['R2', 'R3', 'R4', 'R6']).has(group.id)) return 'high';
+  return 'medium';
+}
+
+function deterministicRequirementCases(groups, analysis) {
+  const route = analysis.sourceSummaries
+    ?.flatMap(summary => summary.routes || [])
+    .find(Boolean) || null;
+  return groups.map(group => {
+    const title = group.title;
+    return {
+      id: safeId(title, group.id.toLowerCase()),
+      title,
+      objective: `Verify ${title.toLowerCase()} follows the documented behavior.`,
+      route,
+      preconditions: [],
+      expectedResults: group.facts.map(fact => fact.text),
+      dependencies: [],
+      priority: requirementRisk(group),
+      evidenceIds: [...group.evidenceIds],
+      browserEvidenceIds: [],
+      stateEffects: [],
+      selected: true,
+    };
+  });
 }
 
 function compactStructuredAnalysis(analysis, includeCases = false, cases = []) {
@@ -703,6 +780,10 @@ export function createFeatureSessionService({
       : [];
     const sourceEvidenceExample = sourceEvidenceIds[0] || null;
     const browserEvidenceExample = browserEvidenceIds[0] || null;
+    const requirementGroups = functionalRequirementGroups(analysis);
+    const requirementCoverage = requirementGroups.map(group =>
+      `- ${group.id} ${group.title}: ${group.evidenceIds.join(', ')}`
+    ).join('\n');
     const prompt = `You are a senior UI QA analyst. Generate focused test case definitions from confirmed source facts.
 
 Feature goal: ${session.goal}
@@ -728,6 +809,9 @@ ${selectedResolutions.join('\n') || 'None were required.'}
 Do not cover these unresolved advisory topics:
 ${advisoryExclusions.join('\n') || 'None.'}
 
+Required functional requirement coverage:
+${requirementCoverage || 'No numbered functional requirement groups were supplied.'}
+
 Grounded source context:
 ${context || 'Use only the session title and goal.'}
 
@@ -741,6 +825,8 @@ Rules:
 - Use the documented target route and bind only relevant supplied test data.
 - Assign risk as critical, high, medium, or low.
 - Keep at most 12 high-value cases.
+- When numbered functional requirement groups are listed, return at least one distinct case for every group and at least ${requirementGroups.length || 1} cases in total.
+- Every numbered requirement group must be represented by one of its listed evidence IDs. Do not satisfy coverage with document metadata, initial-state, constraint, or CSV evidence alone.
 - Do not return schema placeholder IDs. The server owns final case IDs.
 - Do not return overlapping cases that verify the same behavior.
 
@@ -760,23 +846,35 @@ Return only JSON:
   }]
 }`;
 
-    let cases = await generatedJson(generate, prompt, parsed => {
-      const normalized = normalizeCases(
-        parsed.testCases,
-        new Set((analysis.facts || []).map(fact => fact.id)),
-      );
-      if (!normalized.length) throw new Error('No complete grounded test cases were returned.');
-      return normalized.map((testCase, index) => ({
-        ...testCase,
-        route: parsed.testCases[index]?.route || null,
-        browserEvidenceIds: Array.isArray(parsed.testCases[index]?.browserEvidenceIds)
-          ? parsed.testCases[index].browserEvidenceIds.map(String).filter(Boolean)
-          : [],
-        stateEffects: Array.isArray(parsed.testCases[index]?.stateEffects)
-          ? parsed.testCases[index].stateEffects.map(String).filter(Boolean)
-          : [],
-      }));
-    });
+    let cases;
+    try {
+      cases = await generatedJson(generate, prompt, parsed => {
+        const normalized = normalizeCases(
+          parsed.testCases,
+          new Set((analysis.facts || []).map(fact => fact.id)),
+        );
+        if (!normalized.length) throw new Error('No complete grounded test cases were returned.');
+        const enriched = normalized.map(testCase => {
+          const source = parsed.testCases.find(candidate =>
+            safeId(candidate.title, '') === testCase.id
+          ) || {};
+          return {
+            ...testCase,
+            route: source.route || null,
+            browserEvidenceIds: Array.isArray(source.browserEvidenceIds)
+              ? source.browserEvidenceIds.map(String).filter(Boolean)
+              : [],
+            stateEffects: Array.isArray(source.stateEffects)
+              ? source.stateEffects.map(String).filter(Boolean)
+              : [],
+          };
+        });
+        return validateFunctionalRequirementCoverage(enriched, requirementGroups);
+      });
+    } catch (error) {
+      if (!requirementGroups.length) throw error;
+      cases = deterministicRequirementCases(requirementGroups, analysis);
+    }
     if (kind === 'intake') cases = buildContracts(cases, analysis, session.reconnaissance || {});
     const readyAnalysis = {
       ...analysis,
@@ -889,6 +987,10 @@ Return only JSON:
   }
 
   async function analyzeOwner(appId, owner, kind = 'session') {
+    if (kind === 'intake') {
+      const inferredGoal = sourceBackedGoal(repository, appId, owner);
+      if (inferredGoal) owner = repository.updateIntake(appId, owner.id, { goal: inferredGoal });
+    }
     if (owner.title.trim().length < 4 || /^untitled\b/i.test(owner.title)) {
       if (kind === 'intake') return repository.updateIntake(appId, owner.id, { status: 'collecting_context' });
       return repository.updateSession(appId, owner.id, {
@@ -1464,6 +1566,8 @@ Return only:
         activeQuestionGapId: null,
       });
     }
+    const inferredGoal = sourceBackedGoal(repository, appId, intake);
+    if (inferredGoal) intake = repository.updateIntake(appId, intakeId, { goal: inferredGoal });
     const contextReady = intake.title.length >= 4 && intake.goal.length >= 12;
     if (contextReady) {
       const analyzed = await analyzeIntake(appId, intakeId);

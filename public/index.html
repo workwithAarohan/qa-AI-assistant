@@ -35,8 +35,8 @@
       <button class="workspace-tab active" data-workspace-tab="overview" data-action="switchWorkspaceTab" data-args="%5B%22overview%22%5D" aria-label="Overview" title="Overview">
         <span class="workspace-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/></svg></span><span>Overview</span>
       </button>
-      <button class="workspace-tab" data-workspace-tab="test_assets" data-action="switchWorkspaceTab" data-args="%5B%22test_assets%22%5D" aria-label="Test Assets" title="Test Assets">
-        <span class="workspace-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span><span>Test Assets</span>
+      <button class="workspace-tab" data-workspace-tab="test_assets" data-action="switchWorkspaceTab" data-args="%5B%22test_assets%22%5D" aria-label="Test Library" title="Test Library">
+        <span class="workspace-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span><span>Test Library</span>
       </button>
       <button class="workspace-tab" data-workspace-tab="test_design" data-action="switchWorkspaceTab" data-args="%5B%22test_design%22%5D" aria-label="Test Design" title="Test Design">
         <span class="workspace-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l5-5 2 2-5 5-3 1z"/></svg></span><span>Test Design</span>
@@ -156,8 +156,8 @@
           </select>
           <button class="btn ghost" id="library-view-toggle" data-ui-action="toggle-asset-view">Flat view</button>
           <details class="suite-actions">
-            <summary class="btn ghost">Suite actions</summary>
-            <div><strong>Configured UI suite</strong><span id="library-suite-count">0 tests</span><button class="btn primary" id="library-run-all" data-ui-action="run-all-cases">Run all UI assets</button></div>
+            <summary class="btn ghost">Regression suite</summary>
+            <div><strong>Full UI regression suite</strong><span id="library-suite-count">0 tests</span><button class="btn primary" id="library-run-all" data-ui-action="run-all-cases">Run regression suite</button></div>
           </details>
         </div>
         <div id="ui-library-groups"><div class="library-loading">Loading the UI test library...</div></div>
@@ -184,7 +184,7 @@
             <div id="session-list"></div>
           </aside>
           <div id="session-detail" class="session-detail-empty">
-            <div><strong>No test design selected</strong><p>Create a design to test new functionality without adding it to permanent Test Assets.</p><button class="btn primary" data-ui-action="open-new-session">New test design</button></div>
+            <div><strong>No test design selected</strong><p>Create a design to test new functionality without adding it to the permanent Test Library.</p><button class="btn primary" data-ui-action="open-new-session">New test design</button></div>
           </div>
         </div>
       </section>

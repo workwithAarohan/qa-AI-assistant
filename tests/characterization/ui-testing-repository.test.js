@@ -367,6 +367,52 @@ test('intake chat analyzes context and proposes cases without creating a canonic
   assert.equal(confirmed.status, 'preflighting');
 });
 
+test('file-backed intake derives its testing goal and analyzes without repeating a generic question', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Team Invitation',
+    featureName: 'Team Invitation',
+  });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: intake.id,
+    file: {
+      originalname: 'team-invitations.md',
+      mimetype: 'text/markdown',
+      buffer: Buffer.from('# Team Invitation\n\n## Requirements\n\n- A valid invitation must create a Pending member row.\n'),
+    },
+  });
+  const source = buildSourceAnalysis(repository, 'testapp', repository.getIntake('testapp', intake.id));
+  const requirementId = source.facts.find(fact => fact.kind === 'requirement').id;
+  const responses = [
+    { gaps: [] },
+    {
+      testCases: [{
+        id: 'valid_invitation',
+        title: 'Create a valid invitation',
+        objective: 'Verify a valid invitation creates a Pending member row.',
+        expectedResults: ['A Pending member row is displayed.'],
+        priority: 'critical',
+        evidenceIds: [requirementId],
+      }],
+    },
+  ];
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify(responses.shift()) } }),
+  });
+
+  const result = await service.analyzeIntake('testapp', intake.id);
+
+  assert.equal(result.status, 'waiting_for_confirmation');
+  assert.match(result.goal, /documented requirements and observable outcomes/i);
+  assert.equal(result.proposedCases.length, 1);
+  assert.ok(!result.conversation.some(message => /what user behavior and observable outcome/i.test(message.text)));
+});
+
 test('feature session navigation remains inside the active application origin', () => {
   assert.equal(resolveApplicationUrl('/team', 'http://localhost:4000/testapp'), 'http://localhost:4000/team');
   assert.equal(resolveApplicationUrl('http://localhost:4000/profile', 'http://localhost:4000/testapp'), 'http://localhost:4000/profile');
@@ -587,7 +633,25 @@ test('Team Invitation analysis rejects a model-invented CSV conflict', async t =
   const result = await service.analyze('testapp', session.id);
   assert.equal(result.analysis.status, 'ready');
   assert.equal(result.analysis.gaps.length, 0);
-  assert.equal(result.analysis.proposedCases[0].id, 'send_a_valid_editor_invitation');
+  assert.equal(result.analysis.proposedCases.length, 7);
+  assert.deepEqual(
+    result.analysis.proposedCases.map(testCase => testCase.id),
+    [
+      'open_team_access',
+      'work_email_is_required',
+      'work_email_format',
+      'existing_member_protection',
+      'send_a_valid_invitation',
+      'prevent_duplicate_pending_invitations',
+      'message_replacement',
+    ],
+  );
+  assert.deepEqual(result.analysis.riskCounts, {
+    critical: 1,
+    high: 4,
+    medium: 2,
+    low: 0,
+  });
   assert.equal(calls, 4);
 });
 
@@ -690,6 +754,27 @@ test('grounded state normalization repairs supported URL, empty-input, and selec
   assert.equal(validatePlan(plan), true);
 });
 
+test('grounded state normalization removes incidental page-copy assertions', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team',
+    scenario: 'valid_invitation',
+    steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'assertText', selector: '#invite-heading', value: 'Invite a teammate' },
+      { action: 'fill', selector: '#invite-email', value: 'qa.viewer@testapp.com' },
+      { action: 'click', selector: '#send-invite-btn' },
+      { action: 'assertText', selector: '#invite-success', value: 'Invitation sent to qa.viewer@testapp.com as Viewer' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: ['The page displays `Invitation sent to qa.viewer@testapp.com as Viewer` in #invite-success.'],
+    browserContext: 'h2 #invite-heading "Invite a teammate"\ndiv #invite-success',
+  });
+
+  assert.equal(plan.steps.some(step => step.selector === '#invite-heading'), false);
+  assert.equal(plan.steps.some(step => step.selector === '#invite-success'), true);
+});
+
 test('read-only scenarios compile from documented state without an LLM interaction', () => {
   const plan = buildReadOnlyGroundedPlan({
     scenario: {
@@ -784,7 +869,7 @@ test('feature preparation resolves the documented route and rejects selectors fr
     targetUrl,
     docContent: requirements,
   }).length, 64);
-  assert.equal(STEP_GROUNDING_VERSION, 3);
+  assert.equal(STEP_GROUNDING_VERSION, 4);
 });
 
 test('feature session source URLs are reduced to paths before LLM use', async t => {

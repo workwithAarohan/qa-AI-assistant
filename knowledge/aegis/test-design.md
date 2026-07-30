@@ -6,8 +6,8 @@ Test Design follows Context, Cases, Plan, Run, and Promote. A meaningful title a
 
 ## Proposed Cases
 
-Generated cases are temporary proposals. QA can edit, accept, reject, or add cases before preparing browser steps. They do not enter Test Assets automatically.
+Generated cases are temporary proposals. QA can edit, accept, reject, or add cases before preparing browser steps. They do not enter Test Library automatically.
 
 ## Promotion
 
-Promotion is case-by-case. Promoted cases become Draft Test Assets under an existing or new feature. Unpromoted cases remain isolated in the design.
+Promotion is case-by-case. Promoted cases become Draft Test Library entries under an existing or new feature. Unpromoted cases remain isolated in the design.

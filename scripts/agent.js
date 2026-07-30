@@ -652,9 +652,10 @@ Base URL: ${baseUrl || 'http://localhost:4000'}
 		- Never output Playwright API names or invented aliases as actions. Do NOT use "page.goto", "page.click", "locator.click", "getByRole", "getByText", "expectText", "verifyText", or "checkText" as action values.
 		- For navigation, output exactly: { "action": "navigate", "value": "<absolute-or-relative-url>" }
 		- For clicks/assertions/typing, put CSS or Playwright text selectors in "selector"; do not put selectors in "action".
-		- To check that an element contains text, output exactly: { "action": "assertText", "selector": "<selector>", "value": "<expected text>" }
-		- Never use assertText with an empty value. It only verifies non-empty documented text.
-		- To verify that an element is present or visible without checking text, use: { "action": "expect", "selector": "<selector>" }
+			- To check that an element contains text, output exactly: { "action": "assertText", "selector": "<selector>", "value": "<expected text>" }
+			- Never use assertText with an empty value. It only verifies non-empty documented text.
+			- Use assertText only for text explicitly listed in this scenario's Expected results. Do not assert page headings, labels, button copy, or other incidental page text merely to prove the page loaded.
+			- To verify that an element is present or visible without checking text, use: { "action": "expect", "selector": "<selector>" }
 		- The supported action set cannot verify an input's empty value directly. For an initial-state scenario, assert other documented observable state instead of inventing an empty text assertion.
 		- Action field requirements: navigate/expectUrl need value; click/expect need selector; type/fill/select/assertText need selector and value.
 		- An expectUrl value must be an absolute URL or a path beginning with "/". Never use heading text as an expectUrl value.

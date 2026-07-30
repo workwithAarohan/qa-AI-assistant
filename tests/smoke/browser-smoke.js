@@ -1,5 +1,6 @@
 import { chromium } from 'playwright';
 import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
+import { STEP_GROUNDING_VERSION } from '../../scripts/ui-testing/step-grounding.js';
 
 const baseUrl = process.env.TEST_BASE_URL || 'http://localhost:4000';
 const browser = await chromium.launch({ headless: true });
@@ -50,13 +51,14 @@ try {
   if (!/application/i.test(await page.locator('#chat-input').getAttribute('placeholder') || '')) throw new Error('General assistant placeholder is unavailable');
   await page.locator('#ask-context-btn').click();
   await page.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
-  await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Test Assets');
+  await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Test Library');
   await page.waitForSelector('.library-feature', { timeout: 10_000 });
   const testCaseCount = await page.locator('.test-case-row:not(.table-head)').count();
   if (!testCaseCount) throw new Error('UI Test Library rendered no test cases');
-  if (!await page.locator('.suite-actions summary').isVisible()) throw new Error('Suite actions are not available in Test Assets');
+  if (!await page.locator('.suite-actions summary').isVisible()) throw new Error('Regression suite is not available in Test Library');
+  if (await page.locator('.suite-actions summary').innerText() !== 'Regression suite') throw new Error('The saved suite is not identified as the regression suite');
   if (await page.locator('[data-ui-action="run-case"]').count() !== testCaseCount) throw new Error('Every library case must expose a Run action');
-  if (await page.locator('[data-ui-action="add-case-to-plan"]').count()) throw new Error('Test Assets still exposes the redundant Add to plan action');
+  if (await page.locator('[data-ui-action="add-case-to-plan"]').count()) throw new Error('Test Library still exposes the redundant Add to plan action');
   if (await page.locator('[data-ui-action="run-case"] svg').count() !== testCaseCount) throw new Error('Test Asset run actions are not icon controls');
 
   const preview = page.locator('[data-ui-action="preview-case"]:not([disabled])').first();
@@ -330,7 +332,7 @@ try {
     draftCaseId: smokeCase.id,
     module: 'browser_smoke',
     scenario: smokeCase.id,
-    groundingVersion: 3,
+    groundingVersion: STEP_GROUNDING_VERSION,
     preparationContextHash: 'browser-smoke-context',
     planHash: 'browser-smoke-plan',
     steps: [
@@ -416,6 +418,11 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-ui-action="review-design-intake-cases"]');
   if (await page.locator('.assistant-activity').count()) throw new Error('Sandbox validation started before proposal confirmation');
+  if (await page.locator('[data-intake-proposal-selected]').count() !== 1
+    || !await page.locator('[data-intake-proposal-selected]').isChecked()
+    || !await page.locator('[data-intake-case-review]').isVisible()) {
+    throw new Error('Risk-grouped proposal cases are not visible and selectable before approval');
+  }
   if (!await page.locator('[data-ui-action="confirm-design-intake-cases"][data-decision="approve"]').count()) {
     throw new Error('Generated proposal does not expose explicit approval');
   }
@@ -547,6 +554,7 @@ try {
 
   await page.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
   await page.waitForFunction(() => document.querySelector('#dashboard-panel')?.classList.contains('active'));
+  if (!await page.locator('.library-feature').count()) throw new Error('Returning from Executions did not restore the saved Test Library catalog');
 
   const teamPage = await browser.newPage({ viewport: { width: 1100, height: 760 } });
   teamPage.on('console', message => {

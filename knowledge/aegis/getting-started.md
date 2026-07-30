@@ -2,7 +2,7 @@
 
 ## Quality Workspace
 
-AEGIS organizes testing into five areas. Overview highlights work needing attention. Test Assets contains reusable cases. Test Design keeps new-feature testing isolated until QA promotes selected cases. Executions contains live and historical evidence. Quality Insights summarizes recorded outcomes without inventing risk scores.
+AEGIS organizes testing into five areas. Overview highlights work needing attention. Test Library contains reusable cases. Test Design keeps new-feature testing isolated until QA promotes selected cases. Executions contains live and historical evidence. Quality Insights summarizes recorded outcomes without inventing risk scores.
 
 ## Application Isolation
 
