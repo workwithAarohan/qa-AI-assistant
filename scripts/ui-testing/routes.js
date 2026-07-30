@@ -127,6 +127,15 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
     });
   }));
 
+  router.post('/intakes/:intakeId/case-confirmation', (req, res) => {
+    const app = appContext(req);
+    const intake = featureSessionService.confirmIntakeCases(app.id, req.params.intakeId, req.body || {});
+    res.status(202).json({
+      ...intake,
+      artifacts: repository.listArtifacts(app.id, intake.id),
+    });
+  });
+
   router.get('/sessions/:sessionId', (req, res) => {
     const app = appContext(req);
     const session = repository.getSession(app.id, req.params.sessionId);

@@ -37,7 +37,7 @@ export function createIntakePreflightService({
   getApplication,
   executionLeases = null,
   onEvent = () => {},
-  maxRepairs = 2,
+  maxRepairs = 3,
 } = {}) {
   if (!repository) throw new Error('A preflight repository is required.');
   if (typeof preparePlans !== 'function') throw new Error('Preflight plan preparation is required.');
@@ -150,11 +150,11 @@ export function createIntakePreflightService({
 
     if (classification.decision !== 'HEAL') {
       return {
-        status: 'blocked',
+        status: 'excluded',
         issue: {
           caseId: testCase.id,
           caseTitle: testCase.title,
-          type: classification.decision === 'BUG_REPORT' ? 'product_mismatch' : 'unknown',
+          type: classification.decision === 'BUG_REPORT' ? 'possible_defect' : 'unknown',
           classification,
           failedStep: row?.step || null,
           failedIndex: index,
@@ -165,6 +165,7 @@ export function createIntakePreflightService({
     }
 
     for (let repairAttempt = 1; repairAttempt <= maxRepairs; repairAttempt += 1) {
+      const originalStep = row?.step || null;
       update(appId, intakeId, {
         status: 'repairing',
         currentCaseId: testCase.id,
@@ -203,6 +204,8 @@ export function createIntakePreflightService({
           repair: {
             attempts: repairAttempt,
             diff: repaired.diff,
+            originalStep,
+            repairedStep: plan.steps?.[index] || null,
           },
         };
       }
@@ -215,11 +218,11 @@ export function createIntakePreflightService({
     }
 
     return {
-      status: 'blocked',
+      status: 'excluded',
       issue: {
         caseId: testCase.id,
         caseTitle: testCase.title,
-        type: classification.decision === 'BUG_REPORT' ? 'product_mismatch' : 'automation_error',
+        type: 'possible_defect',
         classification,
         failedStep: row?.step || null,
         failedIndex: index,
@@ -284,6 +287,8 @@ export function createIntakePreflightService({
       }, { phase: 'running_preflight', message: `Running ${hashedPlans.length} tests in the reset sandbox.` });
 
       const caseResults = [];
+      const selectorCorrections = [];
+      const excludedDefects = [];
       for (let index = 0; index < hashedPlans.length; index += 1) {
         intake = repository.getIntake(appId, intakeId);
         const plan = hashedPlans[index];
@@ -306,6 +311,26 @@ export function createIntakePreflightService({
         if (outcome.status === 'blocked') {
           return block(appId, intakeId, outcome.issue, `${testCase.title} could not pass sandbox preflight.`);
         }
+        if (outcome.status === 'excluded') {
+          excludedDefects.push(outcome.issue);
+          caseResults.push({
+            caseId,
+            title: testCase.title,
+            status: 'excluded',
+            repaired: false,
+            defect: outcome.issue,
+            planHash: plan.planHash,
+          });
+          update(appId, intakeId, {
+            status: 'running',
+            completedCases: index + 1,
+            currentCaseId: caseId,
+            caseResults,
+            selectorCorrections,
+            excludedDefects,
+          });
+          continue;
+        }
         hashedPlans[index] = {
           ...outcome.plan,
           planHash: planHash(outcome.plan, { intake, testCase }),
@@ -319,27 +344,51 @@ export function createIntakePreflightService({
           evidence: outcome.execution.evidence || null,
           planHash: hashedPlans[index].planHash,
         });
+        if (outcome.repaired) {
+          selectorCorrections.push({
+            caseId,
+            caseTitle: testCase.title,
+            attempts: outcome.repair?.attempts || 1,
+            originalStep: outcome.repair?.originalStep || null,
+            repairedStep: outcome.repair?.repairedStep || null,
+            diff: outcome.repair?.diff || null,
+          });
+        }
         update(appId, intakeId, {
           status: 'running',
           preparedPlans: hashedPlans,
           completedCases: index + 1,
           currentCaseId: caseId,
           caseResults,
+          selectorCorrections,
+          excludedDefects,
         });
       }
 
+      const includedCaseIds = caseResults
+        .filter(result => result.status === 'passed')
+        .map(result => result.caseId);
+      repository.updateIntake(appId, intakeId, {
+        selectedCaseIds: includedCaseIds,
+      }, { allowTerminal: true });
       const completed = update(appId, intakeId, {
         status: 'passed',
         preparedPlans: hashedPlans,
         completedCases: hashedPlans.length,
         currentCaseId: null,
         caseResults,
+        selectorCorrections,
+        excludedDefects,
         blockedIssue: null,
         completedAt: now(),
-      }, { phase: 'preflight_passed', message: 'All selected tests passed sandbox preflight and are ready for QA approval.' });
-      repository.addIntakeMilestone(appId, intakeId, 'Sandbox preflight passed. Review the prepared cases and approve the final certification sweep.', {
-        kind: 'preflight',
-        passedCases: caseResults.length,
+      }, { phase: 'preflight_passed', message: 'Validation complete. Review corrections and possible defects before creating the test plan.' });
+      repository.addIntakeMilestone(appId, intakeId, 'Validation complete. Review the selector corrections and possible defects before creating the test plan.', {
+        kind: 'validation_summary',
+        passedCases: includedCaseIds.length,
+        correctedCases: selectorCorrections.length,
+        excludedCases: excludedDefects.length,
+        selectorCorrections,
+        excludedDefects,
       });
       return completed;
     } catch (error) {
@@ -399,6 +448,8 @@ export function createIntakePreflightService({
         currentCaseId: null,
         caseResults: [],
         preparedPlans: [],
+        selectorCorrections: [],
+        excludedDefects: [],
         blockedIssue: null,
         activity: { phase: 'queued', message: 'Sandbox preflight is queued.', at: now() },
         startedAt: now(),

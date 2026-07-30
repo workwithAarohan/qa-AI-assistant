@@ -1122,6 +1122,22 @@ wss.on('connection', ws => {
       return;
     }
 
+    if (type === 'confirm_design_intake_cases') {
+      try {
+        if (data?.action === 'approve' && st.activeRun?.status === 'running') {
+          throw new Error('Wait for the active application execution to finish before starting sandbox validation.');
+        }
+        const intake = featureSessionService.confirmIntakeCases(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_confirmation' });
+      }
+      return;
+    }
+
     if (type === 'undo_design_intake_change') {
       try {
         const response = featureSessionService.undoIntakeChange(currentApp.id, data?.intakeId, data?.changeId);
@@ -1162,6 +1178,12 @@ wss.on('connection', ws => {
         send(ws, 'design_intake_state', {
           ...intake,
           artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+          ...(intake.convertedSession ? {
+            convertedSession: {
+              ...intake.convertedSession,
+              artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.convertedSession.id),
+            },
+          } : {}),
         });
       } catch (error) {
         const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
@@ -1203,6 +1225,19 @@ wss.on('connection', ws => {
         });
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_preflight' });
+      }
+      return;
+    }
+
+    if (type === 'resolve_design_intake_defect') {
+      try {
+        const intake = featureSessionService.resolveIntakeDefect(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_defect' });
       }
       return;
     }

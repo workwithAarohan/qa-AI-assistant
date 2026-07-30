@@ -277,7 +277,7 @@ test('sandbox preflight resets and seeds every case before approval becomes avai
   await service.waitForIdle('testapp', intake.id);
 
   const completed = repository.getIntake('testapp', intake.id);
-  assert.equal(completed.status, 'reviewing_cases');
+  assert.equal(completed.status, 'validation_complete');
   assert.equal(completed.preflight.status, 'passed');
   assert.equal(completed.preflight.caseResults[0].status, 'passed');
   assert.equal(completed.preflight.preparedPlans[0].planHash.length, 64);
@@ -334,6 +334,9 @@ test('preparation and product mismatches remain preflight issues instead of regr
   });
   await mismatch.waitForIdle('testapp', product.intake.id);
   const productBlocked = product.repository.getIntake('testapp', product.intake.id);
-  assert.equal(productBlocked.preflight.blockedIssue.type, 'product_mismatch');
+  assert.equal(productBlocked.status, 'validation_complete');
+  assert.equal(productBlocked.preflight.blockedIssue, null);
+  assert.equal(productBlocked.preflight.excludedDefects[0].type, 'possible_defect');
+  assert.equal(productBlocked.preflight.caseResults[0].status, 'excluded');
   assert.equal(product.repository.listRuns('testapp').length, 0);
 });

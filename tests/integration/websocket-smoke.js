@@ -43,6 +43,7 @@ socket.on('message', async raw => {
     socket.send(JSON.stringify({ type: 'design_intake_chat', data: { intakeId: 'missing-intake', text: 'Test team invitations.' } }));
     socket.send(JSON.stringify({ type: 'analyze_design_intake', data: { intakeId: 'missing-intake' } }));
     socket.send(JSON.stringify({ type: 'resolve_design_intake_gap', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', gapId: 'missing-gap', optionId: 'missing-option' } }));
+    socket.send(JSON.stringify({ type: 'confirm_design_intake_cases', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', proposalRevision: 0, action: 'approve', caseIds: [] } }));
     socket.send(JSON.stringify({ type: 'update_design_intake_cases', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', proposalRevision: 0, cases: [] } }));
     socket.send(JSON.stringify({ type: 'undo_design_intake_change', data: { intakeId: 'missing-intake', changeId: 'missing-change' } }));
     socket.send(JSON.stringify({ type: 'approve_design_intake', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', proposalRevision: 0, caseIds: [] } }));
@@ -51,6 +52,7 @@ socket.on('message', async raw => {
     socket.send(JSON.stringify({ type: 'retry_design_intake_case', data: { intakeId: 'missing-intake', certificationId: 'missing-certification', proposalRevision: 0 } }));
     socket.send(JSON.stringify({ type: 'recheck_design_intake_environment', data: { intakeId: 'missing-intake' } }));
     socket.send(JSON.stringify({ type: 'retry_design_intake_preflight', data: { intakeId: 'missing-intake', analysisId: 'missing-analysis', proposalRevision: 0 } }));
+    socket.send(JSON.stringify({ type: 'resolve_design_intake_defect', data: { intakeId: 'missing-intake', preflightId: 'missing-preflight', caseId: 'missing-case', decision: 'exclude' } }));
     socket.send(JSON.stringify({ type: 'supersede_design_intake', data: { intakeId: designIntakeId, reason: 'integration_test' } }));
     socket.send(JSON.stringify({ type: 'undo_feature_session_change', data: { sessionId: 'missing-session', changeId: 'missing-change' } }));
     socket.send(JSON.stringify({ type: 'assistant_message', data: { text: 'What does the Projects module do?', context: { type: 'plan', entityId: 'missing-plan' }, workspaceContext: { workspace: 'overview' } } }));
@@ -64,11 +66,13 @@ socket.on('message', async raw => {
     'session_case_change',
     'design_intake',
     'design_intake_gap',
+    'design_intake_confirmation',
     'design_intake_cases',
     'design_intake_approval',
     'design_intake_certification',
     'design_intake_environment',
     'design_intake_preflight',
+    'design_intake_defect',
   ].every(area => commandErrors.has(area));
   if (!finished && initialized && routedNewCommands && designIntakeSuperseded && assistantGeneralReply && workspaceApps.has('testapp') && workspaceApps.has('dataapp')) {
     finished = true;

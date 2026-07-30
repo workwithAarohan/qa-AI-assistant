@@ -14,8 +14,10 @@ const INTAKE_STATUSES = new Set([
   'analyzing',
   'awaiting_answers',
   'generating_cases',
+  'waiting_for_confirmation',
   'reviewing_cases',
   'preflighting',
+  'validation_complete',
   'preflight_blocked',
   'environment_blocked',
   'preparing_plan',
@@ -122,6 +124,8 @@ function normalizePreflight(preflight) {
     currentCaseId: preflight.currentCaseId || null,
     caseResults: Array.isArray(preflight.caseResults) ? preflight.caseResults : [],
     preparedPlans: Array.isArray(preflight.preparedPlans) ? preflight.preparedPlans : [],
+    selectorCorrections: Array.isArray(preflight.selectorCorrections) ? preflight.selectorCorrections : [],
+    excludedDefects: Array.isArray(preflight.excludedDefects) ? preflight.excludedDefects : [],
     blockedIssue: preflight.blockedIssue || null,
     activity: preflight.activity || null,
     startedAt: preflight.startedAt || null,
@@ -903,7 +907,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       return { intake, selectedCases: [], converted: convertIntake(appId, intakeId) };
     }
     assertIntakeMutable(appId, intakeId);
-    if (!['reviewing_cases', 'preparing_plan', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
+    if (!['reviewing_cases', 'validation_complete', 'preparing_plan', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
       throw new Error('Review the latest proposed test cases before creating the Test Design.');
     }
     if (input.analysisId !== intake.analysis.id) throw new Error('These proposed cases are no longer current.');
@@ -1009,7 +1013,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       ? 'preflight_blocked'
       : ['queued', 'preparing', 'running', 'repairing'].includes(nextPreflight.status)
         ? 'preflighting'
-        : 'reviewing_cases';
+        : nextPreflight.status === 'passed' ? 'validation_complete' : 'waiting_for_confirmation';
     return updateIntake(appId, intakeId, {
       status,
       preflight: nextPreflight,

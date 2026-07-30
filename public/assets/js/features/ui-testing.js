@@ -1126,6 +1126,38 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           cases,
         });
       }
+      else if (action === 'review-design-intake-cases') {
+        const workflow = button.closest('[data-design-intake-workflow]');
+        const review = workflow?.querySelector('[data-intake-case-review]');
+        const scroller = workflow?.querySelector('[data-intake-case-review-scroll]');
+        const confirm = workflow?.querySelector('[data-ui-action="confirm-reviewed-design-intake-cases"]');
+        if (!review || !scroller || !confirm) return;
+        review.hidden = false;
+        button.hidden = true;
+        const updateConfirmation = () => {
+          const reachedEnd = scroller.scrollHeight <= scroller.clientHeight + 2
+            || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
+          confirm.disabled = !reachedEnd;
+        };
+        scroller.addEventListener('scroll', updateConfirmation, { passive: true });
+        requestAnimationFrame(() => {
+          updateConfirmation();
+          review.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      }
+      else if (action === 'confirm-design-intake-cases' || action === 'confirm-reviewed-design-intake-cases') {
+        button.disabled = true;
+        const decision = action === 'confirm-reviewed-design-intake-cases'
+          ? 'approve'
+          : button.dataset.decision;
+        sendCommand('confirm_design_intake_cases', {
+          intakeId: state.designIntake?.id,
+          analysisId: state.designIntake?.analysis?.id,
+          proposalRevision: state.designIntake?.proposalRevision,
+          action: decision,
+          caseIds: state.designIntake?.selectedCaseIds || [],
+        });
+      }
       else if (action === 'approve-design-intake') {
         button.disabled = true;
         button.textContent = 'Starting certification...';
@@ -1136,6 +1168,12 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
             .map(input => input.closest('[data-design-intake-case]')?.dataset.designIntakeCase)
             .filter(Boolean),
         });
+      }
+      else if (action === 'review-intake-validation-detail') {
+        const workflow = button.closest('[data-design-intake-workflow]');
+        const heading = [...(workflow?.querySelectorAll('h4') || [])]
+          .find(item => item.textContent.toLowerCase().includes(button.dataset.detail === 'defects' ? 'defect' : 'correction'));
+        heading?.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
       else if (action === 'recheck-design-intake-environment') {
         button.disabled = true;
@@ -1149,6 +1187,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           intakeId: state.designIntake?.id,
           analysisId: state.designIntake?.analysis?.id,
           proposalRevision: state.designIntake?.proposalRevision,
+        });
+      }
+      else if (action === 'resolve-design-intake-defect') {
+        button.disabled = true;
+        sendCommand('resolve_design_intake_defect', {
+          intakeId: state.designIntake?.id,
+          preflightId: state.designIntake?.preflight?.id,
+          caseId: button.dataset.caseId,
+          decision: button.dataset.decision,
         });
       }
       else if (action === 'review-design-intake-repair') {

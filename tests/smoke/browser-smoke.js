@@ -221,6 +221,21 @@ try {
     text: 'I reviewed one source and organized the confirmed behavior before designing coverage.',
     structured: {
       analysisId: 'browser-intake-analysis',
+      understood: 'This Test Design will verify Browser smoke feature against the confirmed requirements.',
+      found: [{
+        name: 'smoke-requirements.txt',
+        extracted: '1 requirement and supporting structure',
+        requirementCount: 1,
+        rowCount: 0,
+        columns: [],
+      }],
+      coverageIntent: [
+        { text: 'Verify the documented route loads.', evidenceIds: ['description:requirement:1'] },
+        { text: 'Verify the page heading is visible.', evidenceIds: ['description:requirement:1'] },
+        { text: 'Verify the confirmation is observable.', evidenceIds: ['description:requirement:1'] },
+        { text: 'Verify the confirmation uses the selected location.', evidenceIds: ['description:requirement:1'] },
+        { text: 'Verify the final page state matches the requirement.', evidenceIds: ['description:requirement:1'] },
+      ],
       summaryBullets: [
         { text: 'Feature: Browser smoke feature.', sources: ['QA description'] },
         { text: 'The feature must show an observable success confirmation.', sources: ['smoke-requirements.txt'] },
@@ -273,7 +288,13 @@ try {
     return source && rationale && question ? source.top < rationale.top && rationale.top < question.top : false;
   }, smokeIntakeId);
   if (!intakeAnalysisOrder) throw new Error('The source summary and clarification rationale are not shown before the active requirement gap');
-  if (await page.locator('.intake-summary-list li').count() !== 3) throw new Error('The concise source understanding summary was not rendered');
+  const summarySections = await page.locator('.intake-summary-section h3').allTextContents();
+  if (summarySections.join('|') !== 'UNDERSTOOD|FOUND|GAPS|COVERAGE INTENT') {
+    throw new Error(`The structured intake summary was not rendered in order: ${summarySections.join('|')}`);
+  }
+  if (await page.locator('.intake-summary-section:last-of-type li').count() !== 5) {
+    throw new Error('Coverage intent does not contain the expected concise requirement-mapped areas');
+  }
   const questionAppearance = await page.locator('.intake-question-sequence').evaluate(element => ({
     background: getComputedStyle(element.querySelector('.intake-question')).backgroundColor,
     pager: element.querySelector('.intake-question-count')?.textContent,
@@ -319,7 +340,7 @@ try {
     ],
   };
   smokeRepository.updateIntake('testapp', smokeIntakeId, {
-    status: 'reviewing_cases',
+    status: 'waiting_for_confirmation',
     activeQuestionGapId: null,
     proposalRevision: 1,
     proposedCases: [smokeCase],
@@ -349,24 +370,7 @@ try {
       snapshotHash: 'browser-smoke-snapshot',
       inspectedAt: new Date().toISOString(),
     },
-    preflight: {
-      id: 'browser-smoke-preflight',
-      status: 'passed',
-      analysisId: 'browser-intake-analysis',
-      proposalRevision: 1,
-      completedCases: 1,
-      totalCases: 1,
-      currentCaseId: null,
-      caseResults: [{
-        caseId: smokeCase.id,
-        title: smokeCase.title,
-        status: 'passed',
-        planHash: smokePreparedPlan.planHash,
-      }],
-      preparedPlans: [smokePreparedPlan],
-      blockedIssue: null,
-      completedAt: new Date().toISOString(),
-    },
+    preflight: null,
     analysis: {
       schemaVersion: 3,
       id: 'browser-intake-analysis',
@@ -410,7 +414,37 @@ try {
     },
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-design-intake-case="browser_smoke_success"]');
+  await page.waitForSelector('[data-ui-action="review-design-intake-cases"]');
+  if (await page.locator('.assistant-activity').count()) throw new Error('Sandbox validation started before proposal confirmation');
+  if (!await page.locator('[data-ui-action="confirm-design-intake-cases"][data-decision="approve"]').count()) {
+    throw new Error('Generated proposal does not expose explicit approval');
+  }
+
+  smokeRepository.updateIntake('testapp', smokeIntakeId, {
+    status: 'validation_complete',
+    preflight: {
+      id: 'browser-smoke-preflight',
+      status: 'passed',
+      analysisId: 'browser-intake-analysis',
+      proposalRevision: 1,
+      completedCases: 1,
+      totalCases: 1,
+      currentCaseId: null,
+      caseResults: [{
+        caseId: smokeCase.id,
+        title: smokeCase.title,
+        status: 'passed',
+        planHash: smokePreparedPlan.planHash,
+      }],
+      preparedPlans: [smokePreparedPlan],
+      selectorCorrections: [],
+      excludedDefects: [],
+      blockedIssue: null,
+      completedAt: new Date().toISOString(),
+    },
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-ui-action="approve-design-intake"]');
   if (!await page.locator('.intake-question-sequence .intake-selected-answer').count()
     || await page.locator('.intake-question-sequence > details').getAttribute('open') !== null) {
     throw new Error('Answered intake question is not retained as collapsed read-only conversation history');

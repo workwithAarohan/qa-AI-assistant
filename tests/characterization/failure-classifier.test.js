@@ -14,7 +14,7 @@ test('unverified generated assertion is an automation issue when expected text e
   assert.equal(result.decision, 'HEAL');
 });
 
-test('unverified generated assertion stays unknown without evidence of a selector defect', () => {
+test('unverified generated assertion is a possible defect when the expected outcome is absent', () => {
   const result = classifyFailure(
     { action: 'assertText', selector: '#invite-success', value: 'Invitation sent' },
     'Text validation failed. Expected "Invitation sent" but found ""',
@@ -22,6 +22,6 @@ test('unverified generated assertion stays unknown without evidence of a selecto
     { unverifiedPlan: true, liveDom: 'button #send-invite-btn "Send invitation"' },
   );
 
-  assert.equal(result.type, 'UNKNOWN');
-  assert.equal(result.decision, 'ASK');
+  assert.equal(result.type, 'ASSERTION');
+  assert.equal(result.decision, 'BUG_REPORT');
 });

@@ -215,7 +215,7 @@ test('intake approval prepares every selected case before creating a run-ready d
   });
   await assert.rejects(() => failingService.approveIntake('testapp', intake.id, approval), /empty value/);
   assert.equal(repository.listSessions('testapp').length, 0);
-  assert.equal(repository.getIntake('testapp', intake.id).status, 'reviewing_cases');
+  assert.equal(repository.getIntake('testapp', intake.id).status, 'validation_complete');
 
   const service = createFeatureSessionService({
     repository,
@@ -322,9 +322,16 @@ test('intake chat analyzes context and proposes cases without creating a canonic
       }],
     },
   ];
+  let preflightStarts = 0;
   const service = createFeatureSessionService({
     repository,
     generate: async () => ({ response: { text: () => JSON.stringify(responses.shift() || {}) } }),
+    preflightService: {
+      start(appId, intakeId) {
+        preflightStarts += 1;
+        return repository.updateIntake(appId, intakeId, { status: 'preflighting' });
+      },
+    },
   });
 
   const result = await service.chatIntake(
@@ -334,8 +341,9 @@ test('intake chat analyzes context and proposes cases without creating a canonic
   );
   assert.equal(result.readyForCreation, false);
   assert.equal(result.intake.title, 'Team invitations');
-  assert.equal(result.intake.status, 'reviewing_cases');
+  assert.equal(result.intake.status, 'waiting_for_confirmation');
   assert.equal(result.intake.proposedCases.length, 1);
+  assert.equal(preflightStarts, 0);
   assert.equal(repository.listSessions('testapp').length, 0);
   assert.match(result.reply, /prepared 1 grounded test case/i);
   const sourceSummaryIndex = result.intake.conversation.findIndex(message => message.kind === 'source_summary');
@@ -349,6 +357,14 @@ test('intake chat analyzes context and proposes cases without creating a canonic
     medium: 0,
     low: 0,
   });
+  const confirmed = service.confirmIntakeCases('testapp', intake.id, {
+    analysisId: result.intake.analysis.id,
+    proposalRevision: result.intake.proposalRevision,
+    action: 'approve',
+    caseIds: result.intake.selectedCaseIds,
+  });
+  assert.equal(preflightStarts, 1);
+  assert.equal(confirmed.status, 'preflighting');
 });
 
 test('feature session navigation remains inside the active application origin', () => {
@@ -882,7 +898,7 @@ test('blocking requirement gaps prevent generation until a validated resolution 
   assert.equal(calls, 2);
 });
 
-test('design intake resolves blocking gaps sequentially and rejects stale proposal edits', async t => {
+test('design intake asks at most one blocking question and waits for proposal confirmation', async t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const intake = repository.createIntake('testapp');
@@ -903,18 +919,6 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
         options: [
           { id: 'reject', label: 'Reject duplicate', resolution: 'Show an error and create no row.' },
           { id: 'replace', label: 'Replace invitation', resolution: 'Replace the existing pending invitation.' },
-        ],
-      },
-      {
-        id: 'success_message',
-        statement: 'The successful confirmation is unspecified.',
-        impact: 'The success assertion needs an observable message or row.',
-        classification: 'expected_outcome',
-        blocking: true,
-        evidenceIds: ['description:requirement:1'],
-        options: [
-          { id: 'row_only', label: 'Pending row only', resolution: 'Show the invitation in the pending list.' },
-          { id: 'message_only', label: 'Message only', resolution: 'Show a success confirmation.' },
         ],
       },
     ] },
@@ -940,23 +944,13 @@ test('design intake resolves blocking gaps sequentially and rejects stale propos
     /active requirement question/,
   );
 
-  const second = await service.resolveIntakeGap('testapp', intake.id, {
+  const ready = await service.resolveIntakeGap('testapp', intake.id, {
     analysisId: awaiting.analysis.id,
     gapId: 'duplicate_rule',
     optionId: 'reject',
   });
-  assert.equal(second.activeQuestionGapId, 'success_message');
-  assert.equal(second.proposedCases.length, 0);
-  assert.ok(second.conversation.some(message => message.kind === 'gap_transition' && /1 decision remains/i.test(message.text)));
-  assert.equal(second.conversation.at(-1).kind, 'gap_rationale');
-  assert.match(second.conversation.at(-1).text, /will not assume/i);
-
-  const ready = await service.resolveIntakeGap('testapp', intake.id, {
-    analysisId: awaiting.analysis.id,
-    gapId: 'success_message',
-    customResolution: 'Show the invitation in the pending list and display a confirmation banner.',
-  });
-  assert.equal(ready.status, 'reviewing_cases');
+  assert.equal(ready.activeQuestionGapId, null);
+  assert.equal(ready.status, 'waiting_for_confirmation');
   assert.equal(ready.proposedCases.length, 1);
   assert.equal(ready.proposalRevision, 1);
   assert.ok(ready.conversation.some(message => /All blocking decisions are resolved/i.test(message.text)));

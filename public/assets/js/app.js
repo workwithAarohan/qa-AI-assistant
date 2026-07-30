@@ -789,6 +789,7 @@ function renderAttachedAssistantContext() {
       'awaiting_repair_review',
       'certification_blocked',
       'preflight_blocked',
+      'validation_complete',
       'environment_blocked',
       'converting',
       'converted',
@@ -2310,13 +2311,19 @@ function intakeSourceLabels(labels = []) {
 function appendDesignIntakeAnalysisMessage(message, intake) {
   const structured = message.structured || {};
   const sources = structured.sourceSummaries || [];
-  const bullets = structured.summaryBullets || [];
+  const found = structured.found || [];
+  const gaps = structured.gaps || [];
+  const coverageIntent = structured.coverageIntent || [];
   const wrap = document.createElement('article');
   wrap.className = 'intake-analysis-message';
   wrap.dataset.assistantMessageId = message.id;
   wrap.dataset.assistantContextKey = `intake:${intake.id}`;
-  wrap.innerHTML = `<header><span>Here’s what I understood</span><p>${esc(message.text || 'Source analysis completed.')}</p></header>
-    ${bullets.length ? `<ul class="intake-summary-list">${bullets.map(bullet => `<li><p>${esc(bullet.text)}</p>${intakeSourceLabels(bullet.sources)}</li>`).join('')}</ul>` : ''}
+  wrap.innerHTML = `<section class="intake-summary-section"><h3>UNDERSTOOD</h3><p>${esc(structured.understood || message.text || 'The supplied feature and testing goal are understood.')}</p></section>
+    <section class="intake-summary-section"><h3>FOUND</h3>
+      <div class="intake-found-list">${found.map(source => `<article><strong>${esc(source.name)}</strong><p>${esc(source.extracted)}</p><small>${esc(`${source.requirementCount || 0} requirements · ${source.rowCount || 0} data rows${source.columns?.length ? ` · ${source.columns.join(', ')}` : ''}`)}</small></article>`).join('') || '<p>No uploaded files were supplied; the conversation was used as the source.</p>'}</div>
+    </section>
+    ${gaps.length ? `<section class="intake-summary-section"><h3>GAPS</h3><ul>${gaps.map(gap => `<li>${esc(gap.question)}</li>`).join('')}</ul></section>` : ''}
+    <section class="intake-summary-section"><h3>COVERAGE INTENT</h3><ol>${coverageIntent.map(item => `<li>${esc(item.text)}</li>`).join('')}</ol></section>
     ${sources.length ? `<details><summary>Source details · ${sources.length} source${sources.length === 1 ? '' : 's'}</summary>
       <div class="intake-source-list">${sources.map(source => `<article class="intake-source"><div><strong>${esc(source.name || 'Session description')}</strong><span>${esc(String(source.kind || 'text').toUpperCase())}</span></div><p>${esc(intakeSourceDetails(source))}</p></article>`).join('')}</div>
     </details>` : ''}`;
@@ -2421,9 +2428,11 @@ function renderDesignIntakeWorkflow(intake) {
     analyzing: ['Reading context', 'AEGIS is extracting requirements and checking for gaps.'],
     awaiting_answers: ['Requirement decision needed', 'Answer one grounded question to continue.'],
     generating_cases: ['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts.'],
+    waiting_for_confirmation: ['Test proposal ready', 'Review, approve, or modify the proposed cases. Sandbox validation has not started.'],
     environment_blocked: ['Application alignment blocked', 'The documented requirements do not currently match the configured application environment.'],
     preflighting: ['Checking executable coverage', preflight?.activity?.message || 'AEGIS is compiling and running the proposal in the reset sandbox.'],
     preflight_blocked: ['Sandbox preflight needs review', preflight?.activity?.message || 'A proposed test could not be verified without hiding a real issue.'],
+    validation_complete: ['Validation complete', 'Review selector corrections and possible defects before creating the test plan.'],
     reviewing_cases: ['Review preflighted coverage', preflight?.status === 'passed'
       ? 'Every selected case passed the reset-sandbox preflight. Review the evidence before final certification.'
       : 'AEGIS is preparing executable evidence for the proposed cases.'],
@@ -2448,12 +2457,14 @@ function renderDesignIntakeWorkflow(intake) {
   if (hasStoredFailure) return messages.lastElementChild;
   if (![
     'reviewing_cases',
+    'waiting_for_confirmation',
     'collecting_context',
     'analyzing',
     'generating_cases',
     'environment_blocked',
     'preflighting',
     'preflight_blocked',
+    'validation_complete',
     'preparing_plan',
     'certifying',
     'awaiting_repair_review',
@@ -2466,7 +2477,7 @@ function renderDesignIntakeWorkflow(intake) {
     return messages.lastElementChild;
   }
   const card = document.createElement('article');
-  card.className = status === 'reviewing_cases'
+  card.className = ['reviewing_cases', 'waiting_for_confirmation', 'validation_complete'].includes(status)
     ? 'design-intake-workflow'
     : ['awaiting_repair_review', 'certification_blocked', 'preflight_blocked', 'environment_blocked'].includes(status)
       ? 'design-intake-decision'
@@ -2519,6 +2530,46 @@ function renderDesignIntakeWorkflow(intake) {
         <footer><button class="btn ghost compact" data-ui-action="edit-blocked-design-intake">Edit test cases</button><button class="btn primary compact" data-ui-action="${certification?.status === 'interrupted' ? 'resume-design-intake-certification' : 'retry-design-intake-case'}">${certification?.status === 'interrupted' ? 'Resume certification' : 'Retry after application fix'}</button></footer>`
     : status === 'failed'
       ? `<span>Analysis paused</span><p>${esc(statusCopy[1])}</p>${analysis.technicalError ? `<details><summary>Technical details</summary><pre>${esc(analysis.technicalError)}</pre></details>` : ''}<button class="btn primary compact" data-ui-action="retry-design-intake-analysis">Retry analysis</button>`
+    : status === 'waiting_for_confirmation'
+      ? `<header><span>Test proposal</span><strong>${cases.length} cases proposed</strong><p>Nothing will run until you confirm this proposal.</p></header>
+        <section class="intake-proposal-counts">${['critical', 'high', 'medium', 'low'].map(risk => `<div><span>${risk[0].toUpperCase() + risk.slice(1)}</span><strong>${cases.filter(testCase => testCase.priority === risk).length}</strong></div>`).join('')}</section>
+        <section class="intake-case-review" data-intake-case-review hidden>
+          <div class="intake-case-review-scroll" data-intake-case-review-scroll>
+            ${['critical', 'high', 'medium', 'low'].map(risk => {
+              const group = cases.filter(testCase => testCase.priority === risk);
+              return group.length ? `<div class="intake-risk-group"><header><strong>${esc(risk)}</strong><span>${group.length}</span></header>${group.map(testCase => `<article class="intake-review-case"><strong>${esc(testCase.title)}</strong><p>${esc(testCase.objective)}</p><small>${esc((testCase.expectedResults || []).join(' · '))}</small></article>`).join('')}</div>` : '';
+            }).join('')}
+          </div>
+          <button class="btn primary compact" data-ui-action="confirm-reviewed-design-intake-cases" disabled>Confirm reviewed cases</button>
+        </section>
+        <footer>
+          <button class="btn ghost compact" data-ui-action="review-design-intake-cases">Review cases</button>
+          <button class="btn primary compact" data-ui-action="confirm-design-intake-cases" data-decision="approve">Approve all</button>
+          <button class="btn ghost compact" data-ui-action="confirm-design-intake-cases" data-decision="modify">Modify</button>
+        </footer>`
+    : status === 'validation_complete'
+      ? (() => {
+          const passed = (preflight?.caseResults || []).filter(result => result.status === 'passed').length;
+          const corrections = preflight?.selectorCorrections || [];
+          const defects = preflight?.excludedDefects || [];
+          return `<header><span>Validation complete</span><strong>Sandbox validation finished</strong><p>The automation loop corrected selectors only. Possible application defects remain visible and are excluded from this plan.</p></header>
+            <section class="intake-validation-counts">
+              <div><span>Passed</span><strong>${passed} cases</strong></div>
+              <div><span>Auto-corrected</span><strong>${corrections.length} selector issue${corrections.length === 1 ? '' : 's'}</strong></div>
+              <div><span>Excluded</span><strong>${defects.length} possible defect${defects.length === 1 ? '' : 's'}</strong></div>
+            </section>
+            ${corrections.length ? `<section><h4>Selector corrections</h4><ul class="intake-validation-list">${corrections.map(item => `<li>${esc(stepLabel(item.originalStep))} corrected to ${esc(stepLabel(item.repairedStep))}</li>`).join('')}</ul></section>` : ''}
+            ${defects.length ? `<section><h4>Possible defects excluded</h4><ul class="intake-validation-list">${defects.map(item => `<li><strong>${esc(item.caseTitle || item.caseId)}</strong><span>${esc(item.error || 'The expected application outcome was not observed.')}</span><div class="intake-defect-actions">
+              <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(item.caseId)}" data-decision="keep" ${item.decision === 'keep' ? 'disabled' : ''}>${item.decision === 'keep' ? 'Kept in plan' : 'Keep case anyway'}</button>
+              <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(item.caseId)}" data-decision="exclude" ${!item.decision || item.decision === 'exclude' ? 'disabled' : ''}>${item.decision === 'exclude' ? 'Excluded' : 'Exclude from plan'}</button>
+              <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(item.caseId)}" data-decision="known_defect" ${item.decision === 'known_defect' ? 'disabled' : ''}>${item.decision === 'known_defect' ? 'Known defect' : 'Mark as known defect'}</button>
+            </div></li>`).join('')}</ul><p>Kept cases remain in the real execution plan. Excluded and known-defect cases stay in the intake audit.</p></section>` : ''}
+            <footer>
+              <button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Create test plan (${selected.size})</button>
+              ${corrections.length ? '<button class="btn ghost compact" data-ui-action="review-intake-validation-detail" data-detail="corrections">Review corrections</button>' : ''}
+              ${defects.length ? '<button class="btn ghost compact" data-ui-action="review-intake-validation-detail" data-detail="defects">Review defect</button>' : ''}
+            </footer>`;
+        })()
     : status === 'reviewing_cases' ? `<header><span>Review executable coverage</span><strong>${esc(intake.title || 'New test design')}</strong><p>${esc(statusCopy[1])}</p></header>
     <section><h4>Proposed test cases</h4><p>${cases.length} cases across ${['critical', 'high', 'medium', 'low'].filter(risk => cases.some(testCase => testCase.priority === risk)).length} risk levels.</p>
       ${['critical', 'high', 'medium', 'low'].map(risk => {
@@ -2539,7 +2590,7 @@ function renderDesignIntakeWorkflow(intake) {
         </article>`).join('')}</div>` : '';
       }).join('')}
     </section>
-    <footer><button class="btn ghost compact" data-ui-action="save-design-intake-cases">Save case changes</button><button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size && preflight?.status === 'passed' ? '' : 'disabled'} title="${preflight?.status === 'passed' ? 'Run the final certification sweep' : 'All selected cases must pass sandbox preflight'}">Approve &amp; certify (${selected.size})</button></footer>`
+    <footer><button class="btn primary compact" data-ui-action="save-design-intake-cases">Save changes &amp; review proposal</button></footer>`
     : (() => {
       const activity = preflight?.activity || certification?.activity || intake.transientActivity || {};
       const progress = (preflight || certification) && (preflight?.totalCases || certification?.totalCases)
