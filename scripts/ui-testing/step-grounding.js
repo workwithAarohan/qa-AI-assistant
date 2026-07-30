@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { canonicalUiAction } from '../../shared/ui-actions.js';
 
-export const STEP_GROUNDING_VERSION = 3;
+export const STEP_GROUNDING_VERSION = 4;
 
 function cleanCandidate(value) {
   return String(value || '').trim().replace(/^[`("' ]+|[`)",.; ]+$/g, '');
@@ -88,6 +88,7 @@ export function normalizeGroundedPlanState(plan, {
 } = {}) {
   const states = expectedStateBySelector(expectedResults);
   const expectedSelectors = new Set(states.keys());
+  const expectedText = (Array.isArray(expectedResults) ? expectedResults : []).join('\n').toLowerCase();
   let targetPath = null;
   try {
     const parsed = new URL(targetUrl);
@@ -96,6 +97,10 @@ export function normalizeGroundedPlanState(plan, {
   const steps = (plan?.steps || []).map(step => {
       const action = canonicalUiAction(step.action);
       let selector = String(step.selector || '').trim();
+      if (action === 'assertText' && expectedText
+        && !expectedText.includes(String(step.value || '').trim().toLowerCase())) {
+        return null;
+      }
       if (action === 'assertText' && expectedSelectors.size && !expectedSelectors.has(selector)) {
         const stableContainer = [...expectedSelectors].find(expected =>
           selector.startsWith(`${expected} `) || selector.startsWith(`${expected}>`)

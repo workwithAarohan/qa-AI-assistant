@@ -1,6 +1,6 @@
 # AEGIS Quality Workspace
 
-AEGIS is an application-isolated quality workspace for designing, running, healing, and understanding automated tests. It combines canonical Test Assets, requirements-grounded Test Designs, Playwright execution, deterministic Quality Insights, and a contextual QA copilot.
+AEGIS is an application-isolated quality workspace for designing, running, healing, and understanding automated tests. It combines a canonical Test Library, requirements-grounded Test Designs, Playwright execution, deterministic Quality Insights, and a contextual QA copilot.
 
 The app is built as a local Node/Express application with a WebSocket-driven frontend.
 
@@ -22,10 +22,10 @@ production concerns later.
   - "Plan login tests only for valid and empty fields"
   - "Why did the last test fail?"
   - "What did the auto-heal change?"
-- Selects reusable Test Assets across features and creates an exact, dependency-aware execution plan.
+- Selects reusable tests from the Test Library across features and creates an exact, dependency-aware execution plan.
 - Creates persistent Test Designs for new functionality without adding generated cases to regression coverage automatically.
 - Accepts PDF, DOCX, Markdown, TXT, CSV, and JSON source documents inside private Test Designs.
-- Keeps generated cases temporary until QA explicitly promotes selected cases into Test Assets.
+- Keeps generated cases temporary until QA explicitly promotes selected cases into the Test Library.
 - Tracks Draft, Verified, and Review Required test-case lifecycle states.
 - Runs visible UI tests with Playwright.
 - Opens a visible browser for UI runs.
@@ -200,16 +200,16 @@ The initial migration imports documented scenarios into the structured Test Libr
 AEGIS exposes five durable product areas:
 
 1. **Overview** - start common tasks, review the attention queue, capability configuration, recent executions, and active designs.
-2. **Test Assets** - search and filter canonical reusable coverage by type, feature, lifecycle, readiness, and last result.
+2. **Test Library** - search and filter canonical reusable coverage by type, feature, lifecycle, readiness, and last result.
 3. **Test Design** - isolate new-feature requirements, documents, conversations, proposed cases, plans, runs, and explicit promotion.
 4. **Executions** - follow the active run or search grouped historical evidence, immutable plans, failures, and healing changes.
 5. **Quality Insights** - inspect evidence-based outcome trends, lifecycle/readiness distribution, recurring failures, classifications, duration, stale assets, and coverage gaps.
 
 Overview is the default after selecting an application. Capabilities that are not product-ready are shown as **Not configured** without dead-end controls.
 
-The reusable Test Assets workflow is **Select tests → Review plan → Run**. The stepper appears when a multi-selection begins. Saved-step previews stay in a side drawer. **Quick run** creates a one-case immutable plan; ready assets start immediately, while unprepared assets stop for exact-step review. Plan ordering supports mouse, touch, and keyboard drag handles with dependency validation and Undo.
+The reusable Test Library workflow is **Select tests → Review plan → Run**. The stepper appears when a multi-selection begins. Saved-step previews stay in a side drawer. **Quick run** creates a one-case immutable plan; ready tests start immediately, while unprepared tests stop for exact-step review. Plan ordering supports mouse, touch, and keyboard drag handles with dependency validation and Undo.
 
-Test Design preserves **Context → Cases → Plan → Run → Promote**. A meaningful title and testing goal are required before analysis. Proposed cases remain temporary and private until QA promotes selected cases as Draft Test Assets.
+Test Design preserves **Context → Cases → Plan → Run → Promote**. A meaningful title and testing goal are required before analysis. Proposed cases remain temporary and private until QA promotes selected cases as Draft Test Library entries.
 
 An active-run bar remains visible outside Executions and returns to the canonical live run. History groups records under Today, Yesterday, and Earlier and uses safe fallbacks for older evidence.
 
@@ -384,7 +384,7 @@ tests/integration/ and tests/smoke/
 2. The UI connects to `scripts/server.js` over WebSocket.
 3. The server loads apps from `apps.json`.
 4. The selected app's docs are parsed into dashboard modules and scenarios.
-5. The user starts from Overview, selects Test Assets, creates a Test Design, or investigates execution evidence.
+5. The user starts from Overview, opens Test Library, creates a Test Design, or investigates execution evidence.
 6. For UI runs:
    - the server resolves a cached plan or asks the LLM to generate steps
    - `validator.js` validates the plan

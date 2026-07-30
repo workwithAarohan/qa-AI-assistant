@@ -215,7 +215,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     } else {
       host.innerHTML = [...grouped.entries()].map(([featureId, testCases]) => {
         const feature = featureId === '__all__'
-          ? { name: 'All Test Assets', description: 'A flat view across every configured application feature.' }
+          ? { name: 'All Tests', description: 'A flat view across every configured application feature.' }
           : featureMap.get(featureId) || { name: humanStatus(featureId), description: '' };
         return `<section class="library-feature">
           <div class="library-feature-head">
@@ -773,7 +773,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const resultMap = new Map((run?.results || []).map(result => [result.draftCaseId || result.scenarioId, result]));
     const remaining = session.draftCases.filter(testCase => !promoted.has(testCase.id));
     return `<div class="session-stage-content" data-session-content="promote">
-      <div class="session-stage-heading"><div><span>Step 5</span><h3>Choose reusable coverage</h3><p>Promotion is explicit. Selected cases enter Test Assets as Draft and remain linked to this design.</p></div><span class="session-stage-count">${promoted.size} promoted</span></div>
+      <div class="session-stage-heading"><div><span>Step 5</span><h3>Choose reusable coverage</h3><p>Promotion is explicit. Selected cases enter Test Library as Draft and remain linked to this design.</p></div><span class="session-stage-count">${promoted.size} promoted</span></div>
       <div class="session-promotion-list">${session.draftCases.map(testCase => {
         const result = resultMap.get(testCase.id);
         const isPromoted = promoted.has(testCase.id);
@@ -794,7 +794,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     if (!session) {
       host.className = 'session-detail-empty';
-      host.innerHTML = '<div><strong>No test design selected</strong><p>Create a design to test new functionality without adding it to permanent Test Assets.</p><button class="btn primary" data-ui-action="open-new-session">New test design</button></div>';
+      host.innerHTML = '<div><strong>No test design selected</strong><p>Create a design to test new functionality without adding it to the permanent Test Library.</p><button class="btn primary" data-ui-action="open-new-session">New test design</button></div>';
       return;
     }
     const artifacts = session.artifacts || [];
@@ -1106,6 +1106,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           intakeId: state.designIntake.id,
         });
       }
+      else if (action === 'regenerate-design-intake-proposal') {
+        if (!state.designIntake?.id) throw new Error('No Test Design intake is available to analyze.');
+        button.disabled = true;
+        button.textContent = 'Regenerating...';
+        sendCommand('analyze_design_intake', {
+          intakeId: state.designIntake.id,
+        });
+      }
       else if (action === 'save-design-intake-cases') {
         const cards = [...document.querySelectorAll('[data-design-intake-case]')];
         const cases = cards.map(card => ({
@@ -1150,12 +1158,17 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         const decision = action === 'confirm-reviewed-design-intake-cases'
           ? 'approve'
           : button.dataset.decision;
+        const workflow = button.closest('[data-design-intake-workflow]');
+        const proposalInputs = [...(workflow?.querySelectorAll('[data-intake-proposal-selected]') || [])];
+        const selectedCaseIds = proposalInputs.filter(input => input.checked)
+          .map(input => input.closest('[data-design-intake-proposal-case]')?.dataset.designIntakeProposalCase)
+          .filter(Boolean);
         sendCommand('confirm_design_intake_cases', {
           intakeId: state.designIntake?.id,
           analysisId: state.designIntake?.analysis?.id,
           proposalRevision: state.designIntake?.proposalRevision,
           action: decision,
-          caseIds: state.designIntake?.selectedCaseIds || [],
+          caseIds: proposalInputs.length ? selectedCaseIds : state.designIntake?.selectedCaseIds || [],
         });
       }
       else if (action === 'approve-design-intake') {
@@ -1281,6 +1294,20 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       else state.selectedCases.delete(event.target.dataset.uiSelectCase);
       renderSelectionBar();
       onStateChange();
+    }
+    if (event.target.matches('[data-intake-proposal-selected]')) {
+      const workflow = event.target.closest('[data-design-intake-workflow]');
+      const selectedCount = workflow?.querySelectorAll('[data-intake-proposal-selected]:checked').length || 0;
+      const approve = workflow?.querySelector('[data-ui-action="confirm-design-intake-cases"][data-decision="approve"]');
+      const reviewed = workflow?.querySelector('[data-ui-action="confirm-reviewed-design-intake-cases"]');
+      if (approve) {
+        approve.disabled = selectedCount === 0;
+        approve.textContent = `Approve selected (${selectedCount})`;
+      }
+      if (reviewed && !reviewed.disabled) {
+        reviewed.disabled = selectedCount === 0;
+        reviewed.textContent = `Confirm reviewed cases (${selectedCount})`;
+      }
     }
   });
   document.addEventListener('submit', event => {
@@ -1603,6 +1630,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       state.activeSession = null;
       renderSessions();
       renderSessionDetail();
+      const hasMeaningfulTitle = intake.title?.trim().length >= 4 && !/^untitled\b/i.test(intake.title);
+      const hasReadyRequirements = (intake.artifacts || []).some(artifact => artifact.extractionStatus === 'ready');
+      if (intake.status === 'collecting_context'
+        && hasMeaningfulTitle
+        && intake.goal?.trim().length < 12
+        && hasReadyRequirements) {
+        sendCommand('analyze_design_intake', { intakeId: intake.id });
+      }
       return intake;
     },
     showDesignIntake(intake) {

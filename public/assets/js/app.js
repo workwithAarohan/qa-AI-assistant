@@ -67,7 +67,7 @@ const WORKSPACE_META = {
     subtitle: 'Start work, review attention items, and understand the current application quality state.',
   },
   test_assets: {
-    title: 'Test Assets',
+    title: 'Test Library',
     subtitle: 'Find, prepare, and run reusable coverage across application features.',
   },
   test_design: {
@@ -142,7 +142,8 @@ ws.onmessage = ({ data }) => {
 function switchWorkspaceTab(tab) {
   const legacy = LEGACY_VIEW_MAP[tab];
   const next = legacy?.workspace || (WORKSPACE_META[tab] ? tab : 'overview');
-  if (legacy?.stage) activeJourneyStage = legacy.stage;
+  if (next === 'test_assets' && !legacy?.stage) activeJourneyStage = 'select';
+  else if (legacy?.stage) activeJourneyStage = legacy.stage;
   if (legacy?.executionTab) executionTab = legacy.executionTab;
   activeWorkspace = next;
   renderWorkspaceNavigation();
@@ -567,6 +568,10 @@ function restoreWorkspaceState(state = {}) {
   if (activeJourneyStage === 'plan' && !hasRestorablePlan) activeJourneyStage = 'select';
   if (activeJourneyStage === 'run' && !state.lastRun && !activeUiRun && !local.uiJourney?.activeRunId) {
     activeJourneyStage = hasRestorablePlan ? 'plan' : 'select';
+  }
+  if (activeWorkspace === 'test_assets' && activeJourneyStage === 'run') {
+    activeWorkspace = 'executions';
+    executionTab = activeUiRun?.status === 'running' ? 'active' : 'history';
   }
   renderActiveRunBar();
   renderWorkspaceNavigation();
@@ -2495,6 +2500,17 @@ function renderDesignIntakeWorkflow(intake) {
   const stepLabel = step => step
     ? `${step.action || 'step'} ${step.selector || step.value || ''}`.trim()
     : 'Unavailable';
+  const proposalCaseGroups = (disabled = false) => ['critical', 'high', 'medium', 'low'].map(risk => {
+    const group = cases.filter(testCase => testCase.priority === risk);
+    if (!group.length) return '';
+    return `<div class="intake-risk-group" data-risk="${risk}">
+      <header><strong>${esc(risk)}</strong><span>${group.length} case${group.length === 1 ? '' : 's'}</span></header>
+      ${group.map(testCase => `<label class="intake-review-case" data-design-intake-proposal-case="${esc(testCase.id)}">
+        <input type="checkbox" data-intake-proposal-selected ${selected.has(testCase.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''} aria-label="Include ${esc(testCase.title)}">
+        <span><strong>${esc(testCase.title)}</strong><p>${esc(testCase.objective)}</p><small>${esc((testCase.expectedResults || []).join(' · '))}</small></span>
+      </label>`).join('')}
+    </div>`;
+  }).join('');
   card.innerHTML = status === 'converted'
     ? '<button class="btn ghost compact design-intake-created" disabled>Test Design ready</button>'
     : status === 'awaiting_repair_review' && repair
@@ -2519,8 +2535,9 @@ function renderDesignIntakeWorkflow(intake) {
         <section>
           <div class="certification-failure-meta"><span>Pre-execution evidence</span><strong>${esc(preflightIssue?.classification?.reason || 'AEGIS did not record this as a regression failure.')}</strong></div>
           <details><summary>Review evidence</summary><p>Failed step: ${esc(stepLabel(preflightIssue?.failedStep))}</p><pre>${esc(JSON.stringify(preflightIssue?.evidence || {}, null, 2))}</pre></details>
+          <details class="intake-blocked-proposal"><summary>Review ${cases.length} proposed case${cases.length === 1 ? '' : 's'}</summary><div class="intake-case-review-scroll">${proposalCaseGroups(true)}</div></details>
         </section>
-        <footer><button class="btn primary compact" data-ui-action="${preflightIssue?.type === 'environment_error' ? 'recheck-design-intake-environment' : 'retry-design-intake-preflight'}">${preflightIssue?.type === 'environment_error' ? 'Recheck application' : 'Retry sandbox preflight'}</button></footer>`
+        <footer><button class="btn ghost compact" data-ui-action="regenerate-design-intake-proposal">Regenerate proposal</button><button class="btn primary compact" data-ui-action="${preflightIssue?.type === 'environment_error' ? 'recheck-design-intake-environment' : 'retry-design-intake-preflight'}">${preflightIssue?.type === 'environment_error' ? 'Recheck application' : 'Retry sandbox preflight'}</button></footer>`
     : status === 'certification_blocked'
       ? `<header><span>Certification blocked</span><strong>${esc(failure?.caseTitle || 'QA review required')}</strong><p>${esc(failure?.error || statusCopy[1])}</p></header>
         <section>
@@ -2533,18 +2550,15 @@ function renderDesignIntakeWorkflow(intake) {
     : status === 'waiting_for_confirmation'
       ? `<header><span>Test proposal</span><strong>${cases.length} cases proposed</strong><p>Nothing will run until you confirm this proposal.</p></header>
         <section class="intake-proposal-counts">${['critical', 'high', 'medium', 'low'].map(risk => `<div><span>${risk[0].toUpperCase() + risk.slice(1)}</span><strong>${cases.filter(testCase => testCase.priority === risk).length}</strong></div>`).join('')}</section>
-        <section class="intake-case-review" data-intake-case-review hidden>
+        <section class="intake-case-review" data-intake-case-review>
           <div class="intake-case-review-scroll" data-intake-case-review-scroll>
-            ${['critical', 'high', 'medium', 'low'].map(risk => {
-              const group = cases.filter(testCase => testCase.priority === risk);
-              return group.length ? `<div class="intake-risk-group"><header><strong>${esc(risk)}</strong><span>${group.length}</span></header>${group.map(testCase => `<article class="intake-review-case"><strong>${esc(testCase.title)}</strong><p>${esc(testCase.objective)}</p><small>${esc((testCase.expectedResults || []).join(' · '))}</small></article>`).join('')}</div>` : '';
-            }).join('')}
+            ${proposalCaseGroups()}
           </div>
           <button class="btn primary compact" data-ui-action="confirm-reviewed-design-intake-cases" disabled>Confirm reviewed cases</button>
         </section>
         <footer>
           <button class="btn ghost compact" data-ui-action="review-design-intake-cases">Review cases</button>
-          <button class="btn primary compact" data-ui-action="confirm-design-intake-cases" data-decision="approve">Approve all</button>
+          <button class="btn primary compact" data-ui-action="confirm-design-intake-cases" data-decision="approve" ${selected.size ? '' : 'disabled'}>Approve selected (${selected.size})</button>
           <button class="btn ghost compact" data-ui-action="confirm-design-intake-cases" data-decision="modify">Modify</button>
         </footer>`
     : status === 'validation_complete'

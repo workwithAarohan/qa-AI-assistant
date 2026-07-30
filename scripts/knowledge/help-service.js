@@ -71,7 +71,7 @@ function starterQuestions(workspace) {
 function workspaceAction(workspace) {
   const labels = {
     overview: 'Open Overview',
-    test_assets: 'Open Test Assets',
+    test_assets: 'Open Test Library',
     test_design: 'Open Test Design',
     executions: 'Open Executions',
     quality_insights: 'Open Quality Insights',
