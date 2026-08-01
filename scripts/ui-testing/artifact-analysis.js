@@ -96,6 +96,23 @@ function headingDetails(line) {
   return match ? { level: match[1].length, title: cleanLine(match[2]) } : null;
 }
 
+function requirementSection(title) {
+  return /^(?:acceptance criteria|(?:functional )?requirements?|expected behavio(?:u)?r)$/i.test(cleanLine(title));
+}
+
+function supportingSection(title) {
+  const normalized = cleanLine(title);
+  if (/^initial state$/i.test(normalized)) return 'precondition';
+  if (/^(?:test design )?constraints?$/i.test(normalized)) return 'constraint';
+  if (/^out of scope$/i.test(normalized)) return 'out_of_scope';
+  return null;
+}
+
+function looksLikeBehaviorCriterion(value) {
+  const text = cleanLine(value);
+  return /\b(?:should|must|shall|displays?|allows?|opens?|creates?|shows?|remains?|replaces?|resets?|clears?|contains?|adds?|prevents?|selects?|submitt?ing|visible|available|required|saved|recorded)\b/i.test(text);
+}
+
 function extractRoutes(text) {
   const routes = [];
   const source = String(text || '');
@@ -140,27 +157,42 @@ function markdownStructure(text, artifactId = 'markdown') {
   const facts = [];
   const sectionStack = [];
   let activeRequirementLevel = null;
+  let activeSupportingLevel = null;
+  let activeSupportingKind = null;
 
   for (const line of lines) {
     const heading = headingDetails(line);
     if (heading) {
       sectionStack.splice(heading.level - 1);
       sectionStack[heading.level - 1] = heading.title;
-      if (/(acceptance|criteria|requirement|expected|rule|behavior|scenario|initial state|constraint|out of scope)/i.test(heading.title)) {
+      if (requirementSection(heading.title)) {
         activeRequirementLevel = heading.level;
+        activeSupportingLevel = null;
+        activeSupportingKind = null;
       } else if (activeRequirementLevel !== null && heading.level <= activeRequirementLevel) {
         activeRequirementLevel = null;
+      }
+      const supportingKind = supportingSection(heading.title);
+      if (supportingKind) {
+        activeSupportingLevel = heading.level;
+        activeSupportingKind = supportingKind;
+      } else if (activeSupportingLevel !== null && heading.level <= activeSupportingLevel) {
+        activeSupportingLevel = null;
+        activeSupportingKind = null;
       }
       continue;
     }
 
     const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+(.+)$/)?.[1];
-    if (!item || activeRequirementLevel === null) continue;
+    if (!item) continue;
     const value = cleanLine(item);
-    criteria.push(value);
+    if (activeRequirementLevel === null && !activeSupportingKind) continue;
+    const kind = activeRequirementLevel !== null ? 'requirement' : activeSupportingKind;
+    if (!kind) continue;
+    if (kind === 'requirement') criteria.push(value);
     facts.push({
-      id: evidenceId(artifactId, 'requirement', facts.length),
-      kind: 'requirement',
+      id: evidenceId(artifactId, kind, facts.length),
+      kind,
       section: sectionStack.filter(Boolean).join(' > '),
       text: value,
     });
@@ -220,7 +252,8 @@ function documentStructure(text) {
     && (/^[A-Z][A-Za-z0-9 /&_-]+$/.test(line) || /^\d+(?:\.\d+)*\s+\S/.test(line))
   ));
   const statements = bounded(lines
-    .map(line => line.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/)?.[1] || (/\b(?:must|shall|should|required|verify|ensure)\b/i.test(line) ? line : null))
+    .map(line => line.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/)?.[1] || line)
+    .filter(looksLikeBehaviorCriterion)
     .filter(Boolean));
   return {
     headings,

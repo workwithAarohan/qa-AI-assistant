@@ -89,6 +89,7 @@ test('browser reconnaissance captures hidden documented controls and blocks miss
       consoleErrors: [],
       networkFailures: [],
       error: null,
+      domSnapshot: '<html><body><h1>Team access</h1><div id="invite-error" hidden></div></body></html>',
       elements: [
         { selector: '#invite-error', tag: 'div', visible: false, enabled: true, options: [] },
         { selector: '#invite-success', tag: 'div', visible: false, enabled: true, options: [] },
@@ -110,6 +111,7 @@ test('browser reconnaissance captures hidden documented controls and blocks miss
   const ready = await service.inspect('testapp', sourceAnalysis);
   assert.equal(ready.status, 'ready');
   assert.equal(ready.routes[0].elements.find(element => element.selector === '#invite-error').visible, false);
+  assert.match(ready.routes[0].domSnapshot, /invite-error/);
   assert.ok(ready.browserEvidence.some(evidence => evidence.selector === '#invite-success'));
 
   const stateMismatchService = createBrowserReconnaissanceService({
@@ -165,6 +167,21 @@ test('browser reconnaissance captures hidden documented controls and blocks miss
   assert.equal(blocked.status, 'blocked');
   assert.equal(blocked.mismatches[0].type, 'selector_missing');
   assert.match(blocked.mismatches[0].application, /#invite-success/);
+
+  const unavailableService = createBrowserReconnaissanceService({
+    adapterRegistry: adapterFixture(),
+    getApplication: () => ({
+      id: 'testapp',
+      baseUrl: 'http://localhost:4000/testapp',
+      testEnvironment: { adapter: 'isolated-browser' },
+    }),
+    captureRoute: async () => { throw new Error('Browser launch timed out'); },
+  });
+  const documentsOnly = await unavailableService.inspect('testapp', sourceAnalysis);
+  assert.equal(documentsOnly.status, 'documents_only');
+  assert.equal(documentsOnly.browserContextAvailable, false);
+  assert.match(documentsOnly.fallbackReason, /timed out/);
+  assert.equal(documentsOnly.mismatches.every(mismatch => mismatch.blocking === false), true);
 });
 
 function preflightFixture() {
@@ -334,9 +351,119 @@ test('preparation and product mismatches remain preflight issues instead of regr
   });
   await mismatch.waitForIdle('testapp', product.intake.id);
   const productBlocked = product.repository.getIntake('testapp', product.intake.id);
-  assert.equal(productBlocked.status, 'validation_complete');
-  assert.equal(productBlocked.preflight.blockedIssue, null);
-  assert.equal(productBlocked.preflight.excludedDefects[0].type, 'possible_defect');
-  assert.equal(productBlocked.preflight.caseResults[0].status, 'excluded');
+  assert.equal(productBlocked.status, 'preflight_blocked');
+  assert.equal(productBlocked.preflight.status, 'needs_review');
+  assert.equal(productBlocked.preflight.blockedIssue.type, 'functional_defect');
+  assert.equal(productBlocked.preflight.caseIssues[0].type, 'functional_defect');
+  assert.equal(productBlocked.preflight.caseResults[0].status, 'failed');
   assert.equal(product.repository.listRuns('testapp').length, 0);
+});
+
+test('targeted preflight retry preserves passed cases and reruns only the failed case', async t => {
+  const fixture = preflightFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const failedCase = {
+    ...fixture.testCase,
+    id: 'duplicate_invitation',
+    title: 'Duplicate invitation',
+    objective: 'Verify duplicate invitations are rejected.',
+    expectedResults: ['A duplicate warning is visible.'],
+  };
+  fixture.repository.updateIntake('testapp', fixture.intake.id, {
+    proposedCases: [fixture.testCase, failedCase],
+    contracts: [fixture.testCase, failedCase],
+    selectedCaseIds: [fixture.testCase.id, failedCase.id],
+    analysis: {
+      ...fixture.intake.analysis,
+      proposedCases: [fixture.testCase, failedCase],
+      riskCounts: { critical: 1, high: 1, medium: 0, low: 0 },
+    },
+  });
+
+  let retryCanCompile = false;
+  const preparedCaseIds = [];
+  const executedCaseIds = [];
+  const service = preflightService(fixture.repository, [], {
+    preparePlans: async ({ selectedCases }) => {
+      const testCase = selectedCases[0];
+      preparedCaseIds.push(testCase.id);
+      if (testCase.id === failedCase.id && !retryCanCompile) {
+        throw new Error('Selector #duplicate-warning was not found');
+      }
+      return [preparedPlan(testCase)];
+    },
+    executePlan: async ({ testCase }) => {
+      executedCaseIds.push(testCase.id);
+      return { result: { status: 'success', results: [] }, durationMs: 4, evidence: {} };
+    },
+  });
+
+  service.start('testapp', fixture.intake.id, {
+    analysisId: fixture.intake.analysis.id,
+    proposalRevision: fixture.intake.proposalRevision,
+  });
+  await service.waitForIdle('testapp', fixture.intake.id);
+  const needsReview = fixture.repository.getIntake('testapp', fixture.intake.id);
+  const preservedResult = needsReview.preflight.caseResults.find(result => result.caseId === fixture.testCase.id);
+  assert.equal(needsReview.preflight.status, 'needs_review');
+  assert.equal(preservedResult.status, 'passed');
+  assert.equal(needsReview.preflight.caseIssues[0].type, 'selector_issue');
+  assert.deepEqual(executedCaseIds, [fixture.testCase.id]);
+
+  retryCanCompile = true;
+  service.retryCase('testapp', fixture.intake.id, {
+    analysisId: needsReview.analysis.id,
+    proposalRevision: needsReview.proposalRevision,
+    preflightId: needsReview.preflight.id,
+    caseId: failedCase.id,
+  });
+  await service.waitForIdle('testapp', fixture.intake.id);
+  const completed = fixture.repository.getIntake('testapp', fixture.intake.id);
+  assert.equal(completed.preflight.status, 'passed');
+  assert.equal(completed.preflight.caseResults.filter(result => result.status === 'passed').length, 2);
+  assert.equal(completed.preflight.caseIssues.length, 0);
+  assert.deepEqual(preparedCaseIds, [fixture.testCase.id, failedCase.id, failedCase.id]);
+  assert.deepEqual(executedCaseIds, [fixture.testCase.id, failedCase.id]);
+  assert.equal(
+    completed.preflight.caseResults.find(result => result.caseId === fixture.testCase.id).planHash,
+    preservedResult.planHash,
+  );
+});
+
+test('selector correction permits three retries before requiring manual defect review', async t => {
+  const fixture = preflightFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const service = preflightService(fixture.repository, [], {
+    preparePlans: async () => { throw new Error('Selector #pending-row was not found'); },
+  });
+  service.start('testapp', fixture.intake.id, {
+    analysisId: fixture.intake.analysis.id,
+    proposalRevision: fixture.intake.proposalRevision,
+  });
+  await service.waitForIdle('testapp', fixture.intake.id);
+
+  for (let expectedAttempt = 1; expectedAttempt <= 3; expectedAttempt += 1) {
+    const current = fixture.repository.getIntake('testapp', fixture.intake.id);
+    service.retryCase('testapp', fixture.intake.id, {
+      analysisId: current.analysis.id,
+      proposalRevision: current.proposalRevision,
+      preflightId: current.preflight.id,
+      caseId: fixture.testCase.id,
+    });
+    await service.waitForIdle('testapp', fixture.intake.id);
+    const retried = fixture.repository.getIntake('testapp', fixture.intake.id);
+    assert.equal(retried.preflight.caseIssues[0].attempts, expectedAttempt);
+    assert.equal(
+      retried.preflight.caseIssues[0].type,
+      expectedAttempt < 3 ? 'selector_issue' : 'functional_defect',
+    );
+  }
+
+  const exhausted = fixture.repository.getIntake('testapp', fixture.intake.id);
+  assert.throws(() => service.retryCase('testapp', fixture.intake.id, {
+    analysisId: exhausted.analysis.id,
+    proposalRevision: exhausted.proposalRevision,
+    preflightId: exhausted.preflight.id,
+    caseId: fixture.testCase.id,
+  }), /requires a QA decision/);
 });

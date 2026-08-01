@@ -223,7 +223,7 @@ try {
     text: 'I reviewed one source and organized the confirmed behavior before designing coverage.',
     structured: {
       analysisId: 'browser-intake-analysis',
-      understood: 'This Test Design will verify Browser smoke feature against the confirmed requirements.',
+      understood: 'Browser smoke feature lets users submit the documented form and see an observable confirmation.',
       found: [{
         name: 'smoke-requirements.txt',
         extracted: '1 requirement and supporting structure',
@@ -283,11 +283,17 @@ try {
   await page.waitForSelector('.intake-question-sequence');
   const intakeAnalysisOrder = await page.evaluate(intakeId => {
     const contextKey = `intake:${intakeId}`;
-    const source = document.querySelector(`.intake-analysis-message[data-assistant-context-key="${contextKey}"]`)?.getBoundingClientRect();
+    const source = document.querySelector(`.intake-analysis-message[data-assistant-context-key="${contextKey}"]`);
     const rationale = [...document.querySelectorAll(`.msg-wrap.agent[data-assistant-context-key="${contextKey}"]`)]
-      .find(element => /need to clarify one requirement/i.test(element.textContent || ''))?.getBoundingClientRect();
-    const question = document.querySelector(`[data-design-intake-questions="${intakeId}"]`)?.getBoundingClientRect();
-    return source && rationale && question ? source.top < rationale.top && rationale.top < question.top : false;
+      .find(element => /need to clarify one requirement/i.test(element.textContent || ''));
+    const transcript = document.getElementById('chat-msgs');
+    const question = document.querySelector(`[data-design-intake-questions="${intakeId}"]`);
+    return !!(source && rationale && question
+      && transcript.contains(source)
+      && transcript.contains(rationale)
+      && transcript.contains(question)
+      && (source.compareDocumentPosition(rationale) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && (rationale.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING));
   }, smokeIntakeId);
   if (!intakeAnalysisOrder) throw new Error('The source summary and clarification rationale are not shown before the active requirement gap');
   const summarySections = await page.locator('.intake-summary-section h3').allTextContents();
@@ -301,7 +307,8 @@ try {
     background: getComputedStyle(element.querySelector('.intake-question')).backgroundColor,
     pager: element.querySelector('.intake-question-count')?.textContent,
   }));
-  if (questionAppearance.background !== 'rgba(0, 0, 0, 0)' || questionAppearance.pager !== 'Question 1 of 1') {
+  if (questionAppearance.background !== 'rgba(0, 0, 0, 0)'
+    || !questionAppearance.pager?.startsWith('Question 1 of 1')) {
     throw new Error('Requirement question is not using the plain paged conversation treatment');
   }
   if (!await page.locator('#chat-input').isDisabled() || !await page.locator('#send-btn').isDisabled() || !await page.locator('#chat-attach-btn').isDisabled()) {
@@ -450,10 +457,21 @@ try {
       completedAt: new Date().toISOString(),
     },
   });
+  smokeRepository.addIntakeConversation('testapp', smokeIntakeId, 'user', {
+    kind: 'gap_answer',
+    text: 'Display a success banner above the form.',
+    structured: {
+      analysisId: 'browser-intake-analysis',
+      gapId: 'confirmation_location',
+      optionId: 'banner',
+      label: 'Page banner',
+    },
+  });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-ui-action="approve-design-intake"]');
-  if (!await page.locator('.intake-question-sequence .intake-selected-answer').count()
-    || await page.locator('.intake-question-sequence > details').getAttribute('open') !== null) {
+  if (!await page.locator('.intake-question-history').count()
+    || await page.locator('.intake-question-history').first().getAttribute('open') !== null
+    || await page.locator('.intake-question-sequence').count()) {
     throw new Error('Answered intake question is not retained as collapsed read-only conversation history');
   }
   if (await page.locator('#session-context-form').count()) throw new Error('Ready intake rendered the Test Design form before approval');

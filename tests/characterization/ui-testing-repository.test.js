@@ -537,6 +537,10 @@ test('Team Invitation sources preserve requirement hierarchy and CSV row relatio
 
   assert.ok(markdown.acceptanceCriteria.some(item => item.includes('Email address is required')));
   assert.ok(markdown.acceptanceCriteria.some(item => item.includes('normalized lowercase email')));
+  assert.equal(markdown.acceptanceCriteria.length, 23);
+  assert.equal(markdown.acceptanceCriteria.some(item => item.includes('Product: TestApp')), false);
+  assert.equal(markdown.acceptanceCriteria.some(item => item.includes('Verify only behavior')), false);
+  assert.equal(markdown.facts.filter(fact => fact.kind === 'requirement' && / > R\d+ - /.test(fact.section)).length > 7, true);
   assert.ok(markdown.selectors.includes('#invite-email'));
   assert.ok(markdown.selectors.includes('#invitation-note'));
   assert.ok(markdown.routes.includes('/team'));
@@ -983,7 +987,7 @@ test('blocking requirement gaps prevent generation until a validated resolution 
   assert.equal(calls, 2);
 });
 
-test('design intake asks at most one blocking question and waits for proposal confirmation', async t => {
+test('design intake retains blocking questions and generates only after atomic answer submission', async t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const intake = repository.createIntake('testapp');
@@ -1006,6 +1010,18 @@ test('design intake asks at most one blocking question and waits for proposal co
           { id: 'replace', label: 'Replace invitation', resolution: 'Replace the existing pending invitation.' },
         ],
       },
+      {
+        id: 'expired_rule',
+        statement: 'What happens after a pending invitation expires?',
+        impact: 'Expiry needs a deterministic status and retry behavior.',
+        classification: 'business_rule',
+        blocking: true,
+        evidenceIds: ['description:requirement:1'],
+        options: [
+          { id: 'show_expired', label: 'Show expired status', resolution: 'Keep the row and display an Expired status.' },
+          { id: 'remove_expired', label: 'Remove expired row', resolution: 'Remove the invitation when it expires.' },
+        ],
+      },
     ] },
     { testCases: [{
       id: 'invite_success',
@@ -1024,21 +1040,40 @@ test('design intake asks at most one blocking question and waits for proposal co
   const awaiting = await service.analyzeIntake('testapp', intake.id);
   assert.equal(awaiting.status, 'awaiting_answers');
   assert.equal(awaiting.activeQuestionGapId, 'duplicate_rule');
+  assert.equal(awaiting.analysis.gaps.filter(gap => gap.blocking).length, 2);
   await assert.rejects(
     () => service.chatIntake('testapp', intake.id, 'Continue anyway.'),
     /active requirement question/,
   );
 
-  const ready = await service.resolveIntakeGap('testapp', intake.id, {
+  const drafted = service.updateIntakeGapDrafts('testapp', intake.id, {
     analysisId: awaiting.analysis.id,
-    gapId: 'duplicate_rule',
-    optionId: 'reject',
+    answers: [{ gapId: 'duplicate_rule', optionId: 'reject' }],
+  });
+  assert.equal(drafted.draftGapAnswers.duplicate_rule.optionId, 'reject');
+  assert.equal(drafted.activeQuestionGapId, 'expired_rule');
+  await assert.rejects(
+    () => service.submitIntakeGapAnswers('testapp', intake.id, {
+      analysisId: awaiting.analysis.id,
+      answers: [{ gapId: 'duplicate_rule', optionId: 'reject' }],
+    }),
+    error => error.gapId === 'expired_rule',
+  );
+  assert.equal(repository.getIntake('testapp', intake.id).proposedCases.length, 0);
+
+  const ready = await service.submitIntakeGapAnswers('testapp', intake.id, {
+    analysisId: awaiting.analysis.id,
+    answers: [
+      { gapId: 'duplicate_rule', optionId: 'reject' },
+      { gapId: 'expired_rule', customResolution: 'Keep the row and allow QA to resend the invitation.' },
+    ],
   });
   assert.equal(ready.activeQuestionGapId, null);
   assert.equal(ready.status, 'waiting_for_confirmation');
   assert.equal(ready.proposedCases.length, 1);
   assert.equal(ready.proposalRevision, 1);
-  assert.ok(ready.conversation.some(message => /All blocking decisions are resolved/i.test(message.text)));
+  assert.equal(ready.conversation.filter(message => message.kind === 'gap_answer').length, 2);
+  assert.ok(ready.conversation.some(message => /applied 2 requirement decisions/i.test(message.text)));
   assert.throws(() => service.updateIntakeCases('testapp', intake.id, {
     analysisId: ready.analysis.id,
     proposalRevision: 0,

@@ -96,6 +96,8 @@ function emptyReconnaissance() {
     browserEvidence: [],
     mismatches: [],
     environmentStatus: 'not_checked',
+    browserContextAvailable: false,
+    fallbackReason: null,
     snapshotHash: null,
     inspectedAt: null,
   };
@@ -126,6 +128,7 @@ function normalizePreflight(preflight) {
     preparedPlans: Array.isArray(preflight.preparedPlans) ? preflight.preparedPlans : [],
     selectorCorrections: Array.isArray(preflight.selectorCorrections) ? preflight.selectorCorrections : [],
     excludedDefects: Array.isArray(preflight.excludedDefects) ? preflight.excludedDefects : [],
+    caseIssues: Array.isArray(preflight.caseIssues) ? preflight.caseIssues : [],
     blockedIssue: preflight.blockedIssue || null,
     activity: preflight.activity || null,
     startedAt: preflight.startedAt || null,
@@ -222,6 +225,9 @@ function normalizeIntake(intake) {
     caseChangeHistory: Array.isArray(intake.caseChangeHistory) ? intake.caseChangeHistory.slice(-10) : [],
     pendingCaseInstruction: intake.pendingCaseInstruction || null,
     activeQuestionGapId: staleAnalysis ? null : intake.activeQuestionGapId || null,
+    draftGapAnswers: staleAnalysis || !intake.draftGapAnswers || typeof intake.draftGapAnswers !== 'object'
+      ? {}
+      : clone(intake.draftGapAnswers),
     reconnaissance: staleAnalysis
       ? emptyReconnaissance()
       : normalizeReconnaissance(intake.reconnaissance),
@@ -644,6 +650,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       caseChangeHistory: [],
       pendingCaseInstruction: null,
       activeQuestionGapId: null,
+      draftGapAnswers: {},
       reconnaissance: emptyReconnaissance(),
       contracts: [],
       preflight: null,
@@ -703,6 +710,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     for (const key of [
       'status', 'artifactIds', 'conversation', 'expiresAt', 'analysis', 'proposedCases', 'proposalRevision',
       'selectedCaseIds', 'caseChangeHistory', 'pendingCaseInstruction', 'activeQuestionGapId',
+      'draftGapAnswers',
       'reconnaissance', 'contracts', 'preflight', 'certification',
       'convertedSessionId', 'supersededAt', 'supersededReason',
     ]) {
@@ -1009,7 +1017,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       proposalRevision: intake.proposalRevision,
       updatedAt: now(),
     });
-    const status = nextPreflight.status === 'blocked'
+    const status = ['blocked', 'needs_review'].includes(nextPreflight.status)
       ? 'preflight_blocked'
       : ['queued', 'preparing', 'running', 'repairing'].includes(nextPreflight.status)
         ? 'preflighting'

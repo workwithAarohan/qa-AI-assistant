@@ -85,6 +85,20 @@ function concise(value, maxLength = 180) {
   return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
+function featureUnderstanding(owner, analysis) {
+  const feature = concise(owner.featureTarget?.name || owner.title || 'This feature', 80)
+    .replace(/[.!?]+$/, '');
+  let behavior = concise(owner.goal || '', 150)
+    .replace(/^(?:test|verify|validate|ensure|confirm|check)\s+/i, '')
+    .replace(/[.!?]+$/, '');
+  if (/^(?:the )?documented\b|^requirements?\b/i.test(behavior)) {
+    const fact = (analysis?.facts || []).find(candidate => candidate.kind === 'requirement');
+    if (fact) return `${feature} provides this user-facing behavior: ${String(fact.text || '').replace(/[.!?]+$/, '')}.`;
+  }
+  if (!behavior) return `${feature} provides the user behavior defined in the supplied requirements.`;
+  return `${feature} enables users to ${behavior.charAt(0).toLowerCase()}${behavior.slice(1)}.`;
+}
+
 function sourceLabelsForEvidence(evidenceIds, sourceSummaries) {
   const labels = new Set();
   for (const evidenceId of evidenceIds || []) {
@@ -155,32 +169,37 @@ function buildUnderstandingSummary(owner, analysis) {
 
 function intakeSourceExtractionLabel(source) {
   if (source.kind === 'csv') return `${Number(source.rowCount) || 0} complete test-data rows`;
-  const requirements = (source.facts || []).filter(fact => fact.kind === 'requirement').length;
+  const requirements = (source.acceptanceCriteria || []).length;
   if (requirements) return `${requirements} requirement${requirements === 1 ? '' : 's'} and supporting structure`;
   if (source.fields?.length) return `${source.fields.length} structured fields`;
   return 'structured context and supporting details';
 }
 
 function buildCoverageIntent(analysis) {
+  const groups = functionalRequirementGroups(analysis);
   const requirementFacts = (analysis.facts || []).filter(fact => fact.kind === 'requirement');
-  const otherFacts = (analysis.facts || []).filter(fact => fact.kind !== 'requirement');
-  const candidates = [...requirementFacts, ...otherFacts].slice(0, 7);
-  const intent = candidates.map(fact => ({
-    text: concise(`Verify ${String(fact.text || '').replace(/[.!?]+$/, '')}.`, 180),
-    evidenceIds: [fact.id],
+  const intent = groups.map(group => ({
+    text: concise(`Verify ${group.title.toLowerCase()} by performing the documented user action and confirming ${group.facts[0].text.replace(/[.!?]+$/, '')}.`, 180),
+    evidenceIds: [...group.evidenceIds],
   }));
-  while (intent.length < 5 && candidates.length) {
-    const source = analysis.sourceSummaries[intent.length % Math.max(1, analysis.sourceSummaries.length)];
-    const route = source?.routes?.[0];
-    const selector = source?.selectors?.[intent.length % Math.max(1, source?.selectors?.length || 1)];
+  for (const fact of requirementFacts) {
+    if (intent.length >= 7) break;
+    if (intent.some(item => item.evidenceIds.includes(fact.id))) continue;
     intent.push({
-      text: route
-        ? `Verify the confirmed behavior on ${route}.`
-        : selector
-          ? `Verify the documented UI behavior associated with ${selector}.`
-          : 'Verify the confirmed observable outcome from the supplied source.',
-      evidenceIds: [candidates[intent.length % candidates.length].id],
+      text: concise(`Verify the user action produces this outcome: ${fact.text.replace(/[.!?]+$/, '')}.`, 180),
+      evidenceIds: [fact.id],
     });
+  }
+  for (const source of analysis.sourceSummaries || []) {
+    for (const rowFact of source.facts?.filter(fact => fact.kind === 'test_data') || []) {
+      if (intent.length >= 7) break;
+      const caseName = rowFact.row?.case || 'the supplied test data';
+      const expected = rowFact.row?.expected_message || rowFact.row?.expected_status || 'the documented result';
+      intent.push({
+        text: concise(`Submit ${String(caseName).replace(/_/g, ' ')} data and confirm ${expected}.`, 180),
+        evidenceIds: [rowFact.id],
+      });
+    }
   }
   return intent.slice(0, 7);
 }
@@ -358,7 +377,9 @@ function buildContracts(cases, analysis, reconnaissance) {
       })),
       testDataRows: testCase.testDataRows?.length ? testCase.testDataRows : boundRows,
       stateEffects: Array.isArray(testCase.stateEffects) ? testCase.stateEffects : [],
-      feasibility: reconnaissance.status === 'ready' ? 'ready' : 'blocked',
+      feasibility: reconnaissance.status === 'ready'
+        ? 'ready'
+        : reconnaissance.status === 'documents_only' ? 'needs_context' : 'blocked',
     };
   });
 }
@@ -380,7 +401,7 @@ function normalizeGapOptions(options, gapIndex) {
   return [...unique.values()];
 }
 
-function normalizeGaps(parsed, availableEvidenceIds = new Set(), conflictEvidenceIds = new Set(), maxGaps = 8) {
+function normalizeGaps(parsed, availableEvidenceIds = new Set(), conflictEvidenceIds = new Set(), maxGaps = Infinity) {
   const supplied = Array.isArray(parsed.gaps) ? parsed.gaps : [];
   const legacyQuestions = Array.isArray(parsed.clarificationQuestions) ? parsed.clarificationQuestions : [];
   const candidates = supplied.length ? supplied : legacyQuestions.map((question, index) => ({
@@ -403,7 +424,8 @@ function normalizeGaps(parsed, availableEvidenceIds = new Set(), conflictEvidenc
     ],
   }));
   const ids = new Set();
-  return candidates.slice(0, maxGaps).map((gap, index) => {
+  const limited = Number.isFinite(maxGaps) ? candidates.slice(0, maxGaps) : candidates;
+  return limited.map((gap, index) => {
     const question = String(gap.question || gap.statement || '').trim();
     const id = safeId(gap.id || question, `gap_${index + 1}`);
     const impact = String(gap.impact || '').trim();
@@ -595,6 +617,7 @@ function sessionContext(repository, appId, session) {
 export function createFeatureSessionService({
   repository,
   generate = llm,
+  generateStream = null,
   prepareIntakePlans = null,
   certificationService = null,
   reconnaissanceService = null,
@@ -644,19 +667,21 @@ export function createFeatureSessionService({
   }
 
   function appendSourceSummaryMessage(appId, owner, analysis) {
-    const existing = (repository.getIntake(appId, owner.id)?.conversation || [])
+    const currentIntake = repository.getIntake(appId, owner.id);
+    const existing = (currentIntake?.conversation || [])
       .find(message => message.kind === 'source_summary' && message.structured?.analysisId === analysis.id);
     if (existing) return repository.getIntake(appId, owner.id);
+    const documentsOnly = currentIntake?.reconnaissance?.status === 'documents_only';
     return repository.addIntakeConversation(appId, owner.id, 'agent', {
       kind: 'source_summary',
-      text: `I understand that ${concise(owner.goal || owner.title || 'this feature must be verified', 180).replace(/[.!?]+$/, '')}.`,
+      text: `${featureUnderstanding(owner, analysis)}${documentsOnly ? ' Browser context unavailable - using documents only.' : ''}`,
       structured: {
         analysisId: analysis.id,
-        understood: `This Test Design will verify ${concise(owner.title || owner.featureTarget?.name || 'the supplied feature', 100)} against the confirmed requirements.`,
+        understood: featureUnderstanding(owner, analysis),
         found: analysis.sourceSummaries.map(source => ({
           name: source.name || 'Session description',
           extracted: intakeSourceExtractionLabel(source),
-          requirementCount: (source.facts || []).filter(fact => fact.kind === 'requirement').length,
+          requirementCount: (source.acceptanceCriteria || []).length,
           rowCount: Number(source.rowCount) || 0,
           columns: Array.isArray(source.columns) ? source.columns : [],
         })),
@@ -670,6 +695,8 @@ export function createFeatureSessionService({
         sourceSummaries: analysis.sourceSummaries,
         evidenceCount: analysis.facts.length,
         conflictCount: analysis.conflicts.length,
+        browserContextAvailable: currentIntake?.reconnaissance?.status === 'ready',
+        browserContextNote: documentsOnly ? 'Browser context unavailable — using documents only' : null,
       },
     });
   }
@@ -762,6 +789,10 @@ export function createFeatureSessionService({
 
   async function generateCases(appId, session, analysis, kind = 'session') {
     if (kind === 'intake') {
+      if (reconnaissanceService && (!session.reconnaissance
+        || !['ready', 'documents_only'].includes(session.reconnaissance.status))) {
+        throw new Error('Browser reconnaissance must complete before test cases can be generated.');
+      }
       emitIntakeActivity(appId, session.id, 'generating_cases', 'Generating test cases');
     }
     const selectedResolutions = analysis.gaps
@@ -778,6 +809,8 @@ export function createFeatureSessionService({
     const browserEvidenceIds = kind === 'intake'
       ? (session.reconnaissance?.browserEvidence || []).map(evidence => evidence.id)
       : [];
+    const browserContextAvailable = kind !== 'intake'
+      || session.reconnaissance?.status === 'ready';
     const sourceEvidenceExample = sourceEvidenceIds[0] || null;
     const browserEvidenceExample = browserEvidenceIds[0] || null;
     const requirementGroups = functionalRequirementGroups(analysis);
@@ -795,6 +828,14 @@ ${analysis.sourceSummaries.map(sourceSummaryForPrompt).join('\n\n')}
 Observed application evidence:
 ${kind === 'intake'
     ? (session.reconnaissance?.browserEvidence || []).map(evidence => `- ${evidence.id}: ${evidence.text}`).join('\n') || 'No browser evidence is available.'
+    : 'Canonical sessions retain their existing analysis behavior.'}
+
+Rendered DOM from documented feature routes:
+${kind === 'intake'
+    ? (session.reconnaissance?.routes || [])
+        .filter(route => route.ok && route.domSnapshot)
+        .map(route => `--- ${route.requestedUrl} ---\n${route.domSnapshot}`)
+        .join('\n\n') || 'Browser context unavailable - use document evidence only.'
     : 'Canonical sessions retain their existing analysis behavior.'}
 
 Allowed source evidence IDs:
@@ -821,7 +862,9 @@ Rules:
 - Return test definitions, not browser steps.
 - Every case must have observable expected results.
 - Every case must reference one or more valid evidence IDs from the structured source summary.
-- For intake cases, reference one or more valid browser evidence IDs.
+- For intake cases, reference one or more valid browser evidence IDs when browser context is available.
+- Derive feasible actions and visible outcomes from the rendered DOM for the documented feature route.
+- When browser context is unavailable, use document evidence only and do not invent browser observations.
 - Use the documented target route and bind only relevant supplied test data.
 - Assign risk as critical, high, medium, or low.
 - Keep at most 12 high-value cases.
@@ -841,7 +884,7 @@ Return only JSON:
     "expectedResults": ["Observable expected result"],
     "priority": "critical|high|medium|low",
     "evidenceIds": ${JSON.stringify(sourceEvidenceExample ? [sourceEvidenceExample] : [])},
-    "browserEvidenceIds": ${JSON.stringify(browserEvidenceExample ? [browserEvidenceExample] : [])},
+    "browserEvidenceIds": ${JSON.stringify(browserContextAvailable && browserEvidenceExample ? [browserEvidenceExample] : [])},
     "stateEffects": ["Creates one pending invitation"]
   }]
 }`;
@@ -1046,9 +1089,12 @@ Return only JSON:
             browserEvidence: [],
             mismatches: [],
             environmentStatus: 'checking',
+            browserContextAvailable: false,
+            fallbackReason: null,
           },
           contracts: [],
           preflight: null,
+          draftGapAnswers: {},
         }
       : {}, kind);
     if (kind === 'intake') {
@@ -1070,7 +1116,7 @@ Return only JSON:
         appendSourceSummaryMessage(appId, owner, baseAnalysis);
         return appendAnalysisFailureMessage(appId, owner.id, baseAnalysis, error);
       }
-      if (reconnaissance.status !== 'ready') {
+      if (reconnaissance.status === 'blocked') {
         const failed = {
           ...baseAnalysis,
           status: 'environment_blocked',
@@ -1152,7 +1198,7 @@ Return only JSON:
         parsed,
         new Set(facts.map(fact => fact.id)),
         new Set(conflicts.map(conflict => conflict.id)),
-        kind === 'intake' ? 1 : 8,
+        kind === 'intake' ? Infinity : 8,
       ));
       const awaiting = gaps.some(gap => gap.blocking);
       const analysis = {
@@ -1162,7 +1208,10 @@ Return only JSON:
         analyzedAt: new Date().toISOString(),
       };
       storeAnalysis(appId, owner.id, analysis, kind === 'intake'
-        ? { status: awaiting ? 'awaiting_answers' : 'generating_cases' }
+        ? {
+            status: awaiting ? 'awaiting_answers' : 'generating_cases',
+            draftGapAnswers: {},
+          }
         : {}, kind);
       if (kind === 'intake') appendSourceSummaryMessage(appId, owner, analysis);
       if (awaiting) return appendAnalysisMessage(appId, owner.id, analysis, [], kind);
@@ -1297,6 +1346,138 @@ Return only JSON:
     if (unresolved) {
       return appendGapRationaleMessage(appId, intakeId, updatedAnalysis, unresolved);
     }
+    emitIntakeActivity(appId, intakeId, 'generating_cases', 'Generating test cases');
+    try {
+      return await generateCases(appId, intake, updatedAnalysis, 'intake');
+    } catch (error) {
+      return appendAnalysisFailureMessage(appId, intakeId, updatedAnalysis, error);
+    }
+  }
+
+  function normalizeGapDrafts(analysis, input = {}) {
+    const supplied = Array.isArray(input.answers)
+      ? input.answers
+      : Object.entries(input.answers || {}).map(([gapId, answer]) => ({ gapId, ...answer }));
+    const blockingIds = new Set((analysis.gaps || []).filter(gap => gap.blocking).map(gap => gap.id));
+    const drafts = {};
+    for (const answer of supplied) {
+      const gapId = String(answer?.gapId || '').trim();
+      if (!blockingIds.has(gapId)) throw new Error('A requirement answer references an unknown or advisory question.');
+      const gap = analysis.gaps.find(candidate => candidate.id === gapId);
+      const optionId = String(answer.optionId || '').trim();
+      const customResolution = String(answer.customResolution || '').trim().slice(0, 1000);
+      if (optionId && optionId !== 'other') {
+        if (!gap.options.some(option => option.id === optionId)) {
+          throw new Error(`Select a current option for "${gap.question || gap.statement}".`);
+        }
+        drafts[gapId] = { optionId };
+      } else if (customResolution) {
+        if (customResolution.length < 4) {
+          throw new Error(`Provide a specific custom answer for "${gap.question || gap.statement}".`);
+        }
+        drafts[gapId] = { customResolution };
+      }
+    }
+    return drafts;
+  }
+
+  function updateIntakeGapDrafts(appId, intakeId, input = {}) {
+    const intake = repository.assertIntakeMutable(appId, intakeId);
+    if (intake.status !== 'awaiting_answers' || !intake.analysis?.id
+      || intake.analysis.id !== input.analysisId) {
+      throw new Error('These requirement questions are no longer current.');
+    }
+    const draftGapAnswers = normalizeGapDrafts(intake.analysis, input);
+    const blockingGaps = intake.analysis.gaps.filter(gap => gap.blocking);
+    const firstUnanswered = blockingGaps.find(gap => !draftGapAnswers[gap.id]);
+    return repository.updateIntake(appId, intakeId, {
+      draftGapAnswers,
+      activeQuestionGapId: firstUnanswered?.id || blockingGaps[0]?.id || null,
+    });
+  }
+
+  async function submitIntakeGapAnswers(appId, intakeId, input = {}) {
+    let intake = repository.assertIntakeMutable(appId, intakeId);
+    const analysis = intake.analysis;
+    if (intake.status !== 'awaiting_answers' || !analysis?.id || analysis.id !== input.analysisId) {
+      throw new Error('These requirement questions are no longer current.');
+    }
+    const drafts = normalizeGapDrafts(analysis, {
+      answers: input.answers === undefined ? intake.draftGapAnswers : input.answers,
+    });
+    const blockingGaps = analysis.gaps.filter(gap => gap.blocking);
+    const firstUnanswered = blockingGaps.find(gap => !drafts[gap.id]);
+    if (firstUnanswered) {
+      repository.updateIntake(appId, intakeId, {
+        draftGapAnswers: drafts,
+        activeQuestionGapId: firstUnanswered.id,
+      });
+      const error = new Error(`Answer "${firstUnanswered.question || firstUnanswered.statement}" before submitting.`);
+      error.gapId = firstUnanswered.id;
+      throw error;
+    }
+
+    const resolvedAnswers = new Map();
+    const gaps = analysis.gaps.map(gap => {
+      if (!gap.blocking) return gap;
+      const draft = drafts[gap.id];
+      let options = gap.options;
+      let optionId = draft.optionId || '';
+      if (!optionId) {
+        optionId = `custom_${crypto.createHash('sha256').update(draft.customResolution).digest('hex').slice(0, 10)}`;
+        options = [...options.filter(option => option.id !== optionId), {
+          id: optionId,
+          label: 'QA supplied resolution',
+          resolution: draft.customResolution,
+          custom: true,
+        }];
+      }
+      const selectedOption = options.find(option => option.id === optionId);
+      resolvedAnswers.set(gap.id, selectedOption);
+      return { ...gap, options, selectedOptionId: optionId };
+    });
+    const updatedAnalysis = {
+      ...analysis,
+      gaps,
+      status: 'generating_cases',
+      error: null,
+    };
+    const answeredAt = new Date().toISOString();
+    const answerMessages = blockingGaps.map(gap => {
+      const selectedOption = resolvedAnswers.get(gap.id);
+      return {
+        id: crypto.randomUUID(),
+        role: 'user',
+        kind: 'gap_answer',
+        text: selectedOption.resolution,
+        structured: {
+          analysisId: analysis.id,
+          gapId: gap.id,
+          optionId: selectedOption.id,
+          label: selectedOption.label,
+        },
+        at: answeredAt,
+      };
+    });
+    const transitionMessage = {
+      id: crypto.randomUUID(),
+      role: 'agent',
+      kind: 'gap_transition',
+      text: `I applied ${blockingGaps.length} requirement decision${blockingGaps.length === 1 ? '' : 's'}. I am generating the grounded test-case proposal now.`,
+      structured: {
+        analysisId: analysis.id,
+        answeredGapIds: blockingGaps.map(gap => gap.id),
+        remainingCount: 0,
+      },
+      at: answeredAt,
+    };
+    intake = repository.updateIntake(appId, intakeId, {
+      analysis: updatedAnalysis,
+      status: 'generating_cases',
+      activeQuestionGapId: null,
+      draftGapAnswers: {},
+      conversation: [...intake.conversation, ...answerMessages, transitionMessage].slice(-100),
+    });
     emitIntakeActivity(appId, intakeId, 'generating_cases', 'Generating test cases');
     try {
       return await generateCases(appId, intake, updatedAnalysis, 'intake');
@@ -1639,7 +1820,13 @@ Latest QA message: ${text}
 Respond in no more than 120 words.`;
     let reply = '';
     try {
-      const result = await generate(prompt, { maxAttempts: 1 });
+      const result = options.onDelta && typeof generateStream === 'function'
+        ? await generateStream(prompt, {
+            maxAttempts: 1,
+            onDelta: options.onDelta,
+            onReset: options.onReset,
+          })
+        : await generate(prompt, { maxAttempts: 1 });
       reply = String(result?.response?.text?.() || '').trim();
     } catch {}
     if (!reply) reply = 'I could not produce a grounded answer from this session context. Rephrase the request or add the missing requirement detail.';
@@ -1679,26 +1866,56 @@ Respond in no more than 120 words.`;
     });
   }
 
+  function retryIntakePreflightCase(appId, intakeId, input = {}) {
+    if (!preflightService) throw new Error('Sandbox preflight is unavailable.');
+    const intake = repository.getIntake(appId, intakeId);
+    return preflightService.retryCase(appId, intakeId, input, {
+      context: intake ? sessionContext(repository, appId, intake) : '',
+    });
+  }
+
   function resolveIntakeDefect(appId, intakeId, input = {}) {
     const intake = repository.assertIntakeMutable(appId, intakeId);
-    if (intake.status !== 'validation_complete' || intake.preflight?.status !== 'passed') {
-      throw new Error('Possible defects can be reviewed only after sandbox validation completes.');
+    if (!intake.preflight || !['needs_review', 'passed'].includes(intake.preflight.status)) {
+      throw new Error('Preflight issues can be reviewed only after sandbox validation reaches a decision point.');
     }
     if (input.preflightId !== intake.preflight.id) throw new Error('This validation result is stale.');
     const caseId = String(input.caseId || '');
-    const defect = intake.preflight.excludedDefects.find(item => String(item.caseId) === caseId);
-    if (!defect) throw new Error('Possible defect not found.');
+    const issue = (intake.preflight.caseIssues || []).find(item => String(item.caseId) === caseId);
+    if (!issue) throw new Error('Preflight issue not found.');
     const decision = String(input.decision || '');
     if (!['keep', 'exclude', 'known_defect'].includes(decision)) {
-      throw new Error('Choose whether to keep, exclude, or mark the possible defect as known.');
+      throw new Error('Choose whether to keep, exclude, or mark the issue as a known defect.');
     }
     const selected = new Set(intake.selectedCaseIds);
     if (decision === 'keep') selected.add(caseId);
     else selected.delete(caseId);
+    const caseIssues = intake.preflight.caseIssues.map(item => String(item.caseId) === caseId
+      ? {
+          ...item,
+          decision,
+          status: decision === 'keep' ? 'unresolved' : 'resolved',
+          decidedAt: new Date().toISOString(),
+        }
+      : item);
+    const unresolved = caseIssues.filter(item => item.status !== 'resolved');
+    const passedIds = new Set(intake.preflight.caseResults
+      .filter(result => result.status === 'passed')
+      .map(result => String(result.caseId)));
+    const selectedIds = [...selected];
+    const canComplete = !unresolved.length && selectedIds.every(id => passedIds.has(id));
+    const preparedPlans = intake.preflight.preparedPlans.filter(plan =>
+      selected.has(String(plan.draftCaseId || plan.scenario))
+    );
     return repository.updateIntake(appId, intakeId, {
-      selectedCaseIds: [...selected],
+      status: canComplete ? 'validation_complete' : 'preflight_blocked',
+      selectedCaseIds: selectedIds,
       preflight: {
         ...intake.preflight,
+        status: canComplete ? 'passed' : 'needs_review',
+        preparedPlans,
+        caseIssues,
+        blockedIssue: unresolved[0] || null,
         excludedDefects: intake.preflight.excludedDefects.map(item =>
           String(item.caseId) === caseId
             ? { ...item, decision, decidedAt: new Date().toISOString() }
@@ -1774,10 +1991,13 @@ Respond in no more than 120 words.`;
     resolveIntakeDefect,
     resolveGap,
     resolveIntakeGap,
+    submitIntakeGapAnswers,
     retryIntakePreflight,
+    retryIntakePreflightCase,
     supersedeIntake,
     undoIntakeChange,
     undoCaseChange: caseModificationService.undo,
+    updateIntakeGapDrafts,
     updateIntakeCases,
   };
 }
