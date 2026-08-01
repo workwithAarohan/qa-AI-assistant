@@ -104,6 +104,56 @@ async function callOllama(prompt) {
   };
 }
 
+async function callOllamaStream(prompt, { onDelta = () => {} } = {}) {
+  const res = await fetch(OLLAMA_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: OLLAMA_MODEL,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.1,
+      stream: true,
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    const error = new Error(`Ollama HTTP ${res.status}: ${body.slice(0, 300)}`);
+    error.status = res.status;
+    throw error;
+  }
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('Ollama did not provide a streaming response body.');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  const consumeLine = line => {
+    const payload = line.trim().replace(/^data:\s*/, '');
+    if (!payload || payload === '[DONE]') return;
+    const json = JSON.parse(payload);
+    const delta = json?.choices?.[0]?.delta?.content || '';
+    if (!delta) return;
+    content += delta;
+    onDelta(delta);
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const line of lines) consumeLine(line);
+    if (done) {
+      if (buffer.trim()) consumeLine(buffer);
+      break;
+    }
+  }
+  if (!content) throw new Error(`Ollama returned empty streamed content (model: ${OLLAMA_MODEL})`);
+  return {
+    response: { text: () => content },
+    _via: 'ollama',
+    _model: OLLAMA_MODEL,
+  };
+}
+
 // ── Ollama fallback ────────────────────────────────────────────────────────────
 async function tryOllama(prompt, maxTries, base) {
   console.log(`[LLM] Gemini rate-limited → falling back to Ollama (${OLLAMA_MODEL})...`);
@@ -171,4 +221,32 @@ export async function generate(prompt, opts = {}) {
   return tryOllama(prompt, maxTries, base);
 }
 
-export default { generate };
+export async function generateStream(prompt, opts = {}) {
+  const onDelta = typeof opts.onDelta === 'function' ? opts.onDelta : () => {};
+  const onReset = typeof opts.onReset === 'function' ? opts.onReset : () => {};
+  const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+  let emitted = false;
+  try {
+    const result = await model.generateContentStream(prompt);
+    let content = '';
+    for await (const chunk of result.stream) {
+      const delta = chunk.text();
+      if (!delta) continue;
+      content += delta;
+      emitted = true;
+      onDelta(delta);
+    }
+    if (!content) throw new Error('Gemini returned empty streamed content.');
+    return {
+      response: { text: () => content },
+      _via: 'gemini',
+      _model: GEMINI_MODEL,
+    };
+  } catch (error) {
+    if (emitted) onReset();
+    console.warn(`[LLM] Gemini stream failed (${error.message}) -> trying Ollama`);
+    return callOllamaStream(prompt, { onDelta });
+  }
+}
+
+export default { generate, generateStream };

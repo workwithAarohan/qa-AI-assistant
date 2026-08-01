@@ -15,7 +15,7 @@ import { loadAllDocs } from '../context.js';
 import { captureBrowserContext } from '../browser-context.js';
 import { classifyFailure, DECISION_META } from '../failure-classifier.js';
 import { guardCheck, IDENTITY_ANCHOR } from '../guard.js';
-import { generate as llm } from '../llm.js';
+import { generate as llm, generateStream as llmStream } from '../llm.js';
 import { runScenario as runWithRunner } from '../runners/runner-orchestrator.js';
 import { decideConversation } from '../conversation-decision.js';
 import {
@@ -248,6 +248,7 @@ const preflightService = createIntakePreflightService({
 
 const featureSessionService = createFeatureSessionService({
   repository: uiTestRepository,
+  generateStream: llmStream,
   certificationService,
   reconnaissanceService,
   preflightService,
@@ -359,6 +360,7 @@ function designIntakeActivityLabel(data = {}) {
     running_preflight: progress('Running preflight', 'Running sandbox preflight'),
     repairing: 'Reviewing automation evidence',
     repairing_preflight: 'Reviewing automation evidence',
+    retrying_preflight_case: data.caseTitle ? `Retrying ${data.caseTitle}` : 'Retrying test case',
     final_sweep: progress('Verifying test', 'Running final verification'),
     running: progress('Certifying test', 'Running certification'),
     awaiting_repair_review: 'Reviewing automation evidence',
@@ -366,6 +368,34 @@ function designIntakeActivityLabel(data = {}) {
     completed: 'Test Design ready',
     preflight_passed: 'Test cases ready for approval',
   }[data.phase] || data.message || 'Thinking';
+}
+
+function createAssistantStream(ws, metadata = {}) {
+  const streamId = crypto.randomUUID();
+  send(ws, 'assistant_stream_start', {
+    streamId,
+    messageId: metadata.messageId || null,
+    contextKey: metadata.contextKey || null,
+    intent: metadata.intent || null,
+    source: metadata.source || 'model',
+  });
+  return {
+    delta(text) {
+      if (!text) return;
+      send(ws, 'assistant_stream_delta', { streamId, delta: String(text) });
+    },
+    reset() {
+      send(ws, 'assistant_stream_reset', { streamId });
+    },
+    end(data = {}) {
+      send(ws, 'assistant_stream_end', {
+        streamId,
+        messageId: data.messageId || metadata.messageId || null,
+        text: data.text || '',
+        intent: data.intent || metadata.intent || null,
+      });
+    },
+  };
 }
 
 function broadcastCertificationEvent({ appId, intakeId, type, data }) {
@@ -1024,6 +1054,7 @@ wss.on('connection', ws => {
     }
 
     if (type === 'design_intake_chat') {
+      let assistantStream = null;
       try {
         send(ws, 'agent_state', 'thinking');
         const currentIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
@@ -1046,6 +1077,16 @@ wss.on('connection', ws => {
           ...response.intake,
           artifacts: uiTestRepository.listArtifacts(currentApp.id, response.intake.id),
         };
+        assistantStream = createAssistantStream(ws, {
+          contextKey: `intake:${intake.id}`,
+          intent: 'INTAKE',
+          source: 'validated',
+        });
+        assistantStream.delta(response.reply);
+        assistantStream.end({
+          text: response.reply,
+          messageId: intake.conversation?.at(-1)?.id || null,
+        });
         send(ws, 'design_intake_state', intake);
         send(ws, 'chat_reply', {
           text: response.reply,
@@ -1057,6 +1098,8 @@ wss.on('connection', ws => {
           messageId: intake.conversation?.at(-1)?.id || null,
         });
       } catch (error) {
+        assistantStream?.reset();
+        assistantStream?.end();
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
       } finally {
         send(ws, 'agent_state', 'idle');
@@ -1104,6 +1147,54 @@ wss.on('connection', ws => {
         });
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_gap' });
+      } finally {
+        send(ws, 'agent_state', 'idle');
+      }
+      return;
+    }
+
+    if (type === 'update_design_intake_gap_drafts') {
+      try {
+        const intake = featureSessionService.updateIntakeGapDrafts(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', {
+          message: error.message,
+          area: 'design_intake_gap_drafts',
+          gapId: error.gapId || null,
+        });
+      }
+      return;
+    }
+
+    if (type === 'submit_design_intake_gap_answers') {
+      try {
+        send(ws, 'agent_state', 'thinking');
+        send(ws, 'design_intake_activity', {
+          intakeId: data?.intakeId,
+          phase: 'checking_requirements',
+          label: 'Checking requirement answers',
+          message: 'Validating the requirement decisions before generating test cases.',
+          persistent: false,
+        });
+        const intake = await featureSessionService.submitIntakeGapAnswers(
+          currentApp.id,
+          data?.intakeId,
+          data || {},
+        );
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', {
+          message: error.message,
+          area: 'design_intake_gap_submission',
+          gapId: error.gapId || null,
+        });
       } finally {
         send(ws, 'agent_state', 'idle');
       }
@@ -1230,6 +1321,38 @@ wss.on('connection', ws => {
       return;
     }
 
+    if (type === 'retry_design_intake_preflight_case') {
+      try {
+        const current = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+        const testCase = current?.proposedCases?.find(candidate => candidate.id === data?.caseId);
+        send(ws, 'design_intake_activity', {
+          intakeId: data?.intakeId,
+          preflightId: data?.preflightId,
+          caseId: data?.caseId,
+          phase: 'retrying_preflight_case',
+          label: `Retrying ${testCase?.title || 'test case'}`,
+          message: `Retrying ${testCase?.title || 'test case'}...`,
+          persistent: false,
+        });
+        const intake = featureSessionService.retryIntakePreflightCase(
+          currentApp.id,
+          data?.intakeId,
+          data || {},
+        );
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', {
+          message: error.message,
+          area: 'design_intake_preflight_case',
+          caseId: data?.caseId || null,
+        });
+      }
+      return;
+    }
+
     if (type === 'resolve_design_intake_defect') {
       try {
         const intake = featureSessionService.resolveIntakeDefect(currentApp.id, data?.intakeId, data || {});
@@ -1331,13 +1454,23 @@ wss.on('connection', ws => {
     }
 
     if (type === 'feature_session_chat') {
+      let assistantStream = null;
       try {
         send(ws, 'agent_state', 'thinking');
+        assistantStream = createAssistantStream(ws, {
+          contextKey: `session:${data?.sessionId}`,
+          intent: 'SESSION',
+          source: 'model',
+        });
         let response = await featureSessionService.chat(
           currentApp.id,
           data?.sessionId,
           String(data?.text || '').trim(),
-          { messageId: data?.messageId },
+          {
+            messageId: data?.messageId,
+            onDelta: delta => assistantStream.delta(delta),
+            onReset: () => assistantStream.reset(),
+          },
         );
         const replyMessageId = [...(response.session.conversation || [])].reverse()
           .find(message => message.role === 'agent' && message.text === response.reply)?.id || null;
@@ -1351,6 +1484,7 @@ wss.on('connection', ws => {
             session: await featureSessionService.analyze(currentApp.id, response.session.id),
           };
         }
+        assistantStream.end({ text: response.reply, messageId: replyMessageId });
         send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
         send(ws, 'chat_reply', {
           text: response.reply,
@@ -1362,6 +1496,8 @@ wss.on('connection', ws => {
         });
         if (response.change) send(ws, 'feature_session_case_change', { sessionId: response.session.id, ...response.change });
       } catch (error) {
+        assistantStream?.reset();
+        assistantStream?.end();
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_chat' });
       } finally {
         send(ws, 'agent_state', 'idle');

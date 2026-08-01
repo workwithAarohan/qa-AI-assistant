@@ -210,6 +210,7 @@ export async function captureRouteEvidence(url, { launchBrowser } = {}) {
         url: window.location.href,
         title: document.title,
         heading: document.querySelector('h1')?.textContent?.trim() || null,
+        domSnapshot: document.documentElement.outerHTML,
         elements,
       };
     });
@@ -228,6 +229,7 @@ export async function captureRouteEvidence(url, { launchBrowser } = {}) {
       url: page.url() || url,
       title: null,
       heading: null,
+      domSnapshot: null,
       elements: [],
       status: null,
       ok: false,
@@ -261,6 +263,8 @@ export function createBrowserReconnaissanceService({
       browserEvidence: [],
       mismatches: [],
       environmentStatus: 'checking',
+      browserContextAvailable: false,
+      fallbackReason: null,
       inspectedAt: null,
     };
     if (!adapter) {
@@ -268,6 +272,7 @@ export function createBrowserReconnaissanceService({
         ...base,
         status: 'blocked',
         environmentStatus: 'not_configured',
+        fallbackReason: 'No test-environment adapter is configured for this application.',
         mismatches: [{
           id: 'environment_adapter_missing',
           type: 'environment',
@@ -287,6 +292,7 @@ export function createBrowserReconnaissanceService({
         ...base,
         status: 'blocked',
         environmentStatus: 'unavailable',
+        fallbackReason: error.message,
         mismatches: [{
           id: 'environment_unavailable',
           type: 'environment',
@@ -301,7 +307,25 @@ export function createBrowserReconnaissanceService({
 
     const routeUrls = documentedRoutes(sourceAnalysis.sourceSummaries, app.baseUrl);
     const routes = [];
-    for (const routeUrl of routeUrls) routes.push(await captureRoute(routeUrl));
+    for (const routeUrl of routeUrls) {
+      try {
+        routes.push(await captureRoute(routeUrl));
+      } catch (error) {
+        routes.push({
+          requestedUrl: routeUrl,
+          url: routeUrl,
+          title: null,
+          heading: null,
+          domSnapshot: null,
+          elements: [],
+          status: null,
+          ok: false,
+          consoleErrors: [],
+          networkFailures: [],
+          error: error.message,
+        });
+      }
+    }
     const browserEvidence = [];
     routes.forEach((route, routeIndex) => {
       route.evidenceId = `browser:route:${routeIndex + 1}`;
@@ -325,6 +349,36 @@ export function createBrowserReconnaissanceService({
         return { ...element, evidenceId };
       });
     });
+
+    const captureFailures = routes.filter(route => !!route.error);
+    if (captureFailures.length) {
+      const snapshotHash = crypto.createHash('sha256').update(JSON.stringify(routes.map(route => ({
+        requestedUrl: route.requestedUrl,
+        url: route.url,
+        status: route.status,
+        error: route.error,
+      })))).digest('hex');
+      return {
+        ...base,
+        status: 'documents_only',
+        environmentStatus: 'browser_context_unavailable',
+        browserContextAvailable: false,
+        fallbackReason: captureFailures.map(route => route.error).join('; ').slice(0, 1000),
+        routes,
+        browserEvidence,
+        mismatches: captureFailures.map((route, index) => ({
+          id: `browser_context_unavailable_${index + 1}`,
+          type: 'browser_context_unavailable',
+          blocking: false,
+          requirement: `Browser context was requested for ${route.requestedUrl}.`,
+          application: route.error,
+          action: 'Continue from documents and recheck browser context before preflight.',
+          browserEvidenceIds: [route.evidenceId],
+        })),
+        snapshotHash,
+        inspectedAt: new Date().toISOString(),
+      };
+    }
 
     const mismatches = [];
     routes.forEach((route, routeIndex) => {
@@ -398,6 +452,7 @@ export function createBrowserReconnaissanceService({
     const snapshotHash = crypto.createHash('sha256').update(JSON.stringify(routes.map(route => ({
       url: route.url,
       status: route.status,
+      domSnapshot: route.domSnapshot,
       elements: route.elements.map(element => ({
         selector: element.selector,
         tag: element.tag,
@@ -412,6 +467,8 @@ export function createBrowserReconnaissanceService({
       ...base,
       status: mismatches.some(mismatch => mismatch.blocking) ? 'blocked' : 'ready',
       environmentStatus: 'ready',
+      browserContextAvailable: true,
+      fallbackReason: null,
       routes,
       browserEvidence,
       mismatches,

@@ -48,8 +48,12 @@ let pendingChatFiles = [];
 let renderedSessionMessageIds = new Set();
 let sidebarCollapsed = localStorage.getItem('aegis.sidebar.collapsed') === 'true';
 let assistantSidebarExpanded = false;
+let assistantUserScrolledUp = false;
+let assistantProgrammaticScroll = false;
+const assistantStreams = new Map();
+const streamedAssistantMessageIds = new Set();
 const intakeQuestionPages = new Map();
-const intakeActiveQuestionIds = new Map();
+const intakeQuestionAnalysisIds = new Map();
 
 const DEFAULT_CHAT = `<div class="msg-wrap agent">
   <div class="bubble agent">Hi. Ask about AEGIS workflows, application behavior, or the evidence visible in your current quality workspace.</div>
@@ -111,6 +115,20 @@ function setActiveRunner(r) {
 // ── WebSocket ─────────────────────────────────────────────────────────────────
 ws.onmessage = ({ data }) => {
   const { type, data: d } = JSON.parse(data);
+  if (type === 'assistant_stream_start') return startAssistantStream(d);
+  if (type === 'assistant_stream_delta') return appendAssistantStreamDelta(d);
+  if (type === 'assistant_stream_reset') return resetAssistantStream(d);
+  if (type === 'assistant_stream_end') return endAssistantStream(d);
+  if (type === 'ui_testing_error' && String(d?.area || '').startsWith('design_intake')) {
+    removeAssistantActivity();
+    const intake = activeDesignIntake;
+    if (intake && d?.gapId) {
+      const gaps = intake.analysis?.gaps?.filter(gap => gap.blocking && !gap.selectedOptionId) || [];
+      const invalidIndex = gaps.findIndex(gap => gap.id === d.gapId);
+      if (invalidIndex >= 0) intakeQuestionPages.set(intake.id, invalidIndex);
+    }
+    renderDesignIntakeQuestion(intake);
+  }
   if (uiTesting?.handleEvent(type, d)) return;
   if (type === 'apps')              renderApps(d);
   else if (type === 'modules')      renderModules(d);
@@ -786,6 +804,9 @@ function renderAttachedAssistantContext() {
   const attachButton = document.getElementById('chat-attach-btn');
   const intakeQuestionActive = context.type === 'test_design_intake'
     && activeDesignIntake?.status === 'awaiting_answers';
+  if (!intakeQuestionActive) {
+    document.querySelectorAll('[data-design-intake-questions]').forEach(question => question.remove());
+  }
   const intakeTerminal = context.type === 'test_design_intake'
     && [
       'preparing_plan',
@@ -859,6 +880,8 @@ function clearAssistantContext({ supersede = true } = {}) {
   activeExplanationContext = null;
   activeAssistantContextKey = null;
   activeAssistantContextLabel = null;
+  intakeQuestionPages.clear();
+  intakeQuestionAnalysisIds.clear();
   pendingChatFiles = [];
   renderPendingChatFiles();
   renderAttachedAssistantContext();
@@ -1294,6 +1317,126 @@ async function openQualityTarget(target = {}) {
   }
 }
 
+function assistantNearBottom() {
+  const messages = document.getElementById('chat-msgs');
+  return !messages || messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+}
+
+function setAssistantJumpVisible(visible) {
+  const button = document.getElementById('assistant-jump-bottom');
+  if (button) button.hidden = !(visible && assistantStreams.size > 0);
+}
+
+function followAssistantToBottom() {
+  if (assistantUserScrolledUp) {
+    setAssistantJumpVisible(true);
+    return;
+  }
+  const messages = document.getElementById('chat-msgs');
+  if (!messages) return;
+  assistantProgrammaticScroll = true;
+  messages.scrollTop = messages.scrollHeight;
+  requestAnimationFrame(() => { assistantProgrammaticScroll = false; });
+}
+
+function jumpAssistantToBottom() {
+  assistantUserScrolledUp = false;
+  setAssistantJumpVisible(false);
+  followAssistantToBottom();
+}
+
+function pumpAssistantStream(streamId) {
+  const stream = assistantStreams.get(streamId);
+  if (!stream || stream.raf) return;
+  const tick = () => {
+    stream.raf = 0;
+    if (stream.buffer.length) {
+      const count = Math.max(1, Math.min(8, Math.ceil(stream.buffer.length / 80)));
+      stream.rendered += stream.buffer.slice(0, count);
+      stream.buffer = stream.buffer.slice(count);
+      stream.bubble.textContent = stream.rendered;
+      followAssistantToBottom();
+    }
+    if (stream.buffer.length) {
+      stream.raf = requestAnimationFrame(tick);
+      return;
+    }
+    if (stream.ended) {
+      const text = stream.finalText || stream.rendered;
+      stream.bubble.innerHTML = renderMarkdown(text);
+      stream.bubble.classList.add('complete');
+      if (stream.messageId) {
+        stream.wrap.dataset.assistantMessageId = stream.messageId;
+        streamedAssistantMessageIds.add(stream.messageId);
+      }
+      assistantStreams.delete(streamId);
+      assistantUserScrolledUp = false;
+      setAssistantJumpVisible(false);
+      followAssistantToBottom();
+    }
+  };
+  stream.raf = requestAnimationFrame(tick);
+}
+
+function startAssistantStream(data = {}) {
+  removeAssistantActivity();
+  if (!data.streamId || assistantStreams.has(data.streamId)) return;
+  const messages = document.getElementById('chat-msgs');
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-wrap agent';
+  wrap.dataset.assistantStreamId = data.streamId;
+  if (data.contextKey) wrap.dataset.assistantContextKey = data.contextKey;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble agent assistant-stream';
+  bubble.setAttribute('aria-live', 'polite');
+  wrap.appendChild(bubble);
+  messages.appendChild(wrap);
+  assistantStreams.set(data.streamId, {
+    wrap,
+    bubble,
+    buffer: '',
+    rendered: '',
+    finalText: '',
+    messageId: data.messageId || null,
+    ended: false,
+    raf: 0,
+  });
+  if (!assistantUserScrolledUp) followAssistantToBottom();
+  else setAssistantJumpVisible(true);
+}
+
+function appendAssistantStreamDelta(data = {}) {
+  const stream = assistantStreams.get(data.streamId);
+  if (!stream) return;
+  stream.buffer += String(data.delta || '');
+  pumpAssistantStream(data.streamId);
+}
+
+function resetAssistantStream(data = {}) {
+  const stream = assistantStreams.get(data.streamId);
+  if (!stream) return;
+  stream.buffer = '';
+  stream.rendered = '';
+  stream.finalText = '';
+  stream.bubble.textContent = '';
+}
+
+function endAssistantStream(data = {}) {
+  const stream = assistantStreams.get(data.streamId);
+  if (!stream) return;
+  stream.messageId = data.messageId || stream.messageId;
+  if (stream.messageId) {
+    stream.wrap.dataset.assistantMessageId = stream.messageId;
+    streamedAssistantMessageIds.add(stream.messageId);
+  }
+  stream.finalText = String(data.text || stream.rendered + stream.buffer);
+  if (!stream.buffer && stream.finalText !== stream.rendered) {
+    stream.buffer = stream.finalText.slice(stream.rendered.length);
+  }
+  stream.ended = true;
+  pumpAssistantStream(data.streamId);
+}
+
 function addChatMsg(text, who, intent, options = {}) {
   removeAssistantActivity();
   const msgs = document.getElementById('chat-msgs');
@@ -1334,7 +1477,10 @@ function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuest
   if (suppress) {
     // The workspace chrome already confirms the switch; avoid duplicating it in chat.
   } else if (!messageId || !document.querySelector(`[data-assistant-message-id="${CSS.escape(messageId)}"]`)) {
-    addChatMsg(text, 'agent', intent, { messageId });
+    const streamId = `validated:${messageId || crypto.randomUUID?.() || Date.now()}`;
+    startAssistantStream({ streamId, messageId, intent, source: 'validated' });
+    appendAssistantStreamDelta({ streamId, delta: text || '' });
+    endAssistantStream({ streamId, messageId, text: text || '', intent });
     renderChatGrounding({ sources, suggestedQuestions, actions, technicalDetails });
   }
   if (intent === 'TEMP_SAVE' && pendingTemporarySavePrompt?.scenarios?.length) {
@@ -1369,7 +1515,8 @@ function renderChatGrounding({ sources = [], suggestedQuestions = [], actions = 
     ${actions.length ? `<div class="explanation-actions">${actions.map(item => `<button ${actionAttrs('runAssistantAction', [item])}>${esc(item.label)}</button>`).join('')}</div>` : ''}
     ${suggestedQuestions.length ? `<div class="assistant-followups">${suggestedQuestions.map(question => `<button ${actionAttrs('askAegis', [question])}>${esc(question)}</button>`).join('')}</div>` : ''}`;
   messages.appendChild(wrap);
-  messages.scrollTop = messages.scrollHeight;
+  if (!assistantUserScrolledUp) followAssistantToBottom();
+  else setAssistantJumpVisible(true);
 }
 
 function showTemporaryScenarioSavePrompt(data) {
@@ -2323,7 +2470,9 @@ function appendDesignIntakeAnalysisMessage(message, intake) {
   wrap.className = 'intake-analysis-message';
   wrap.dataset.assistantMessageId = message.id;
   wrap.dataset.assistantContextKey = `intake:${intake.id}`;
+  wrap.dataset.designIntakeAnalysis = structured.analysisId || '';
   wrap.innerHTML = `<section class="intake-summary-section"><h3>UNDERSTOOD</h3><p>${esc(structured.understood || message.text || 'The supplied feature and testing goal are understood.')}</p></section>
+    ${structured.browserContextNote ? `<p class="intake-browser-fallback">${esc(structured.browserContextNote)}</p>` : ''}
     <section class="intake-summary-section"><h3>FOUND</h3>
       <div class="intake-found-list">${found.map(source => `<article><strong>${esc(source.name)}</strong><p>${esc(source.extracted)}</p><small>${esc(`${source.requirementCount || 0} requirements · ${source.rowCount || 0} data rows${source.columns?.length ? ` · ${source.columns.join(', ')}` : ''}`)}</small></article>`).join('') || '<p>No uploaded files were supplied; the conversation was used as the source.</p>'}</div>
     </section>
@@ -2366,32 +2515,188 @@ function appendDesignIntakeFailureMessage(message, intake) {
   document.getElementById('chat-msgs').appendChild(wrap);
 }
 
+function intakeCommentaryPhase(message) {
+  const kind = message.structured?.kind;
+  if (kind === 'validation_summary' || kind === 'certification_summary') return null;
+  if (message.structured?.failure || message.structured?.issue) return null;
+  if (message.kind !== 'certification') return null;
+  return kind === 'preflight' || /prepar|sandbox|selector|certif|verification/i.test(message.text || '')
+    ? 'Preparation'
+    : 'Thinking';
+}
+
+function appendDesignIntakeCommentary(message, intake, phase) {
+  const wrap = addChatMsg(message.text, 'agent', null, {
+    messageId: message.id,
+    contextKey: `intake:${intake.id}`,
+  });
+  wrap.classList.add('intake-commentary-message');
+  wrap.dataset.intakeCommentaryPhase = phase;
+}
+
+function collapseDesignIntakeCommentary(intake) {
+  const terminal = new Set([
+    'preflight_blocked',
+    'validation_complete',
+    'certification_blocked',
+    'converted',
+    'failed',
+  ]);
+  if (!terminal.has(intake.status)) return;
+  const messages = document.getElementById('chat-msgs');
+  messages.querySelectorAll(
+    `.intake-commentary-history[data-intake-commentary-id="${CSS.escape(intake.id)}"]`,
+  ).forEach(section => section.remove());
+  const commentary = [...messages.querySelectorAll(
+    `.intake-commentary-message[data-assistant-context-key="intake:${CSS.escape(intake.id)}"]`,
+  )];
+  for (const phase of ['Thinking', 'Preparation']) {
+    const rows = commentary.filter(row => row.dataset.intakeCommentaryPhase === phase);
+    if (!rows.length) continue;
+    const section = document.createElement('details');
+    section.className = 'intake-commentary-history';
+    section.dataset.intakeCommentaryId = intake.id;
+    section.dataset.assistantContextKey = `intake:${intake.id}`;
+    section.innerHTML = `<summary>${esc(phase)} <span>${rows.length} update${rows.length === 1 ? '' : 's'}</span></summary><div>${rows.map(row => `<p>${esc(row.querySelector('.bubble')?.textContent || '')}</p>`).join('')}</div>`;
+    rows[0].replaceWith(section);
+    rows.slice(1).forEach(row => row.remove());
+  }
+}
+
 function pageDesignIntakeQuestion(intakeId, direction) {
   if (!activeDesignIntake || activeDesignIntake.id !== intakeId) return;
   const gaps = (activeDesignIntake.analysis?.gaps || []).filter(gap => gap.blocking);
   if (!gaps.length) return;
   const current = intakeQuestionPages.get(intakeId) ?? 0;
   intakeQuestionPages.set(intakeId, Math.max(0, Math.min(gaps.length - 1, current + Number(direction || 0))));
-  renderDesignIntakeWorkflow(activeDesignIntake);
-  scrollAssistantToLatest({ selector: `[data-design-intake-questions="${CSS.escape(intakeId)}"]` });
+  renderDesignIntakeQuestion(activeDesignIntake);
+}
+
+function designIntakeDraftPayload(intake = activeDesignIntake) {
+  return Object.entries(intake?.draftGapAnswers || {}).map(([gapId, answer]) => ({
+    gapId,
+    optionId: answer.optionId || undefined,
+    customResolution: answer.customResolution || undefined,
+  }));
+}
+
+function persistDesignIntakeGapDrafts() {
+  if (!activeDesignIntake?.id) return;
+  ws.send(JSON.stringify({
+    type: 'update_design_intake_gap_drafts',
+    data: {
+      intakeId: activeDesignIntake.id,
+      analysisId: activeDesignIntake.analysis?.id,
+      answers: designIntakeDraftPayload(),
+    },
+  }));
+}
+
+function selectDesignIntakeGapDraft(intakeId, gapId, optionId) {
+  if (!activeDesignIntake || activeDesignIntake.id !== intakeId) return;
+  activeDesignIntake = {
+    ...activeDesignIntake,
+    draftGapAnswers: {
+      ...(activeDesignIntake.draftGapAnswers || {}),
+      [gapId]: { optionId },
+    },
+  };
+  const gaps = (activeDesignIntake.analysis?.gaps || []).filter(gap => gap.blocking);
+  const current = gaps.findIndex(gap => gap.id === gapId);
+  const next = gaps.findIndex((gap, index) => index > current && !activeDesignIntake.draftGapAnswers?.[gap.id]);
+  if (next >= 0) intakeQuestionPages.set(intakeId, next);
+  renderDesignIntakeQuestion(activeDesignIntake);
+  persistDesignIntakeGapDrafts();
+}
+
+function selectDesignIntakeCustomDraft(intakeId, gapId) {
+  if (!activeDesignIntake || activeDesignIntake.id !== intakeId) return;
+  const value = document.getElementById(`intake-custom-answer-${gapId}`)?.value?.trim() || '';
+  if (value.length < 4) return toast('Provide a specific custom answer.');
+  activeDesignIntake = {
+    ...activeDesignIntake,
+    draftGapAnswers: {
+      ...(activeDesignIntake.draftGapAnswers || {}),
+      [gapId]: { customResolution: value },
+    },
+  };
+  const gaps = (activeDesignIntake.analysis?.gaps || []).filter(gap => gap.blocking);
+  const current = gaps.findIndex(gap => gap.id === gapId);
+  const next = gaps.findIndex((gap, index) => index > current && !activeDesignIntake.draftGapAnswers?.[gap.id]);
+  if (next >= 0) intakeQuestionPages.set(intakeId, next);
+  renderDesignIntakeQuestion(activeDesignIntake);
+  persistDesignIntakeGapDrafts();
+}
+
+function submitDesignIntakeGapAnswers(intakeId) {
+  if (!activeDesignIntake || activeDesignIntake.id !== intakeId) return;
+  const gaps = (activeDesignIntake.analysis?.gaps || []).filter(gap => gap.blocking);
+  const firstUnanswered = gaps.findIndex(gap => !activeDesignIntake.draftGapAnswers?.[gap.id]);
+  if (firstUnanswered >= 0) {
+    intakeQuestionPages.set(intakeId, firstUnanswered);
+    renderDesignIntakeQuestion(activeDesignIntake);
+    return toast('Answer every requirement question before submitting.');
+  }
+  const host = document.querySelector(`[data-design-intake-questions="${CSS.escape(intakeId)}"]`);
+  host?.querySelectorAll('button,input').forEach(control => { control.disabled = true; });
+  showAssistantActivity('Checking requirement answers', {
+    contextKey: `intake:${intakeId}`,
+    forceLatest: true,
+  });
+  ws.send(JSON.stringify({
+    type: 'submit_design_intake_gap_answers',
+    data: {
+      intakeId,
+      analysisId: activeDesignIntake.analysis?.id,
+      answers: designIntakeDraftPayload(),
+    },
+  }));
+}
+
+function retryDesignIntakePreflightCase(caseId) {
+  const intake = activeDesignIntake;
+  if (!intake?.id || !intake.preflight?.id) return;
+  const testCase = intake.proposedCases?.find(candidate => candidate.id === caseId);
+  showAssistantActivity(`Retrying ${testCase?.title || 'test case'}`, {
+    contextKey: `intake:${intake.id}`,
+    forceLatest: true,
+  });
+  document.querySelectorAll(`[data-preflight-case-issue="${CSS.escape(caseId)}"] button`).forEach(button => {
+    button.disabled = true;
+  });
+  ws.send(JSON.stringify({
+    type: 'retry_design_intake_preflight_case',
+    data: {
+      intakeId: intake.id,
+      analysisId: intake.analysis?.id,
+      proposalRevision: intake.proposalRevision,
+      preflightId: intake.preflight.id,
+      caseId,
+    },
+  }));
 }
 
 function designIntakeQuestionHtml(intake, status, analysis) {
   const gaps = (analysis.gaps || []).filter(gap => gap.blocking);
-  if (!gaps.length) return '';
-  const activeGapId = intake.activeQuestionGapId || null;
-  if (intakeActiveQuestionIds.get(intake.id) !== activeGapId) {
-    intakeActiveQuestionIds.set(intake.id, activeGapId);
-    const activeIndex = gaps.findIndex(gap => gap.id === activeGapId);
-    intakeQuestionPages.set(intake.id, activeIndex >= 0 ? activeIndex : gaps.length - 1);
+  if (!gaps.length || status !== 'awaiting_answers') return '';
+  if (intakeQuestionAnalysisIds.get(intake.id) !== analysis.id) {
+    intakeQuestionAnalysisIds.set(intake.id, analysis.id);
+    intakeQuestionPages.delete(intake.id);
+  }
+  if (!intakeQuestionPages.has(intake.id)) {
+    const firstUnanswered = gaps.findIndex(gap => !intake.draftGapAnswers?.[gap.id]);
+    intakeQuestionPages.set(intake.id, firstUnanswered >= 0 ? firstUnanswered : 0);
   }
   const page = Math.max(0, Math.min(gaps.length - 1, intakeQuestionPages.get(intake.id) ?? 0));
   const gap = gaps[page];
-  const selectedOption = gap.options?.find(option => option.id === gap.selectedOptionId);
-  const editable = status === 'awaiting_answers' && gap.id === activeGapId && !gap.selectedOptionId;
-  const sequenceComplete = !activeGapId;
+  const draft = intake.draftGapAnswers?.[gap.id] || null;
+  const selectedOption = draft?.optionId
+    ? gap.options?.find(option => option.id === draft.optionId)
+    : null;
+  const answeredCount = gaps.filter(candidate => intake.draftGapAnswers?.[candidate.id]).length;
+  const complete = answeredCount === gaps.length;
 
-  return `<article class="intake-question-sequence" data-design-intake-workflow="${esc(intake.id)}" data-design-intake-questions="${esc(intake.id)}" data-assistant-context-key="intake:${esc(intake.id)}">
+  return `<article class="intake-question-sequence" data-design-intake-questions="${esc(intake.id)}" data-assistant-context-key="intake:${esc(intake.id)}">
     <header>
       <div><span>Asked question</span><strong>Help me confirm this requirement</strong></div>
       <nav aria-label="Requirement questions">
@@ -2403,23 +2708,42 @@ function designIntakeQuestionHtml(intake, status, analysis) {
         </button>
       </nav>
     </header>
-    <div class="intake-question-count">Question ${page + 1} of ${gaps.length}</div>
-    <details class="intake-question" data-intake-gap-question ${sequenceComplete ? '' : 'open'}>
+    <div class="intake-question-count">Question ${page + 1} of ${gaps.length} · ${answeredCount} answered</div>
+    <details class="intake-question" data-intake-gap-question open>
       <summary>${esc(gap.question || gap.statement)}</summary>
       <p>${esc(gap.impact)}</p>
       ${gap.details ? `<details class="intake-question-details"><summary>Details</summary><p>${esc(gap.details)}</p></details>` : ''}
-      ${selectedOption ? `<div class="intake-selected-answer"><span>Answer</span><strong>${esc(selectedOption.label)}</strong><p>${esc(selectedOption.resolution)}</p></div>` : ''}
-      ${editable ? `<div class="intake-question-options">${gap.options.slice(0, 3).map((option, optionIndex) => `<button data-ui-action="resolve-design-intake-gap" data-gap-id="${esc(gap.id)}" data-option-id="${esc(option.id)}"><span>${optionIndex + 1}</span><div><strong>${esc(option.label)}</strong><small>${esc(option.resolution)}</small></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>`).join('')}
-        <div class="intake-custom-answer"><input data-intake-custom-resolution maxlength="500" placeholder="Other: enter the exact behavior"><button data-ui-action="resolve-design-intake-gap" data-gap-id="${esc(gap.id)}" data-option-id="other">Use answer</button></div>
-      </div>` : ''}
+      ${draft ? `<div class="intake-selected-answer"><span>Draft answer</span><strong>${esc(selectedOption?.label || 'QA supplied resolution')}</strong><p>${esc(selectedOption?.resolution || draft.customResolution || '')}</p></div>` : ''}
+      <div class="intake-question-options">${gap.options.slice(0, 3).map((option, optionIndex) => `<button ${actionAttrs('selectDesignIntakeGapDraft', [intake.id, gap.id, option.id])} aria-pressed="${draft?.optionId === option.id}"><span>${optionIndex + 1}</span><div><strong>${esc(option.label)}</strong><small>${esc(option.resolution)}</small></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>`).join('')}
+        <div class="intake-custom-answer"><input id="intake-custom-answer-${esc(gap.id)}" data-intake-custom-resolution maxlength="500" value="${esc(draft?.customResolution || '')}" placeholder="Other: enter the exact behavior"><button ${actionAttrs('selectDesignIntakeCustomDraft', [intake.id, gap.id])}>Use answer</button></div>
+      </div>
     </details>
+    <div class="intake-question-submit">
+      <div class="intake-question-progress" aria-label="${answeredCount} of ${gaps.length} questions answered">${gaps.map((candidate, index) => `<i class="${index === page ? 'current ' : ''}${intake.draftGapAnswers?.[candidate.id] ? 'answered' : ''}"></i>`).join('')}</div>
+      <button ${actionAttrs('submitDesignIntakeGapAnswers', [intake.id])} ${complete ? '' : 'disabled'}>Submit all answers</button>
+    </div>
   </article>`;
+}
+
+function renderDesignIntakeQuestion(intake) {
+  const host = document.getElementById('chat-msgs');
+  if (!host) return;
+  host.querySelectorAll('[data-design-intake-questions]').forEach(question => question.remove());
+  const html = designIntakeQuestionHtml(intake, intake?.status, intake?.analysis || {});
+  if (!html) return;
+  const analysisId = intake?.analysis?.id;
+  const summary = analysisId
+    ? host.querySelector(`[data-design-intake-analysis="${CSS.escape(analysisId)}"]`)
+    : null;
+  if (!summary) return;
+  host.insertAdjacentHTML('beforeend', html);
 }
 
 function renderDesignIntakeWorkflow(intake) {
   const messages = document.getElementById('chat-msgs');
   removeAssistantActivity();
   messages.querySelectorAll(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`).forEach(element => element.remove());
+  renderDesignIntakeQuestion(intake);
   const status = intake.status || 'collecting_context';
   const analysis = intake.analysis || {};
   const displayStatus = analysis.status === 'stale' ? 'stale' : status;
@@ -2431,7 +2755,7 @@ function renderDesignIntakeWorkflow(intake) {
   const reconnaissance = intake.reconnaissance || {};
   const statusCopy = {
     analyzing: ['Reading context', 'AEGIS is extracting requirements and checking for gaps.'],
-    awaiting_answers: ['Requirement decision needed', 'Answer one grounded question to continue.'],
+    awaiting_answers: ['Requirement decisions needed', 'Review every question, then submit all answers together.'],
     generating_cases: ['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts.'],
     waiting_for_confirmation: ['Test proposal ready', 'Review, approve, or modify the proposed cases. Sandbox validation has not started.'],
     environment_blocked: ['Application alignment blocked', 'The documented requirements do not currently match the configured application environment.'],
@@ -2454,8 +2778,6 @@ function renderDesignIntakeWorkflow(intake) {
     intake.transientActivity?.phase === 'refining_cases' ? 'Refining proposed cases' : 'Analyzing context',
     intake.transientActivity?.message || 'Describe the feature behavior and attach supporting sources.',
   ];
-  const questionHtml = designIntakeQuestionHtml(intake, status, analysis);
-  if (questionHtml) messages.insertAdjacentHTML('beforeend', questionHtml);
   const hasStoredFailure = status === 'failed'
     && (intake.conversation || []).some(message => message.kind === 'analysis_failure'
       && message.structured?.analysisId === analysis.id);
@@ -2497,6 +2819,7 @@ function renderDesignIntakeWorkflow(intake) {
   const repair = certification?.pendingRepair;
   const failure = certification?.blockedFailure;
   const preflightIssue = preflight?.blockedIssue;
+  const preflightIssues = (preflight?.caseIssues || []).filter(issue => issue.status !== 'resolved');
   const stepLabel = step => step
     ? `${step.action || 'step'} ${step.selector || step.value || ''}`.trim()
     : 'Unavailable';
@@ -2510,6 +2833,25 @@ function renderDesignIntakeWorkflow(intake) {
         <span><strong>${esc(testCase.title)}</strong><p>${esc(testCase.objective)}</p><small>${esc((testCase.expectedResults || []).join(' · '))}</small></span>
       </label>`).join('')}
     </div>`;
+  }).join('');
+  const activePreflightIssue = preflightIssues[0] || null;
+  const preflightIssueCards = (activePreflightIssue ? [activePreflightIssue] : []).map(issue => {
+    const autoFix = issue.availableActions?.includes('auto_fix');
+    const manualDecision = ['functional_defect', 'unknown'].includes(issue.type);
+    return `<article class="intake-preflight-issue" data-preflight-case-issue="${esc(issue.caseId)}">
+      <header><span>${esc(issue.type.replace(/_/g, ' '))}</span><strong>${esc(issue.caseTitle || issue.caseId)}</strong></header>
+      <p>${esc(issue.error || 'This test case needs QA review.')}</p>
+      <details><summary>Review evidence</summary><p>Failed step: ${esc(stepLabel(issue.failedStep))}</p><pre>${esc(JSON.stringify(issue.evidence || {}, null, 2))}</pre></details>
+      <footer>
+        ${autoFix ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Auto-fix available</button>` : ''}
+        ${!manualDecision && !autoFix ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Retry this case</button>` : ''}
+        ${manualDecision ? `<details class="intake-manual-decision"><summary>Review manually</summary><div>
+          <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="keep">Keep and retry later</button>
+          <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>
+          <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="known_defect">Mark as known defect</button>
+        </div></details>` : ''}
+      </footer>
+    </article>`;
   }).join('');
   card.innerHTML = status === 'converted'
     ? '<button class="btn ghost compact design-intake-created" disabled>Test Design ready</button>'
@@ -2531,13 +2873,9 @@ function renderDesignIntakeWorkflow(intake) {
         </article>`).join('')}</section>
         <footer><button class="btn primary compact" data-ui-action="recheck-design-intake-environment">Recheck application</button></footer>`
     : status === 'preflight_blocked'
-      ? `<header><span>${esc((preflightIssue?.type || 'preflight').replace(/_/g, ' '))}</span><strong>${esc(preflightIssue?.caseTitle || 'Preflight needs QA review')}</strong><p>${esc(preflightIssue?.error || statusCopy[1])}</p></header>
-        <section>
-          <div class="certification-failure-meta"><span>Pre-execution evidence</span><strong>${esc(preflightIssue?.classification?.reason || 'AEGIS did not record this as a regression failure.')}</strong></div>
-          <details><summary>Review evidence</summary><p>Failed step: ${esc(stepLabel(preflightIssue?.failedStep))}</p><pre>${esc(JSON.stringify(preflightIssue?.evidence || {}, null, 2))}</pre></details>
-          <details class="intake-blocked-proposal"><summary>Review ${cases.length} proposed case${cases.length === 1 ? '' : 's'}</summary><div class="intake-case-review-scroll">${proposalCaseGroups(true)}</div></details>
-        </section>
-        <footer><button class="btn ghost compact" data-ui-action="regenerate-design-intake-proposal">Regenerate proposal</button><button class="btn primary compact" data-ui-action="${preflightIssue?.type === 'environment_error' ? 'recheck-design-intake-environment' : 'retry-design-intake-preflight'}">${preflightIssue?.type === 'environment_error' ? 'Recheck application' : 'Retry sandbox preflight'}</button></footer>`
+      ? `<header><span>Targeted preflight review</span><strong>Case 1 of ${preflightIssues.length || 1} needing attention</strong><p>Resolve this case to continue to the next. Passed cases and prepared steps are preserved.</p></header>
+        <section class="intake-preflight-issues">${preflightIssueCards || `<article class="intake-preflight-issue"><p>${esc(preflightIssue?.error || statusCopy[1])}</p></article>`}</section>
+        <footer>${preflightIssue?.type === 'environment_error' && !preflightIssue?.caseId ? '<button class="btn primary compact" data-ui-action="recheck-design-intake-environment">Recheck application</button>' : ''}</footer>`
     : status === 'certification_blocked'
       ? `<header><span>Certification blocked</span><strong>${esc(failure?.caseTitle || 'QA review required')}</strong><p>${esc(failure?.error || statusCopy[1])}</p></header>
         <section>
@@ -2640,6 +2978,24 @@ function appendDesignIntakeMessage(message, intake) {
     appendDesignIntakeFailureMessage(message, intake);
     return;
   }
+  const commentaryPhase = intakeCommentaryPhase(message);
+  if (commentaryPhase) {
+    appendDesignIntakeCommentary(message, intake, commentaryPhase);
+    return;
+  }
+  if (message.kind === 'gap_answer' && message.structured?.gapId) {
+    const gap = intake.analysis?.gaps?.find(candidate => candidate.id === message.structured.gapId);
+    if (!gap) return;
+    const selected = gap.options?.find(option => option.id === message.structured.optionId);
+    const row = document.createElement('details');
+    row.className = 'intake-question-history';
+    row.dataset.assistantMessageId = message.id;
+    row.dataset.assistantContextKey = contextKey;
+    row.innerHTML = `<summary><span>Asked question</span>${esc(gap.question || gap.statement)}</summary>
+      <div><p>${esc(gap.impact || '')}</p><strong>${esc(selected?.label || message.structured.label || 'QA supplied resolution')}</strong><p>${esc(selected?.resolution || message.text || '')}</p>${gap.details ? `<details class="intake-question-details"><summary>Details</summary><p>${esc(gap.details)}</p></details>` : ''}</div>`;
+    document.getElementById('chat-msgs').appendChild(row);
+    return;
+  }
   if (message.role === 'agent' && message.kind === 'case_change' && message.structured) {
     const history = intake.caseChangeHistory || [];
     const stored = history.find(item => item.id === message.structured.changeId);
@@ -2696,11 +3052,10 @@ function showDesignIntakeConversation(intake, { announce = false, passive = fals
   }
   document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   renderDesignIntakeWorkflow(intake);
+  collapseDesignIntakeCommentary(intake);
   scrollAssistantToLatest({
     contextKey: `intake:${intake.id}`,
-    selector: intake.activeQuestionGapId
-      ? `[data-design-intake-questions="${CSS.escape(intake.id)}"]`
-      : null,
+    selector: null,
     force: !passive || wasNearLatest,
   });
   document.getElementById('chat-intent-badge').textContent = 'test design intake';
@@ -2910,10 +3265,13 @@ bindActions({
   openStartTask,
   openReportFromApiConsole,
   pageDesignIntakeQuestion,
+  selectDesignIntakeGapDraft,
+  selectDesignIntakeCustomDraft,
   previewScenario,
   previewScenarioFromPlan,
   removeScenarioFromPlan,
   removePendingChatFile,
+  retryDesignIntakePreflightCase,
   runModule,
   runPlan,
   runRegression,
@@ -2923,6 +3281,7 @@ bindActions({
   selectApp,
   sendChat,
   sendHealAnswer,
+  submitDesignIntakeGapAnswers,
   setActiveRunner,
   startNewTestDesignFromChat,
   switchTab,
@@ -2935,6 +3294,7 @@ bindActions({
   toggleAssistant,
   togglePlan,
   toggleSidebar,
+  jumpAssistantToBottom,
   viewActiveRun,
 });
 
@@ -2975,6 +3335,14 @@ document.getElementById('chat-msgs')?.addEventListener('change', event => {
     approval.textContent = `Approve & certify (${selectedCount})`;
   }
 });
+
+document.getElementById('chat-msgs')?.addEventListener('scroll', event => {
+  if (assistantProgrammaticScroll) return;
+  const messages = event.currentTarget;
+  const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+  assistantUserScrolledUp = !nearBottom;
+  setAssistantJumpVisible(!nearBottom);
+}, { passive: true });
 
 const assistantPanel = document.getElementById('assistant-panel');
 assistantPanel?.addEventListener('dragover', event => {

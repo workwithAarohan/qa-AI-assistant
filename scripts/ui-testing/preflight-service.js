@@ -136,9 +136,13 @@ export function createIntakePreflightService({
       return {
         status: 'blocked',
         issue: {
+          id: crypto.randomUUID(),
           caseId: testCase.id,
           caseTitle: testCase.title,
           type: 'environment_error',
+          status: 'unresolved',
+          attempts: 1,
+          availableActions: ['review_manually'],
           classification,
           failedStep: row?.step || null,
           failedIndex: index,
@@ -152,9 +156,13 @@ export function createIntakePreflightService({
       return {
         status: 'excluded',
         issue: {
+          id: crypto.randomUUID(),
           caseId: testCase.id,
           caseTitle: testCase.title,
-          type: classification.decision === 'BUG_REPORT' ? 'possible_defect' : 'unknown',
+          type: classification.decision === 'BUG_REPORT' ? 'functional_defect' : 'unknown',
+          status: 'unresolved',
+          attempts: 1,
+          availableActions: ['review_manually'],
           classification,
           failedStep: row?.step || null,
           failedIndex: index,
@@ -220,9 +228,13 @@ export function createIntakePreflightService({
     return {
       status: 'excluded',
       issue: {
+        id: crypto.randomUUID(),
         caseId: testCase.id,
         caseTitle: testCase.title,
-        type: 'possible_defect',
+        type: 'functional_defect',
+        status: 'unresolved',
+        attempts: maxRepairs,
+        availableActions: ['review_manually'],
         classification,
         failedStep: row?.step || null,
         failedIndex: index,
@@ -230,6 +242,46 @@ export function createIntakePreflightService({
         evidence: execution.evidence || null,
       },
     };
+  }
+
+  function preparationIssue(testCase, error, previousIssue = null, correctionAttempt = false) {
+    const selectorIssue = /selector|element not found|locator|visible/i.test(String(error?.message || error));
+    const attempts = Number(previousIssue?.attempts || 0) + (correctionAttempt ? 1 : 0);
+    const correctionAvailable = selectorIssue && attempts < maxRepairs;
+    return {
+      id: previousIssue?.id || crypto.randomUUID(),
+      caseId: testCase.id,
+      caseTitle: testCase.title,
+      type: correctionAvailable
+        ? 'selector_issue'
+        : selectorIssue ? 'functional_defect' : 'preparation_error',
+      status: 'unresolved',
+      attempts,
+      failedStep: null,
+      failedIndex: -1,
+      error: String(error?.message || error || 'Browser steps could not be compiled.'),
+      evidence: null,
+      availableActions: correctionAvailable
+        ? ['auto_fix', 'review_manually']
+        : ['review_manually'],
+      decision: null,
+    };
+  }
+
+  function dependentCaseIds(cases, rootCaseId) {
+    const selected = new Set([String(rootCaseId)]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const testCase of cases) {
+        if (selected.has(testCase.id)) continue;
+        if ((testCase.dependencies || []).some(dependencyId => selected.has(String(dependencyId)))) {
+          selected.add(testCase.id);
+          changed = true;
+        }
+      }
+    }
+    return selected;
   }
 
   async function run(appId, intakeId, runtime = {}) {
@@ -246,79 +298,168 @@ export function createIntakePreflightService({
         }, 'Sandbox preflight is unavailable until the application reset adapter is configured.');
       }
       await adapter.healthCheck();
-      const selectedCases = intake.proposedCases.filter(testCase => intake.selectedCaseIds.includes(testCase.id));
+      const allSelectedCases = intake.proposedCases.filter(testCase => intake.selectedCaseIds.includes(testCase.id));
+      const targetIds = runtime.targetCaseId
+        ? dependentCaseIds(allSelectedCases, runtime.targetCaseId)
+        : new Set(allSelectedCases.map(testCase => testCase.id));
+      const selectedCases = allSelectedCases.filter(testCase => targetIds.has(testCase.id));
+      if (!selectedCases.length) {
+        return block(appId, intakeId, {
+          type: 'preparation_error',
+          error: 'No current test case matches this preflight request.',
+        }, 'Sandbox preflight could not find a current test case to validate.');
+      }
+      const preserve = !!runtime.targetCaseId;
+      const preservedResults = preserve
+        ? (intake.preflight?.caseResults || []).filter(result => !targetIds.has(String(result.caseId)))
+        : [];
+      const preservedPlans = preserve
+        ? (intake.preflight?.preparedPlans || []).filter(plan => !targetIds.has(String(plan.draftCaseId || plan.scenario)))
+        : [];
+      const preservedCorrections = preserve
+        ? (intake.preflight?.selectorCorrections || []).filter(item => !targetIds.has(String(item.caseId)))
+        : [];
+      const preservedIssues = preserve
+        ? (intake.preflight?.caseIssues || []).filter(issue => !targetIds.has(String(issue.caseId)))
+        : [];
+      const previousIssues = new Map((intake.preflight?.caseIssues || []).map(issue => [String(issue.caseId), issue]));
       update(appId, intakeId, {
         status: 'preparing',
-        completedCases: 0,
-        totalCases: selectedCases.length,
+        completedCases: preservedResults.filter(result => result.status === 'passed').length,
+        totalCases: allSelectedCases.length,
         currentCaseId: null,
         blockedIssue: null,
-      }, { phase: 'preparing_preflight', message: `Compiling 0 of ${selectedCases.length} test contracts.` });
-      const preparedPlans = await preparePlans({
-        appId,
-        intake,
-        selectedCases,
-        context: runtime.context || '',
-        runtime: {
-          ...runtime,
-          onProgress: progress => {
-            update(appId, intakeId, {
-              status: 'preparing',
-              completedCases: progress.status === 'ready' ? progress.index + 1 : progress.index,
-              currentCaseId: progress.testCase?.id || null,
-            }, {
-              phase: 'preparing_preflight',
-              message: `${progress.status === 'ready' ? 'Compiled' : 'Compiling'} ${progress.index + 1} of ${progress.total}: ${progress.testCase?.title || 'Test case'}`,
-            });
-          },
-        },
-      });
-      const hashedPlans = preparedPlans.map(plan => {
-        const caseId = String(plan.draftCaseId || plan.scenario);
-        const testCase = selectedCases.find(candidate => candidate.id === caseId);
-        return { ...plan, planHash: planHash(plan, { intake, testCase }) };
-      });
+        caseResults: preservedResults,
+        preparedPlans: preservedPlans,
+        selectorCorrections: preservedCorrections,
+        caseIssues: preservedIssues,
+      }, { phase: 'preparing_preflight', message: `Compiling ${selectedCases.length} test contract${selectedCases.length === 1 ? '' : 's'}.` });
+
+      const hashedPlans = [...preservedPlans];
+      const caseIssues = [...preservedIssues];
+      const preparationResults = [...preservedResults];
+      for (let index = 0; index < selectedCases.length; index += 1) {
+        const testCase = selectedCases[index];
+        update(appId, intakeId, {
+          status: 'preparing',
+          currentCaseId: testCase.id,
+          caseResults: preparationResults,
+          preparedPlans: hashedPlans,
+          caseIssues,
+        }, {
+          phase: 'preparing_preflight',
+          message: `Compiling ${testCase.title} (${index + 1} of ${selectedCases.length}).`,
+        });
+        try {
+          const prepared = await preparePlans({
+            appId,
+            intake,
+            selectedCases: [testCase],
+            context: runtime.context || '',
+            runtime: { ...runtime, onProgress: () => {} },
+          });
+          const plan = prepared.find(candidate => String(candidate.draftCaseId || candidate.scenario) === testCase.id)
+            || prepared[0];
+          if (!plan) throw new Error('No browser plan was returned for this case.');
+          hashedPlans.push({ ...plan, planHash: planHash(plan, { intake, testCase }) });
+        } catch (error) {
+          const issue = preparationIssue(testCase, error, previousIssues.get(testCase.id), preserve);
+          caseIssues.push(issue);
+          preparationResults.push({
+            caseId: testCase.id,
+            title: testCase.title,
+            status: 'failed',
+            repaired: false,
+            issue,
+            planHash: null,
+          });
+        }
+      }
       update(appId, intakeId, {
         status: 'running',
         preparedPlans: hashedPlans,
-        completedCases: 0,
+        completedCases: preservedResults.filter(result => result.status === 'passed').length,
         currentCaseId: null,
-        caseResults: [],
-      }, { phase: 'running_preflight', message: `Running ${hashedPlans.length} tests in the reset sandbox.` });
+        caseResults: preparationResults,
+        caseIssues,
+      }, { phase: 'running_preflight', message: `Running ${hashedPlans.length - preservedPlans.length} prepared test${hashedPlans.length - preservedPlans.length === 1 ? '' : 's'} in the reset sandbox.` });
 
-      const caseResults = [];
-      const selectorCorrections = [];
-      const excludedDefects = [];
-      for (let index = 0; index < hashedPlans.length; index += 1) {
+      const caseResults = [...preparationResults];
+      const selectorCorrections = [...preservedCorrections];
+      const excludedDefects = preserve
+        ? (intake.preflight?.excludedDefects || []).filter(item => !targetIds.has(String(item.caseId)))
+        : [];
+      const plansToRun = hashedPlans.filter(plan => targetIds.has(String(plan.draftCaseId || plan.scenario)));
+      for (let index = 0; index < plansToRun.length; index += 1) {
         intake = repository.getIntake(appId, intakeId);
-        const plan = hashedPlans[index];
+        const plan = plansToRun[index];
         const caseId = String(plan.draftCaseId || plan.scenario);
         const testCase = selectedCases.find(candidate => candidate.id === caseId);
         if (!testCase) {
-          return block(appId, intakeId, {
+          const issue = {
+            id: crypto.randomUUID(),
             caseId,
+            caseTitle: caseId,
             type: 'preparation_error',
+            status: 'unresolved',
+            attempts: 1,
+            availableActions: ['review_manually'],
             error: 'A compiled plan no longer matches the current proposal.',
-          }, 'Sandbox preflight stopped because the proposal changed.');
+          };
+          caseIssues.push(issue);
+          continue;
         }
         update(appId, intakeId, {
           status: 'running',
-          completedCases: index,
+          completedCases: caseResults.filter(result => result.status === 'passed').length,
           currentCaseId: caseId,
           caseResults,
-        }, { phase: 'running_preflight', message: `Checking ${index + 1} of ${hashedPlans.length}: ${testCase.title}` });
-        const outcome = await executeCase(appId, intakeId, adapter, testCase, plan);
-        if (outcome.status === 'blocked') {
-          return block(appId, intakeId, outcome.issue, `${testCase.title} could not pass sandbox preflight.`);
+          caseIssues,
+        }, { phase: 'running_preflight', message: `Checking ${index + 1} of ${plansToRun.length}: ${testCase.title}` });
+        let outcome;
+        try {
+          outcome = await executeCase(appId, intakeId, adapter, testCase, plan);
+        } catch (error) {
+          outcome = {
+            status: 'blocked',
+            issue: {
+              id: crypto.randomUUID(),
+              caseId,
+              caseTitle: testCase.title,
+              type: 'environment_error',
+              status: 'unresolved',
+              attempts: Number(previousIssues.get(caseId)?.attempts || 0) + 1,
+              failedStep: null,
+              failedIndex: -1,
+              error: error.message,
+              evidence: null,
+              availableActions: ['review_manually'],
+            },
+          };
         }
-        if (outcome.status === 'excluded') {
-          excludedDefects.push(outcome.issue);
+        const existingResultIndex = caseResults.findIndex(result => String(result.caseId) === caseId);
+        if (existingResultIndex >= 0) caseResults.splice(existingResultIndex, 1);
+        if (outcome.status === 'blocked') {
+          caseIssues.push(outcome.issue);
           caseResults.push({
             caseId,
             title: testCase.title,
-            status: 'excluded',
+            status: 'failed',
             repaired: false,
-            defect: outcome.issue,
+            issue: outcome.issue,
+            planHash: plan.planHash,
+          });
+          continue;
+        }
+        if (outcome.status === 'excluded') {
+          excludedDefects.push(outcome.issue);
+          caseIssues.push(outcome.issue);
+          caseResults.push({
+            caseId,
+            title: testCase.title,
+            status: 'failed',
+            repaired: false,
+            issue: outcome.issue,
             planHash: plan.planHash,
           });
           update(appId, intakeId, {
@@ -328,10 +469,12 @@ export function createIntakePreflightService({
             caseResults,
             selectorCorrections,
             excludedDefects,
+            caseIssues,
           });
           continue;
         }
-        hashedPlans[index] = {
+        const planIndex = hashedPlans.findIndex(candidate => String(candidate.draftCaseId || candidate.scenario) === caseId);
+        hashedPlans[planIndex] = {
           ...outcome.plan,
           planHash: planHash(outcome.plan, { intake, testCase }),
         };
@@ -342,7 +485,7 @@ export function createIntakePreflightService({
           repaired: outcome.repaired,
           durationMs: outcome.execution.durationMs || null,
           evidence: outcome.execution.evidence || null,
-          planHash: hashedPlans[index].planHash,
+          planHash: hashedPlans[planIndex].planHash,
         });
         if (outcome.repaired) {
           selectorCorrections.push({
@@ -362,15 +505,36 @@ export function createIntakePreflightService({
           caseResults,
           selectorCorrections,
           excludedDefects,
+          caseIssues,
         });
       }
 
       const includedCaseIds = caseResults
         .filter(result => result.status === 'passed')
         .map(result => result.caseId);
-      repository.updateIntake(appId, intakeId, {
-        selectedCaseIds: includedCaseIds,
-      }, { allowTerminal: true });
+      const unresolvedIssues = caseIssues.filter(issue => issue.status !== 'resolved');
+      if (unresolvedIssues.length) {
+        const needsReview = update(appId, intakeId, {
+          status: 'needs_review',
+          preparedPlans: hashedPlans,
+          completedCases: includedCaseIds.length,
+          currentCaseId: null,
+          caseResults,
+          selectorCorrections,
+          excludedDefects,
+          caseIssues,
+          blockedIssue: unresolvedIssues[0],
+        }, {
+          phase: 'preflight_needs_review',
+          message: `${unresolvedIssues.length} test case${unresolvedIssues.length === 1 ? '' : 's'} need QA review. Passed cases were preserved.`,
+        });
+        repository.addIntakeMilestone(appId, intakeId, 'Sandbox validation preserved passed cases and identified targeted issues for QA review.', {
+          kind: 'preflight',
+          passedCases: includedCaseIds.length,
+          caseIssues: unresolvedIssues,
+        });
+        return needsReview;
+      }
       const completed = update(appId, intakeId, {
         status: 'passed',
         preparedPlans: hashedPlans,
@@ -379,6 +543,7 @@ export function createIntakePreflightService({
         caseResults,
         selectorCorrections,
         excludedDefects,
+        caseIssues,
         blockedIssue: null,
         completedAt: now(),
       }, { phase: 'preflight_passed', message: 'Validation complete. Review corrections and possible defects before creating the test plan.' });
@@ -450,6 +615,7 @@ export function createIntakePreflightService({
         preparedPlans: [],
         selectorCorrections: [],
         excludedDefects: [],
+        caseIssues: [],
         blockedIssue: null,
         activity: { phase: 'queued', message: 'Sandbox preflight is queued.', at: now() },
         startedAt: now(),
@@ -463,13 +629,33 @@ export function createIntakePreflightService({
 
   function retry(appId, intakeId, input = {}, runtime = {}) {
     const intake = repository.getIntake(appId, intakeId);
-    if (!intake?.preflight || intake.preflight.status !== 'blocked') {
+    if (!intake?.preflight || !['blocked', 'needs_review'].includes(intake.preflight.status)) {
       throw new Error('Sandbox preflight is not waiting for a retry.');
     }
     return start(appId, intakeId, {
       analysisId: input.analysisId || intake.analysis.id,
       proposalRevision: input.proposalRevision ?? intake.proposalRevision,
     }, runtime);
+  }
+
+  function retryCase(appId, intakeId, input = {}, runtime = {}) {
+    const intake = repository.getIntake(appId, intakeId);
+    if (!intake?.preflight || !['blocked', 'needs_review'].includes(intake.preflight.status)) {
+      throw new Error('Sandbox preflight is not waiting for a targeted retry.');
+    }
+    if (input.preflightId !== intake.preflight.id) throw new Error('This preflight result is stale.');
+    if (input.analysisId !== intake.analysis?.id) throw new Error('The source analysis changed before retry.');
+    if (Number(input.proposalRevision) !== intake.proposalRevision) throw new Error('The proposed cases changed before retry.');
+    const caseId = String(input.caseId || '');
+    const issue = intake.preflight.caseIssues.find(candidate => String(candidate.caseId) === caseId
+      && candidate.status !== 'resolved');
+    if (!issue) throw new Error('This test case no longer has an unresolved preflight issue.');
+    if (['functional_defect', 'unknown'].includes(issue.type)) {
+      throw new Error('This test case requires a QA decision and cannot be retried as an automation correction.');
+    }
+    if (!intake.selectedCaseIds.includes(caseId)) throw new Error('This test case is no longer selected.');
+    launch(appId, intakeId, { ...runtime, targetCaseId: caseId });
+    return repository.getIntake(appId, intakeId);
   }
 
   function isRunning(appId, intakeId) {
@@ -480,5 +666,5 @@ export function createIntakePreflightService({
     return jobs.get(jobKey(appId, intakeId)) || repository.getIntake(appId, intakeId);
   }
 
-  return { isRunning, retry, start, waitForIdle };
+  return { isRunning, retry, retryCase, start, waitForIdle };
 }
