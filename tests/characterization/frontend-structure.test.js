@@ -5,7 +5,7 @@ import fs from 'fs';
 test('frontend shell loads extracted native modules and stylesheet', () => {
   const html = fs.readFileSync('public/index.html', 'utf8');
   assert.match(html, /assets\/styles\/app\.css/);
-  assert.match(html, /type="module" src="\/assets\/js\/app\.js"/);
+  assert.match(html, /type="module" src="\/assets\/js\/app\.js(?:\?[^\"]+)?"/);
   assert.match(html, /id="sidebar"/);
   assert.match(html, /id="main-workspace"/);
   assert.match(html, /id="assistant-panel"/);

@@ -101,6 +101,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     changedDraftCaseIds: new Set(),
     caseHighlightTimer: null,
     intakeApprovalPending: false,
+    pendingIntakeDecision: null,
   };
 
   const base = () => `/api/apps/${encodeURIComponent(state.appId)}/ui-testing`;
@@ -117,6 +118,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       state.activeSession = null;
       state.designIntake = null;
       state.designIntakeMode = false;
+      state.pendingIntakeDecision = null;
       state.activeSessionStage = 'context';
       state.sessionPlan = null;
       state.sessionRun = null;
@@ -941,6 +943,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     state.designIntake = intake;
     state.designIntakeMode = true;
     state.intakeApprovalPending = false;
+    state.pendingIntakeDecision = null;
     onNavigate('sessions');
     renderSessions();
     renderSessionDetail();
@@ -986,6 +989,72 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     await request(`${base()}/test-cases/${encodeURIComponent(testCaseId)}/heal-approval`, { method: 'POST' });
     await refresh(state.appId);
     toast('Healed steps approved. The current version is Verified.');
+  }
+
+  function collectEditableIntakeProposal(workflow) {
+    const cards = [...(workflow?.querySelectorAll('[data-design-intake-proposal-case]') || [])];
+    if (!cards.length) throw new Error('The editable test proposal is unavailable.');
+    return cards.map((card, index) => {
+      const expectedResults = String(card.querySelector('[data-intake-proposal-field="expectedResults"]')?.value || '')
+        .split('\n').map(value => value.trim()).filter(Boolean);
+      const testCase = {
+        id: card.dataset.designIntakeProposalCase,
+        selected: !!card.querySelector('[data-intake-proposal-selected]')?.checked,
+        title: card.querySelector('[data-intake-proposal-field="title"]')?.value.trim() || '',
+        priority: card.querySelector('[data-intake-proposal-field="priority"]')?.value || '',
+        objective: card.querySelector('[data-intake-proposal-field="objective"]')?.value.trim() || '',
+        expectedResults,
+      };
+      if (!testCase.title || !testCase.objective || !testCase.expectedResults.length) {
+        throw new Error(`Case ${index + 1} needs a title, description, and expected result.`);
+      }
+      return testCase;
+    });
+  }
+
+  function intakeProposalChanged(cases) {
+    const selected = new Set(state.designIntake?.selectedCaseIds || []);
+    return cases.some(candidate => {
+      const current = state.designIntake?.proposedCases?.find(testCase => testCase.id === candidate.id);
+      return !current
+        || current.title !== candidate.title
+        || current.priority !== candidate.priority
+        || current.objective !== candidate.objective
+        || JSON.stringify(current.expectedResults || []) !== JSON.stringify(candidate.expectedResults)
+        || selected.has(candidate.id) !== candidate.selected;
+    });
+  }
+
+  function sendIntakeProposalDecision(button, decision) {
+    if (state.intakeApprovalPending || state.pendingIntakeDecision) return;
+    const workflow = button.closest('[data-design-intake-workflow]');
+    const cases = collectEditableIntakeProposal(workflow);
+    const selectedCaseIds = cases.filter(testCase => testCase.selected).map(testCase => testCase.id);
+    if (decision === 'approve' && !selectedCaseIds.length) throw new Error('Approve at least one proposed test case.');
+    state.intakeApprovalPending = true;
+    workflow?.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
+    if (intakeProposalChanged(cases)) {
+      state.pendingIntakeDecision = {
+        intakeId: state.designIntake.id,
+        analysisId: state.designIntake.analysis?.id,
+        proposalRevision: state.designIntake.proposalRevision,
+        decision,
+      };
+      sendCommand('update_design_intake_cases', {
+        intakeId: state.designIntake.id,
+        analysisId: state.designIntake.analysis?.id,
+        proposalRevision: state.designIntake.proposalRevision,
+        cases,
+      });
+      return;
+    }
+    sendCommand('confirm_design_intake_cases', {
+      intakeId: state.designIntake.id,
+      analysisId: state.designIntake.analysis?.id,
+      proposalRevision: state.designIntake.proposalRevision,
+      action: decision,
+      caseIds: selectedCaseIds,
+    });
   }
 
   async function handleAction(button) {
@@ -1134,43 +1203,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           cases,
         });
       }
-      else if (action === 'review-design-intake-cases') {
-        const workflow = button.closest('[data-design-intake-workflow]');
-        const review = workflow?.querySelector('[data-intake-case-review]');
-        const scroller = workflow?.querySelector('[data-intake-case-review-scroll]');
-        const confirm = workflow?.querySelector('[data-ui-action="confirm-reviewed-design-intake-cases"]');
-        if (!review || !scroller || !confirm) return;
-        review.hidden = false;
-        button.hidden = true;
-        const updateConfirmation = () => {
-          const reachedEnd = scroller.scrollHeight <= scroller.clientHeight + 2
-            || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
-          confirm.disabled = !reachedEnd;
-        };
-        scroller.addEventListener('scroll', updateConfirmation, { passive: true });
-        requestAnimationFrame(() => {
-          updateConfirmation();
-          review.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        });
-      }
-      else if (action === 'confirm-design-intake-cases' || action === 'confirm-reviewed-design-intake-cases') {
-        button.disabled = true;
-        const decision = action === 'confirm-reviewed-design-intake-cases'
-          ? 'approve'
-          : button.dataset.decision;
-        const workflow = button.closest('[data-design-intake-workflow]');
-        const proposalInputs = [...(workflow?.querySelectorAll('[data-intake-proposal-selected]') || [])];
-        const selectedCaseIds = proposalInputs.filter(input => input.checked)
-          .map(input => input.closest('[data-design-intake-proposal-case]')?.dataset.designIntakeProposalCase)
-          .filter(Boolean);
-        sendCommand('confirm_design_intake_cases', {
-          intakeId: state.designIntake?.id,
-          analysisId: state.designIntake?.analysis?.id,
-          proposalRevision: state.designIntake?.proposalRevision,
-          action: decision,
-          caseIds: proposalInputs.length ? selectedCaseIds : state.designIntake?.selectedCaseIds || [],
-        });
-      }
+      else if (action === 'confirm-design-intake-cases') sendIntakeProposalDecision(button, button.dataset.decision);
       else if (action === 'approve-design-intake') {
         button.disabled = true;
         button.textContent = 'Starting certification...';
@@ -1299,14 +1332,9 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       const workflow = event.target.closest('[data-design-intake-workflow]');
       const selectedCount = workflow?.querySelectorAll('[data-intake-proposal-selected]:checked').length || 0;
       const approve = workflow?.querySelector('[data-ui-action="confirm-design-intake-cases"][data-decision="approve"]');
-      const reviewed = workflow?.querySelector('[data-ui-action="confirm-reviewed-design-intake-cases"]');
       if (approve) {
         approve.disabled = selectedCount === 0;
         approve.textContent = `Approve selected (${selectedCount})`;
-      }
-      if (reviewed && !reviewed.disabled) {
-        reviewed.disabled = selectedCount === 0;
-        reviewed.textContent = `Confirm reviewed cases (${selectedCount})`;
       }
     }
   });
@@ -1474,7 +1502,23 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     if (type === 'design_intake_state') {
       state.designIntake = data;
-      state.intakeApprovalPending = [
+      const pendingDecision = state.pendingIntakeDecision;
+      const shouldContinueDecision = pendingDecision
+        && data.id === pendingDecision.intakeId
+        && data.analysis?.id === pendingDecision.analysisId
+        && Number(data.proposalRevision) > Number(pendingDecision.proposalRevision)
+        && data.status === 'waiting_for_confirmation';
+      if (shouldContinueDecision) {
+        state.pendingIntakeDecision = null;
+        sendCommand('confirm_design_intake_cases', {
+          intakeId: data.id,
+          analysisId: data.analysis.id,
+          proposalRevision: data.proposalRevision,
+          action: pendingDecision.decision,
+          caseIds: data.selectedCaseIds || [],
+        });
+      }
+      state.intakeApprovalPending = shouldContinueDecision || [
         'certifying',
         'awaiting_repair_review',
         'converting',
@@ -1572,7 +1616,11 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return true;
     }
     if (type === 'ui_testing_error') {
-      if (String(data?.area || '').startsWith('design_intake')) state.intakeApprovalPending = false;
+      if (String(data?.area || '').startsWith('design_intake')) {
+        state.intakeApprovalPending = false;
+        state.pendingIntakeDecision = null;
+        if (state.designIntake) onDesignIntake(state.designIntake, { passive: true });
+      }
       toast(data?.message || 'UI testing operation failed.');
       if (state.activePlan && data?.area === 'plan_preparation') {
         state.activePlan.preparationStatus = 'failed';

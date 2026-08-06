@@ -85,18 +85,119 @@ function concise(value, maxLength = 180) {
   return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
+function sentence(value) {
+  const text = concise(value, 260).replace(/[.!?]+$/, '');
+  return text ? `${text}.` : '';
+}
+
+function naturalList(values) {
+  const items = values.map(value => String(value || '').trim()).filter(Boolean);
+  if (items.length < 2) return items[0] || '';
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
+}
+
+function requirementGroupsFromAnalysis(analysis) {
+  return functionalRequirementGroups(analysis);
+}
+
+function requirementGuardrail(group) {
+  const title = String(group.title || '').toLowerCase();
+  if (/required/.test(title)) return 'empty';
+  if (/format|invalid/.test(title)) return 'invalid';
+  if (/existing/.test(title)) return 'existing-member';
+  if (/duplicate/.test(title)) return 'duplicate';
+  return null;
+}
+
 function featureUnderstanding(owner, analysis) {
   const feature = concise(owner.featureTarget?.name || owner.title || 'This feature', 80)
     .replace(/[.!?]+$/, '');
   let behavior = concise(owner.goal || '', 150)
     .replace(/^(?:test|verify|validate|ensure|confirm|check)\s+/i, '')
     .replace(/[.!?]+$/, '');
-  if (/^(?:the )?documented\b|^requirements?\b/i.test(behavior)) {
-    const fact = (analysis?.facts || []).find(candidate => candidate.kind === 'requirement');
-    if (fact) return `${feature} provides this user-facing behavior: ${String(fact.text || '').replace(/[.!?]+$/, '')}.`;
+  const groups = requirementGroupsFromAnalysis(analysis || {});
+  if (!groups.length) {
+    if (!behavior) return `${feature} provides the user behavior defined in the supplied requirements.`;
+    return `${feature} enables users to ${behavior.charAt(0).toLowerCase()}${behavior.slice(1)}.`;
   }
-  if (!behavior) return `${feature} provides the user behavior defined in the supplied requirements.`;
-  return `${feature} enables users to ${behavior.charAt(0).toLowerCase()}${behavior.slice(1)}.`;
+
+  const openGroup = groups.find(group => /^open\b/i.test(group.title));
+  const primaryGroup = groups.find(group => /\b(?:send|create|add|submit|save)\b.*\b(?:valid|success)/i.test(group.title))
+    || groups.find(group => /\b(?:send|create|add|submit|save)\b/i.test(group.title))
+    || groups.reduce((best, group) => group.facts.length > (best?.facts.length || 0) ? group : best, null);
+  const facts = groups.flatMap(group => group.facts).map(fact => String(fact.text || ''));
+  const roleFact = facts.find(fact => /available role choices/i.test(fact));
+  const roles = roleFact?.match(/^(.+?)\s+are available role choices/i)?.[1]
+    ?.replace(/,?\s+and\s+/i, ', ')
+    .split(',')
+    .map(value => value.trim())
+    .filter(Boolean) || [];
+  const pendingFact = facts.find(fact => /\bPending status\b/i.test(fact));
+  const firstActions = [];
+  if (openGroup) firstActions.push(`open ${openGroup.title.replace(/^open\s+/i, '').toLowerCase()}`);
+  if (primaryGroup) {
+    const emailFact = primaryGroup.facts.map(fact => String(fact.text || ''))
+      .find(text => /email/i.test(text));
+    firstActions.push(emailFact ? 'invite members by work email' : primaryGroup.title.toLowerCase());
+  }
+  if (roles.length) firstActions.push(`assign ${naturalList(roles)} roles`);
+  if (pendingFact) firstActions.push('track invitations with Pending status');
+  const guardrails = groups.map(requirementGuardrail).filter(Boolean);
+  if (guardrails.length) {
+    firstActions.push(`reject ${naturalList([...new Set(guardrails)])} submissions`);
+  }
+  const actor = /invitation/i.test(feature) ? 'workspace admins' : 'users';
+  return sentence(`${feature} lets ${actor} ${naturalList([...new Set(firstActions)])}`);
+}
+
+function sourceRequirementCount(source) {
+  const groups = new Set();
+  for (const fact of source.facts || []) {
+    if (fact.kind !== 'requirement') continue;
+    const match = String(fact.section || '').match(/(?:^| > )(R\d+)\s*-\s*[^>]+$/i);
+    if (match) groups.add(match[1].toUpperCase());
+  }
+  return groups.size || (source.acceptanceCriteria || []).length;
+}
+
+function sourceReadingSummary(analysis) {
+  const requirementSources = (analysis.sourceSummaries || []).filter(source => sourceRequirementCount(source));
+  const dataSources = (analysis.sourceSummaries || []).filter(source => source.kind === 'csv' && Number(source.rowCount));
+  const requirementCount = requirementSources.reduce((total, source) => total + sourceRequirementCount(source), 0);
+  const rowCount = dataSources.reduce((total, source) => total + (Number(source.rowCount) || 0), 0);
+  const columns = [...new Set(dataSources.flatMap(source => source.columns || []))];
+  const rowFacts = dataSources.flatMap(source => source.facts || []).filter(fact => fact.kind === 'test_data');
+  const values = rowFacts.flatMap(fact => Object.values(fact.row || {})).map(value => String(value || '').toLowerCase());
+  const patterns = [];
+  if (values.some(value => /valid/.test(value))) patterns.push('valid invitations');
+  if (values.some(value => /empty/.test(value))) patterns.push('empty emails');
+  if (values.some(value => /invalid/.test(value))) patterns.push('invalid formats');
+  if (values.some(value => /existing/.test(value))) patterns.push('existing members');
+  const roles = ['Viewer', 'Editor', 'Admin'].filter(role => values.some(value => value === role.toLowerCase()));
+  if (roles.length) patterns.push(`${naturalList(roles)} roles`);
+
+  const clauses = [];
+  if (requirementCount) clauses.push(`${requirementCount} acceptance ${requirementCount === 1 ? 'criterion' : 'criteria'} from your requirements`);
+  if (rowCount) {
+    clauses.push(`${rowCount} test-data ${rowCount === 1 ? 'row' : 'rows'}${columns.length ? ` across ${columns.length} columns` : ''}${patterns.length ? ` covering ${naturalList(patterns)}` : ''}`);
+  }
+  if (!clauses.length) return 'I read the behavior and expected outcomes you provided in the conversation.';
+  return sentence(`I read ${naturalList(clauses)}`);
+}
+
+function clarificationSummary(analysis) {
+  const gaps = (analysis.gaps || []).filter(gap => gap.blocking && !gap.selectedOptionId);
+  if (!gaps.length) return '';
+  return `Before I generate the cases, I need ${gaps.length === 1 ? 'one thing' : `${gaps.length} things`}:\n${gaps.map(gap => `→ ${gap.question || gap.statement}`).join('\n')}`;
+}
+
+function normalizeFeatureSummary(value) {
+  const text = concise(value, 220);
+  if (!text || /\b(?:AEGIS|session|test design|test cases?|create a test)\b/i.test(text)) return null;
+  const sentences = text.match(/[^.!?]+[.!?]?/g)?.map(item => item.trim()).filter(Boolean) || [];
+  if (sentences.length !== 1 || wordCount(sentences[0]) > 45) return null;
+  return sentences[0];
 }
 
 function sourceLabelsForEvidence(evidenceIds, sourceSummaries) {
@@ -113,54 +214,31 @@ function sourceLabelsForEvidence(evidenceIds, sourceSummaries) {
 }
 
 function buildUnderstandingSummary(owner, analysis) {
-  const { sourceSummaries = [], facts = [], conflicts = [] } = analysis;
-  const bullets = [];
-  const sourceNames = sourceSummaries.map(source => source.name || 'Session description');
-  const requirementFacts = facts.filter(fact => fact.kind === 'requirement');
-  const routes = [...new Set(sourceSummaries.flatMap(source => source.routes || []))];
-  const selectors = [...new Set(sourceSummaries.flatMap(source => source.selectors || []))];
-  const rowCount = sourceSummaries.reduce((total, source) => total + (Number(source.rowCount) || 0), 0);
-  const columns = [...new Set(sourceSummaries.flatMap(source => source.columns || []))];
-
-  bullets.push({
-    text: `Feature: ${concise(owner.title || owner.featureTarget?.name || 'New feature', 100)}.`,
-    sources: ['QA description'],
-  });
-  bullets.push({
-    text: `Testing goal: ${concise(owner.goal, 200)}`,
-    sources: ['QA description'],
-  });
-  if (requirementFacts.length) {
+  const sourceSummaries = analysis.sourceSummaries || [];
+  const bullets = [{
+    text: featureUnderstanding(owner, analysis),
+    sources: sourceSummaries.map(source => source.name || 'QA description'),
+  }];
+  for (const source of sourceSummaries) {
     bullets.push({
-      text: `${requirementFacts.length} explicit requirement${requirementFacts.length === 1 ? '' : 's'} found, including: ${concise(requirementFacts.slice(0, 2).map(fact => fact.text).join(' '), 220)}`,
-      sources: sourceLabelsForEvidence(requirementFacts.slice(0, 2).map(fact => fact.id), sourceSummaries),
+      text: `${source.name || 'Session description'} supplied ${intakeSourceExtractionLabel(source)}.`,
+      sources: [source.name || 'QA description'],
     });
   }
-  if (routes.length) {
+  const firstCoverage = buildCoverageIntent(analysis)[0];
+  if (firstCoverage) {
     bullets.push({
-      text: `Application area: ${routes.slice(0, 4).join(', ')}.`,
-      sources: sourceSummaries.filter(source => source.routes?.length).map(source => source.name),
+      text: firstCoverage.text,
+      sources: sourceLabelsForEvidence(firstCoverage.evidenceIds, sourceSummaries),
     });
   }
-  if (rowCount) {
+  const unresolved = (analysis.gaps || []).filter(gap => gap.blocking && !gap.selectedOptionId);
+  if (unresolved.length) {
     bullets.push({
-      text: `${rowCount} test-data row${rowCount === 1 ? '' : 's'} found${columns.length ? ` across ${columns.slice(0, 6).join(', ')}` : ''}.`,
-      sources: sourceSummaries.filter(source => Number(source.rowCount)).map(source => source.name),
+      text: `${unresolved.length === 1 ? 'One detail needs' : `${unresolved.length} details need`} QA input before reliable cases can be generated: ${naturalList(unresolved.map(gap => gap.question || gap.statement))}.`,
+      sources: sourceLabelsForEvidence(unresolved.flatMap(gap => gap.evidenceIds || []), sourceSummaries),
     });
   }
-  if (selectors.length) {
-    bullets.push({
-      text: `${selectors.length} documented UI selector${selectors.length === 1 ? '' : 's'} can ground browser preparation.`,
-      sources: sourceSummaries.filter(source => source.selectors?.length).map(source => source.name),
-    });
-  }
-  if (conflicts.length) {
-    bullets.push({
-      text: `${conflicts.length} deterministic source conflict${conflicts.length === 1 ? '' : 's'} requires clarification.`,
-      sources: sourceNames,
-    });
-  }
-
   return bullets.slice(0, 6).map(bullet => ({
     ...bullet,
     sources: [...new Set((bullet.sources || []).filter(Boolean))],
@@ -169,7 +247,7 @@ function buildUnderstandingSummary(owner, analysis) {
 
 function intakeSourceExtractionLabel(source) {
   if (source.kind === 'csv') return `${Number(source.rowCount) || 0} complete test-data rows`;
-  const requirements = (source.acceptanceCriteria || []).length;
+  const requirements = sourceRequirementCount(source);
   if (requirements) return `${requirements} requirement${requirements === 1 ? '' : 's'} and supporting structure`;
   if (source.fields?.length) return `${source.fields.length} structured fields`;
   return 'structured context and supporting details';
@@ -177,16 +255,29 @@ function intakeSourceExtractionLabel(source) {
 
 function buildCoverageIntent(analysis) {
   const groups = functionalRequirementGroups(analysis);
-  const requirementFacts = (analysis.facts || []).filter(fact => fact.kind === 'requirement');
+  const actionForGroup = group => {
+    const title = String(group.title || '').trim();
+    if (/^open\b/i.test(title)) return sentence(title);
+    const required = title.match(/^(.+?)\s+is required$/i);
+    if (required) return sentence(`Submit an empty ${required[1]}`);
+    const format = title.match(/^(.+?)\s+format$/i);
+    if (format) return sentence(`Submit an invalid ${format[1]}`);
+    if (/existing.*protection/i.test(title)) return 'Submit an existing-member email.';
+    if (/^send\b/i.test(title)) return sentence(title);
+    if (/prevent duplicate/i.test(title)) return 'Repeat a pending invitation.';
+    if (/message replacement/i.test(title)) return 'Replace previous feedback with the next submission result.';
+    return sentence(`Test ${title.toLowerCase()}`);
+  };
   const intent = groups.map(group => ({
-    text: concise(`Verify ${group.title.toLowerCase()} by performing the documented user action and confirming ${group.facts[0].text.replace(/[.!?]+$/, '')}.`, 180),
+    text: actionForGroup(group),
     evidenceIds: [...group.evidenceIds],
   }));
+  const requirementFacts = (analysis.facts || []).filter(fact => fact.kind === 'requirement');
   for (const fact of requirementFacts) {
     if (intent.length >= 7) break;
     if (intent.some(item => item.evidenceIds.includes(fact.id))) continue;
     intent.push({
-      text: concise(`Verify the user action produces this outcome: ${fact.text.replace(/[.!?]+$/, '')}.`, 180),
+      text: sentence(`Test ${fact.text.replace(/[.!?]+$/, '').replace(/^(?:the|a|an)\s+/i, '')}`),
       evidenceIds: [fact.id],
     });
   }
@@ -292,6 +383,36 @@ function normalizeCases(cases, availableEvidenceIds = new Set()) {
   }
   if (!normalizedCases.length) throw new Error('No unique grounded test cases were returned.');
   return normalizedCases;
+}
+
+function normalizeEditedCases(cases, existingCases) {
+  if (!Array.isArray(cases) || !cases.length) throw new Error('At least one test case is required.');
+  const existingById = new Map(existingCases.map(testCase => [String(testCase.id), testCase]));
+  const seen = new Set();
+  return cases.map((testCase, index) => {
+    const id = String(testCase.id || '');
+    const existing = existingById.get(id);
+    const title = String(testCase.title || '').trim();
+    const objective = String(testCase.objective || '').trim();
+    const expectedResults = Array.isArray(testCase.expectedResults)
+      ? testCase.expectedResults.map(String).map(value => value.trim()).filter(Boolean)
+      : [];
+    const priority = String(testCase.priority || '').toLowerCase();
+    if (!existing || seen.has(id)) throw new Error(`Test case ${index + 1} is stale or duplicated.`);
+    if (!title || !objective || !expectedResults.length) {
+      throw new Error(`Test case ${index + 1} requires a title, description, and observable expected result.`);
+    }
+    if (!PRIORITIES.includes(priority)) throw new Error(`Test case ${index + 1} has invalid risk "${testCase.priority || ''}".`);
+    seen.add(id);
+    return {
+      ...existing,
+      title,
+      objective,
+      expectedResults,
+      priority,
+      selected: testCase.selected !== false,
+    };
+  });
 }
 
 function tokenize(value) {
@@ -672,16 +793,23 @@ export function createFeatureSessionService({
       .find(message => message.kind === 'source_summary' && message.structured?.analysisId === analysis.id);
     if (existing) return repository.getIntake(appId, owner.id);
     const documentsOnly = currentIntake?.reconnaissance?.status === 'documents_only';
+    const understood = analysis.featureSummary || featureUnderstanding(owner, analysis);
+    const read = sourceReadingSummary(analysis);
+    const needs = clarificationSummary(analysis);
+    const browserNote = documentsOnly ? 'Browser context is unavailable, so I used the documents only.' : '';
+    const text = [understood, [read, browserNote].filter(Boolean).join(' '), needs].filter(Boolean).join('\n\n');
     return repository.addIntakeConversation(appId, owner.id, 'agent', {
       kind: 'source_summary',
-      text: `${featureUnderstanding(owner, analysis)}${documentsOnly ? ' Browser context unavailable - using documents only.' : ''}`,
+      text,
       structured: {
         analysisId: analysis.id,
-        understood: featureUnderstanding(owner, analysis),
+        understood,
+        read,
+        needs,
         found: analysis.sourceSummaries.map(source => ({
           name: source.name || 'Session description',
           extracted: intakeSourceExtractionLabel(source),
-          requirementCount: (source.acceptanceCriteria || []).length,
+          requirementCount: sourceRequirementCount(source),
           rowCount: Number(source.rowCount) || 0,
           columns: Array.isArray(source.columns) ? source.columns : [],
         })),
@@ -697,25 +825,6 @@ export function createFeatureSessionService({
         conflictCount: analysis.conflicts.length,
         browserContextAvailable: currentIntake?.reconnaissance?.status === 'ready',
         browserContextNote: documentsOnly ? 'Browser context unavailable — using documents only' : null,
-      },
-    });
-  }
-
-  function appendGapRationaleMessage(appId, ownerId, analysis, gap) {
-    if (!gap) return repository.getIntake(appId, ownerId);
-    const existing = (repository.getIntake(appId, ownerId)?.conversation || [])
-      .find(message => message.kind === 'gap_rationale'
-        && message.structured?.analysisId === analysis.id
-        && message.structured?.gapId === gap.id);
-    if (existing) return repository.getIntake(appId, ownerId);
-    return repository.addIntakeConversation(appId, ownerId, 'agent', {
-      kind: 'gap_rationale',
-      text: `I need to clarify one requirement before generating a reliable test. ${concise(gap.impact, 180)} I will not assume the missing behavior.`,
-      structured: {
-        analysisId: analysis.id,
-        gapId: gap.id,
-        classification: gap.classification,
-        evidenceIds: gap.evidenceIds,
       },
     });
   }
@@ -769,7 +878,7 @@ export function createFeatureSessionService({
     if (kind === 'intake') {
       const unresolvedGap = analysis.gaps.find(gap => gap.blocking && !gap.selectedOptionId);
       return unresolvedGap
-        ? appendGapRationaleMessage(appId, ownerId, analysis, unresolvedGap)
+        ? repository.getIntake(appId, ownerId)
         : appendProposalSummaryMessage(appId, ownerId, analysis, cases);
     }
     const sourceCount = analysis.sourceSummaries.length;
@@ -1166,8 +1275,12 @@ ${reconnaissance
 Rules:
 - Do not generate test cases.
 - Do not invent expected behavior.
+- Describe the complete user-facing feature behavior in one conversational sentence of at most 45 words. Do not mention AEGIS, analysis, sessions, or test design.
 - A blocking gap prevents reliable expected results.
 - An advisory gap may be excluded while confirmed behavior is tested.
+- Ask a question only when an explicit source requirement cannot be tested without the answer.
+- Do not ask about unspecified presentation or post-action details such as row order, sorting, message placement, or form reset. Exclude those details from coverage instead.
+- A gap must clarify an existing source requirement. It must not introduce a new assertion or ask QA to make an unrelated product decision.
 - Each gap must offer at least two concrete, mutually distinct resolutions.
 - Option labels must describe the actual resolution, not yes/no and not "tell us more".
 - Each gap must reference one or more valid evidence IDs.
@@ -1177,6 +1290,7 @@ Rules:
 
 Return only JSON:
 {
+  "featureSummary": "A concise, source-grounded description of what the feature lets the user do",
   "gaps": [{
     "id": "stable_gap_id",
     "question": "One direct question about the missing decision",
@@ -1194,15 +1308,20 @@ Return only JSON:
 }`;
 
     try {
-      const gaps = await generatedJson(generate, prompt, parsed => normalizeGaps(
-        parsed,
-        new Set(facts.map(fact => fact.id)),
-        new Set(conflicts.map(conflict => conflict.id)),
-        kind === 'intake' ? Infinity : 8,
-      ));
+      const generatedAnalysis = await generatedJson(generate, prompt, parsed => ({
+        gaps: normalizeGaps(
+          parsed,
+          new Set(facts.map(fact => fact.id)),
+          new Set(conflicts.map(conflict => conflict.id)),
+          kind === 'intake' ? Infinity : 8,
+        ),
+        featureSummary: normalizeFeatureSummary(parsed.featureSummary),
+      }));
+      const gaps = generatedAnalysis.gaps;
       const awaiting = gaps.some(gap => gap.blocking);
       const analysis = {
         ...baseAnalysis,
+        featureSummary: generatedAnalysis.featureSummary || featureUnderstanding(owner, baseAnalysis),
         status: awaiting ? 'awaiting_gap_resolution' : 'generating_cases',
         gaps,
         analyzedAt: new Date().toISOString(),
@@ -1343,9 +1462,7 @@ Return only JSON:
         remainingCount,
       },
     });
-    if (unresolved) {
-      return appendGapRationaleMessage(appId, intakeId, updatedAnalysis, unresolved);
-    }
+    if (unresolved) return repository.getIntake(appId, intakeId);
     emitIntakeActivity(appId, intakeId, 'generating_cases', 'Generating test cases');
     try {
       return await generateCases(appId, intake, updatedAnalysis, 'intake');
@@ -1494,19 +1611,7 @@ Return only JSON:
     if (input.analysisId !== intake.analysis.id || Number(input.proposalRevision) !== intake.proposalRevision) {
       throw new Error('The proposed cases changed. Review the latest revision.');
     }
-    const normalized = normalizeCases(input.cases).map((testCase, index) => {
-      const existing = intake.proposedCases.find(candidate => candidate.id === testCase.id) || {};
-      return {
-        ...existing,
-        ...testCase,
-        evidenceIds: testCase.evidenceIds?.length ? testCase.evidenceIds : existing.evidenceIds || [],
-        requirementEvidenceIds: existing.requirementEvidenceIds || testCase.evidenceIds || [],
-        browserEvidenceIds: existing.browserEvidenceIds || [],
-        testDataRows: existing.testDataRows || [],
-        stateEffects: existing.stateEffects || [],
-        selected: input.cases[index]?.selected !== false,
-      };
-    });
+    const normalized = normalizeEditedCases(input.cases, intake.proposedCases);
     const contracts = buildContracts(normalized, intake.analysis, intake.reconnaissance);
     const proposalRevision = intake.proposalRevision + 1;
     const analysis = {
