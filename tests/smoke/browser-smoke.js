@@ -6,6 +6,15 @@ const baseUrl = process.env.TEST_BASE_URL || 'http://localhost:4000';
 const browser = await chromium.launch({ headless: true });
 const smokeRepository = createUiTestRepository({ root: process.cwd() });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+await page.addInitScript(() => {
+  const NativeWebSocket = window.WebSocket;
+  window.WebSocket = class extends NativeWebSocket {
+    constructor(...args) {
+      super(...args);
+      window.__aegisSmokeSocket = this;
+    }
+  };
+});
 const errors = [];
 let smokeSessionId = null;
 let mobileSmokeSessionId = null;
@@ -170,6 +179,12 @@ try {
     return (await response.json()).artifacts?.some(artifact => artifact.name === 'smoke-requirements.txt');
   }, smokeIntakeId);
   await page.waitForFunction(() => document.querySelector('#status-label')?.textContent === 'idle');
+  await page.waitForFunction(async id => {
+    const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
+    if (!response.ok) return false;
+    const intake = await response.json();
+    return !['analyzing', 'generating_cases'].includes(intake.status) && !intake.transientActivity;
+  }, smokeIntakeId);
   smokeRepository.updateIntake('testapp', smokeIntakeId, {
     status: 'awaiting_answers',
     title: 'Browser smoke feature',
@@ -220,7 +235,7 @@ try {
   });
   smokeRepository.addIntakeConversation('testapp', smokeIntakeId, 'agent', {
     kind: 'source_summary',
-    text: 'I reviewed one source and organized the confirmed behavior before designing coverage.',
+    text: 'Browser smoke feature lets users submit the documented form and see an observable confirmation.\n\nI read 1 acceptance criterion from your requirements.\n\nBefore I generate the cases, I need one thing:\n→ Where should the successful confirmation appear?',
     structured: {
       analysisId: 'browser-intake-analysis',
       understood: 'Browser smoke feature lets users submit the documented form and see an observable confirmation.',
@@ -269,39 +284,29 @@ try {
       riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
     },
   });
-  smokeRepository.addIntakeConversation('testapp', smokeIntakeId, 'agent', {
-    kind: 'gap_rationale',
-    text: 'I need to clarify one requirement because the browser assertion needs a deterministic visible target. I will not assume its placement.',
-    structured: {
-      analysisId: 'browser-intake-analysis',
-      gapId: 'confirmation_location',
-      classification: 'expected_outcome',
-      evidenceIds: ['description:requirement:1'],
-    },
-  });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.intake-question-sequence');
   const intakeAnalysisOrder = await page.evaluate(intakeId => {
     const contextKey = `intake:${intakeId}`;
     const source = document.querySelector(`.intake-analysis-message[data-assistant-context-key="${contextKey}"]`);
-    const rationale = [...document.querySelectorAll(`.msg-wrap.agent[data-assistant-context-key="${contextKey}"]`)]
-      .find(element => /need to clarify one requirement/i.test(element.textContent || ''));
     const transcript = document.getElementById('chat-msgs');
     const question = document.querySelector(`[data-design-intake-questions="${intakeId}"]`);
-    return !!(source && rationale && question
+    return !!(source && question
       && transcript.contains(source)
-      && transcript.contains(rationale)
       && transcript.contains(question)
-      && (source.compareDocumentPosition(rationale) & Node.DOCUMENT_POSITION_FOLLOWING)
-      && (rationale.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING));
+      && (source.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING));
   }, smokeIntakeId);
-  if (!intakeAnalysisOrder) throw new Error('The source summary and clarification rationale are not shown before the active requirement gap');
-  const summarySections = await page.locator('.intake-summary-section h3').allTextContents();
-  if (summarySections.join('|') !== 'UNDERSTOOD|FOUND|GAPS|COVERAGE INTENT') {
-    throw new Error(`The structured intake summary was not rendered in order: ${summarySections.join('|')}`);
+  if (!intakeAnalysisOrder) throw new Error('The conversational source summary is not shown before the active requirement question');
+  if (await page.locator('.intake-summary-section h3').count()) {
+    throw new Error('Clinical summary section labels are still visible');
   }
-  if (await page.locator('.intake-summary-section:last-of-type li').count() !== 5) {
-    throw new Error('Coverage intent does not contain the expected concise requirement-mapped areas');
+  if (!await page.locator('.intake-summary-understanding').count()
+    || !await page.locator('.intake-summary-findings').count()
+    || !await page.locator('.intake-summary-gaps').count()) {
+    throw new Error('The intake summary is not rendered as conversational prose');
+  }
+  if (await page.locator('.intake-summary-coverage li').count()) {
+    throw new Error('The summary still narrates test scenarios that belong in the proposal');
   }
   const questionAppearance = await page.locator('.intake-question-sequence').evaluate(element => ({
     background: getComputedStyle(element.querySelector('.intake-question')).backgroundColor,
@@ -317,6 +322,27 @@ try {
   if (await page.locator('.intake-question-options > button').count() < 2 || !await page.locator('[data-intake-custom-resolution]').count()) {
     throw new Error('The active requirement question does not provide concrete options and an Other answer');
   }
+  const liveIntake = await page.evaluate(async intakeId => {
+    const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${encodeURIComponent(intakeId)}`);
+    return response.json();
+  }, smokeIntakeId);
+  const sourceSummary = liveIntake.conversation.filter(message => message.kind === 'source_summary').at(-1);
+  await page.evaluate(({ intake, summary }) => {
+    document.querySelectorAll('.intake-question-sequence').forEach(node => node.remove());
+    const existing = document.querySelector(`[data-assistant-message-id="${CSS.escape(summary.id)}"]`);
+    existing.className = 'msg-wrap agent';
+    existing.removeAttribute('data-design-intake-analysis');
+    existing.removeAttribute('data-stream-complete');
+    existing.innerHTML = `<div class="bubble agent">${summary.text}</div>`;
+    window.__aegisSmokeSocket.onmessage({
+      data: JSON.stringify({ type: 'design_intake_state', data: intake }),
+    });
+  }, { intake: liveIntake, summary: sourceSummary });
+  await page.waitForFunction(intakeId => {
+    const summary = document.querySelector('.intake-analysis-message[data-design-intake-analysis]');
+    const question = document.querySelector(`[data-design-intake-questions="${CSS.escape(intakeId)}"]`);
+    return !!summary && !!question && question.querySelectorAll('.intake-question-options > button').length >= 2;
+  }, smokeIntakeId);
   const smokeCase = {
     id: 'browser_smoke_success',
     title: 'Verify the browser smoke page heading',
@@ -423,7 +449,7 @@ try {
     },
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-ui-action="review-design-intake-cases"]');
+  await page.waitForSelector('[data-ui-action="confirm-design-intake-cases"][data-decision="approve"]');
   if (await page.locator('.assistant-activity').count()) throw new Error('Sandbox validation started before proposal confirmation');
   if (await page.locator('[data-intake-proposal-selected]').count() !== 1
     || !await page.locator('[data-intake-proposal-selected]').isChecked()
@@ -433,6 +459,43 @@ try {
   if (!await page.locator('[data-ui-action="confirm-design-intake-cases"][data-decision="approve"]').count()) {
     throw new Error('Generated proposal does not expose explicit approval');
   }
+  if (await page.locator('[data-ui-action="review-design-intake-cases"], [data-ui-action="confirm-reviewed-design-intake-cases"]').count()) {
+    throw new Error('The redundant review and confirm-reviewed actions are still rendered');
+  }
+  if (await page.locator('[data-intake-proposal-field="title"]').count() !== 1
+    || await page.locator('[data-intake-proposal-field="priority"]').count() !== 1
+    || await page.locator('[data-intake-proposal-field="objective"]').count() !== 1
+    || await page.locator('[data-intake-proposal-field="expectedResults"]').count() !== 1) {
+    throw new Error('Proposal cases do not open with every editable field visible');
+  }
+  const proposalCheckbox = page.locator('[data-intake-proposal-selected]');
+  const proposalApproval = page.locator('[data-ui-action="confirm-design-intake-cases"][data-decision="approve"]');
+  await proposalCheckbox.uncheck();
+  if (await proposalApproval.textContent() !== 'Approve selected (0)' || !await proposalApproval.isDisabled()) {
+    throw new Error('Proposal selection count does not update when a case is excluded');
+  }
+  await proposalCheckbox.check();
+  if (await proposalApproval.textContent() !== 'Approve selected (1)' || await proposalApproval.isDisabled()) {
+    throw new Error('Proposal approval does not recover when a case is selected');
+  }
+  const editedObjective = 'Confirm the documented dashboard heading remains visible after navigation.';
+  await page.locator('[data-intake-proposal-field="objective"]').fill(editedObjective);
+  await page.locator('[data-ui-action="confirm-design-intake-cases"][data-decision="modify"]').click();
+  await page.waitForFunction(() => /describe the change in chat/i.test(document.querySelector('.design-intake-workflow>header p')?.textContent || ''));
+  await page.waitForFunction(async id => {
+    const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
+    if (!response.ok) return false;
+    const intake = await response.json();
+    return intake.status === 'reviewing_cases' && !intake.transientActivity;
+  }, smokeIntakeId);
+  const editedIntake = smokeRepository.getIntake('testapp', smokeIntakeId);
+  if (editedIntake.status !== 'reviewing_cases'
+    || editedIntake.proposedCases[0].objective !== editedObjective
+    || editedIntake.proposedCases[0].id !== smokeCase.id
+    || editedIntake.preflight) {
+    throw new Error('Inline proposal edits were not persisted before entering conversational modification mode');
+  }
+  const smokeProposalRevision = editedIntake.proposalRevision;
 
   smokeRepository.updateIntake('testapp', smokeIntakeId, {
     status: 'validation_complete',
@@ -440,7 +503,7 @@ try {
       id: 'browser-smoke-preflight',
       status: 'passed',
       analysisId: 'browser-intake-analysis',
-      proposalRevision: 1,
+      proposalRevision: smokeProposalRevision,
       completedCases: 1,
       totalCases: 1,
       currentCaseId: null,

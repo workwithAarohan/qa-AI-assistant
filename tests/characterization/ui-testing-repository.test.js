@@ -571,6 +571,63 @@ test('Team Invitation sources preserve requirement hierarchy and CSV row relatio
   assert.ok(analysis.facts.some(fact => fact.text.includes('must create one new table row')));
 });
 
+test('Team Invitation intake summary describes the complete feature and seven direct coverage scenarios', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const requirements = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-requirements.md'), 'utf8');
+  const data = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-test-data.csv'), 'utf8');
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Team Invitation',
+    goal: 'Verify the documented Team invitation requirements and observable outcomes.',
+    featureName: 'Team Invitation',
+  });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: intake.id,
+    file: { originalname: 'team-invitations-requirements.md', mimetype: 'text/markdown', buffer: Buffer.from(requirements) },
+  });
+  await ingestArtifact({
+    repository,
+    appId: 'testapp',
+    sessionId: intake.id,
+    file: { originalname: 'team-invitations-test-data.csv', mimetype: 'text/csv', buffer: Buffer.from(data) },
+  });
+  const responses = [{ gaps: [] }, { testCases: [] }, { testCases: [] }];
+  const service = createFeatureSessionService({
+    repository,
+    generate: async () => ({ response: { text: () => JSON.stringify(responses.shift() || {}) } }),
+  });
+
+  const result = await service.analyzeIntake('testapp', intake.id);
+  const summary = result.conversation.find(message => message.kind === 'source_summary');
+  assert.ok(summary);
+  assert.match(summary.structured.understood, /open team access/i);
+  assert.match(summary.structured.understood, /invite members by work email/i);
+  assert.match(summary.structured.understood, /Viewer, Editor, and Admin roles/i);
+  assert.match(summary.structured.understood, /Pending status/i);
+  assert.match(summary.structured.understood, /empty, invalid, existing-member, and duplicate submissions/i);
+  const markdownFinding = summary.structured.found.find(source => source.name.endsWith('.md'));
+  const csvFinding = summary.structured.found.find(source => source.name.endsWith('.csv'));
+  assert.equal(markdownFinding.requirementCount, 7);
+  assert.equal(csvFinding.rowCount, 6);
+  assert.equal(csvFinding.columns.length, 5);
+  assert.deepEqual(summary.structured.coverageIntent.map(item => item.text), [
+    'Open Team Access.',
+    'Submit an empty Work Email.',
+    'Submit an invalid Work Email.',
+    'Submit an existing-member email.',
+    'Send A Valid Invitation.',
+    'Repeat a pending invitation.',
+    'Replace previous feedback with the next submission result.',
+  ]);
+  assert.equal(result.proposedCases.length, 7);
+  assert.equal(summary.structured.coverageIntent.some(item => /performing the documented user action/i.test(item.text)), false);
+  assert.match(summary.text, /I read 7 acceptance criteria from your requirements/i);
+  assert.equal(/Open Team Access\.|Submit an empty Work Email\./i.test(summary.text), false);
+});
+
 test('Team Invitation analysis rejects a model-invented CSV conflict', async t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1091,6 +1148,66 @@ test('design intake retains blocking questions and generates only after atomic a
     expiresAt: new Date(Date.now() - 1000).toISOString(),
   }, { allowTerminal: true });
   assert.throws(() => repository.assertIntakeMutable('testapp', intake.id), /expired/);
+});
+
+test('inline proposal edits preserve case identity and require the returned revision before preflight', t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  const original = {
+    id: 'successful_invitation',
+    title: 'Successful invitation',
+    objective: 'Verify a valid invitation is accepted.',
+    expectedResults: ['The invitation appears in the pending member list.'],
+    preconditions: [],
+    dependencies: [],
+    priority: 'critical',
+    evidenceIds: ['description:requirement:1'],
+    requirementEvidenceIds: ['description:requirement:1'],
+    browserEvidenceIds: [],
+    selected: true,
+  };
+  stageIntakeProposal(repository, 'testapp', intake.id, [original]);
+  let preflightStarts = 0;
+  const service = createFeatureSessionService({
+    repository,
+    preflightService: {
+      start(appId, intakeId) {
+        preflightStarts += 1;
+        return repository.updateIntake(appId, intakeId, { status: 'preflighting' });
+      },
+    },
+  });
+
+  const updated = service.updateIntakeCases('testapp', intake.id, {
+    analysisId: 'analysis-1',
+    proposalRevision: 1,
+    cases: [{
+      id: original.id,
+      title: 'Send a valid Viewer invitation',
+      objective: original.objective,
+      expectedResults: original.expectedResults,
+      priority: 'high',
+      selected: true,
+    }],
+  });
+  assert.equal(updated.proposalRevision, 2);
+  assert.equal(updated.proposedCases[0].id, original.id);
+  assert.deepEqual(updated.proposedCases[0].evidenceIds, original.evidenceIds);
+  assert.throws(() => service.confirmIntakeCases('testapp', intake.id, {
+    analysisId: 'analysis-1',
+    proposalRevision: 1,
+    action: 'approve',
+    caseIds: [original.id],
+  }), /changed/);
+  assert.equal(preflightStarts, 0);
+  service.confirmIntakeCases('testapp', intake.id, {
+    analysisId: 'analysis-1',
+    proposalRevision: 2,
+    action: 'approve',
+    caseIds: [original.id],
+  });
+  assert.equal(preflightStarts, 1);
 });
 
 test('gap classifications normalize safely while invalid case risk receives one corrective retry', async t => {

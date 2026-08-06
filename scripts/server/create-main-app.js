@@ -18,14 +18,20 @@ export const CONTENT_SECURITY_POLICY = [
 
 export function createMainApp({ root, uiTestRepository = null, featureSessionService = null, qualityService = null }) {
   const app = express();
+  const noStore = (res) => {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+  };
   app.use(express.json());
   app.use((_, res, next) => {
     res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
     next();
   });
 
-  app.get('/', (_, res) => res.sendFile(path.join(root, 'public', 'index.html')));
-  app.use('/assets', express.static(path.join(root, 'public', 'assets')));
+  app.get('/', (_, res) => {
+    noStore(res);
+    res.sendFile(path.join(root, 'public', 'index.html'));
+  });
+  app.use('/assets', express.static(path.join(root, 'public', 'assets'), { setHeaders: noStore }));
   app.use(express.static(path.join(root, 'public')));
   app.get('/testapp', (_, res) => res.sendFile(path.join(root, 'public', 'testapp.html')));
   app.get('/dashboard', (_, res) => res.sendFile(path.join(root, 'public', 'dashboard.html')));
