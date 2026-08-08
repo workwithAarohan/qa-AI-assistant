@@ -811,7 +811,7 @@ test('grounded state normalization repairs supported URL, empty-input, and selec
   });
   assert.equal(plan.steps[1].value, '/team');
   assert.deepEqual(plan.steps[2], { action: 'expect', selector: '#invite-email:placeholder-shown' });
-  assert.equal(plan.steps[3].selector, '#invite-role option:checked');
+  assert.deepEqual(plan.steps[3], { action: 'assertText', selector: '#invite-role', value: 'Viewer' });
   assert.equal(validatePlan(plan), true);
 });
 
@@ -858,7 +858,7 @@ test('read-only scenarios compile from documented state without an LLM interacti
     { action: 'expectUrl', value: '/team' },
     { action: 'assertText', selector: '#team-heading', value: 'Team access' },
     { action: 'expect', selector: '#invite-email:placeholder-shown' },
-    { action: 'assertText', selector: '#invite-role option:checked', value: 'Viewer' },
+    { action: 'assertText', selector: '#invite-role', value: 'Viewer' },
   ]);
   assert.equal(buildReadOnlyGroundedPlan({
     scenario: {
@@ -930,7 +930,7 @@ test('feature preparation resolves the documented route and rejects selectors fr
     targetUrl,
     docContent: requirements,
   }).length, 64);
-  assert.equal(STEP_GROUNDING_VERSION, 4);
+  assert.equal(STEP_GROUNDING_VERSION, 5);
 });
 
 test('feature session source URLs are reduced to paths before LLM use', async t => {

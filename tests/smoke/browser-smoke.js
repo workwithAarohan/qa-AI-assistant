@@ -322,6 +322,25 @@ try {
   if (await page.locator('.intake-question-options > button').count() < 2 || !await page.locator('[data-intake-custom-resolution]').count()) {
     throw new Error('The active requirement question does not provide concrete options and an Other answer');
   }
+  await page.evaluate(intakeId => {
+    window.__aegisSmokeSocket.onmessage({
+      data: JSON.stringify({
+        type: 'design_intake_activity',
+        data: {
+          intakeId,
+          phase: 'checking_requirements',
+          label: 'Checking requirement answers',
+          message: 'Validating the requirement decisions before generating test cases.',
+          persistent: false,
+        },
+      }),
+    });
+  }, smokeIntakeId);
+  await page.waitForFunction(() => document.querySelector('.assistant-activity-label')?.textContent === 'Checking requirement answers');
+  const answerActivityAnimation = await page.locator('.assistant-activity-label').evaluate(element => getComputedStyle(element).animationName);
+  if (!answerActivityAnimation || answerActivityAnimation === 'none') {
+    throw new Error('Submitting requirement answers does not show animated processing feedback');
+  }
   const liveIntake = await page.evaluate(async intakeId => {
     const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${encodeURIComponent(intakeId)}`);
     return response.json();

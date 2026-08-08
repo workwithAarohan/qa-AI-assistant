@@ -1580,8 +1580,10 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           },
         };
       } else {
+        const processingGapAnswers = ['checking_requirements', 'generating_cases'].includes(data.phase);
         state.designIntake = {
           ...state.designIntake,
+          ...(processingGapAnswers ? { status: 'generating_cases' } : {}),
           transientActivity: {
             phase: data.phase,
             label: data.label,

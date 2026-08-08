@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { canonicalUiAction } from '../../shared/ui-actions.js';
 
-export const STEP_GROUNDING_VERSION = 4;
+export const STEP_GROUNDING_VERSION = 5;
 
 function cleanCandidate(value) {
   return String(value || '').trim().replace(/^[`("' ]+|[`)",.; ]+$/g, '');
@@ -65,7 +65,7 @@ export function buildReadOnlyGroundedPlan({
     if (state.empty && new RegExp(`\\binput\\s+${escaped}\\b[^\\n]*placeholder=`, 'i').test(browserContext)) {
       steps.push({ action: 'expect', selector: `${selector}:placeholder-shown` });
     } else if (state.selected && state.value && new RegExp(`\\bselect\\s+${escaped}\\b`, 'i').test(browserContext)) {
-      steps.push({ action: 'assertText', selector: `${selector} option:checked`, value: state.value });
+      steps.push({ action: 'assertText', selector, value: state.value });
     } else if (state.value) {
       steps.push({ action: 'assertText', selector, value: state.value });
     } else if (/\b(?:visible|displayed|appears?|present)\b/i.test(state.text)) {
@@ -114,7 +114,7 @@ export function normalizeGroundedPlanState(plan, {
       }
       if (action === 'assertText' && state?.selected && state.value
         && new RegExp(`\\bselect\\s+${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(browserContext)) {
-        return { ...step, action, selector: `${selector} option:checked`, value: state.value };
+        return { ...step, action, selector, value: state.value };
       }
       if (action === 'assertText' && !String(step.value || '').trim()) {
         if (state?.value) return { ...step, action, value: state.value };
