@@ -189,7 +189,7 @@ function sourceReadingSummary(analysis) {
 function clarificationSummary(analysis) {
   const gaps = (analysis.gaps || []).filter(gap => gap.blocking && !gap.selectedOptionId);
   if (!gaps.length) return '';
-  return `Before I generate the cases, I need ${gaps.length === 1 ? 'one thing' : `${gaps.length} things`}:\n${gaps.map(gap => `→ ${gap.question || gap.statement}`).join('\n')}`;
+  return `Before I generate the cases, I need ${gaps.length === 1 ? 'one requirement decision' : `${gaps.length} requirement decisions`} from you.`;
 }
 
 function normalizeFeatureSummary(value) {

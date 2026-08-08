@@ -1098,6 +1098,10 @@ test('design intake retains blocking questions and generates only after atomic a
   assert.equal(awaiting.status, 'awaiting_answers');
   assert.equal(awaiting.activeQuestionGapId, 'duplicate_rule');
   assert.equal(awaiting.analysis.gaps.filter(gap => gap.blocking).length, 2);
+  const sourceSummary = awaiting.conversation.find(message => message.kind === 'source_summary');
+  assert.match(sourceSummary.text, /need 2 requirement decisions from you/i);
+  assert.doesNotMatch(sourceSummary.text, /Duplicate invitation behavior is unspecified/i);
+  assert.doesNotMatch(sourceSummary.text, /What happens after a pending invitation expires/i);
   await assert.rejects(
     () => service.chatIntake('testapp', intake.id, 'Continue anyway.'),
     /active requirement question/,

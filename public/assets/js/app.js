@@ -2495,10 +2495,14 @@ function intakeSourceDetails(source) {
 function designIntakeSummaryHtml(message) {
   const structured = message.structured || {};
   const sources = structured.sourceSummaries || [];
+  const unresolvedQuestions = structured.gaps || [];
   const paragraphs = String(message.text || '')
     .split(/\n{2,}/)
     .map(value => value.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map(paragraph => unresolvedQuestions.length && /^Before I generate the cases, I need\b/i.test(paragraph)
+      ? `Before I generate the cases, I need ${unresolvedQuestions.length === 1 ? 'one requirement decision' : `${unresolvedQuestions.length} requirement decisions`} from you.`
+      : paragraph);
   const prose = paragraphs.map((paragraph, index) => {
     const lines = paragraph.split('\n').map(value => value.trim()).filter(Boolean);
     return `<p class="${index === 0 ? 'intake-summary-understanding' : index === 1 ? 'intake-summary-findings' : 'intake-summary-gaps'}">${lines.map(esc).join('<br>')}</p>`;

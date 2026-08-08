@@ -322,6 +322,12 @@ try {
   if (await page.locator('.intake-question-options > button').count() < 2 || !await page.locator('[data-intake-custom-resolution]').count()) {
     throw new Error('The active requirement question does not provide concrete options and an Other answer');
   }
+  const activeQuestionCopies = await page.locator('#chat-msgs').evaluate((element, question) =>
+    element.innerText.split(question).length - 1,
+  'Where should the successful confirmation appear?');
+  if (activeQuestionCopies !== 1) {
+    throw new Error(`The active requirement question is rendered ${activeQuestionCopies} times instead of once`);
+  }
   await page.evaluate(intakeId => {
     window.__aegisSmokeSocket.onmessage({
       data: JSON.stringify({
