@@ -276,7 +276,7 @@ export function evaluateRecoveryResult({
   const awaitingReview = validationEvidence?.awaitingReview === true
     || validationEvidence?.approvalRequired === true;
 
-  if (environmentFailure(classification, currentFailure, validationEvidence, attempt)) {
+  if (!validated && environmentFailure(classification, currentFailure, validationEvidence, attempt)) {
     return evaluationResult({
       attempt,
       status: RECOVERY_EVALUATION_STATUS.ENVIRONMENT_UNRESOLVED,

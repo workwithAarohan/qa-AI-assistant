@@ -246,6 +246,25 @@ test('intake recovery history transfers to the canonical Test Design on conversi
     },
     result: { status: 'success' },
   });
+  repository.addRecoveryDecisionEvaluation(APP_ID, intake.id, {
+    evaluationId: 'transfer-evaluation',
+    caseId: 'tc-01',
+    attemptId: 'transfer-attempt',
+    relatedAttemptIds: ['transfer-attempt'],
+    decision: 'REPAIR',
+    mechanism: 'automation_repair',
+    quality: 'CORRECT',
+    rationale: 'recovery_resolved_and_validated_the_failure',
+    outcome: {
+      status: 'RECOVERED_AND_VALIDATED',
+      recovered: true,
+      validated: true,
+      effective: true,
+      failureTransition: 'RESOLVED',
+      nextState: 'READY',
+    },
+    evidence: { failureFingerprint: 'failure-transfer', actionFingerprint: 'action-transfer' },
+  });
 
   const session = repository.approveIntake(APP_ID, intake.id, {
     analysisId: intake.analysis.id,
@@ -257,6 +276,8 @@ test('intake recovery history transfers to the canonical Test Design on conversi
   assert.equal(repository.getSession(APP_ID, session.id).recoveryAttempts.length, 1);
   assert.equal(repository.getSession(APP_ID, session.id).recoveryAttempts[0].attemptId, 'transfer-attempt');
   assert.equal(repository.listRecoveryAttempts(APP_ID, intake.id)[0].attemptId, 'transfer-attempt');
+  assert.equal(repository.getSession(APP_ID, session.id).recoveryDecisionEvaluations.length, 1);
+  assert.equal(repository.listRecoveryDecisionEvaluations(APP_ID, intake.id)[0].evaluationId, 'transfer-evaluation');
 });
 
 test('automation repair records selector A to B failure and B to C success without changing calls', async t => {

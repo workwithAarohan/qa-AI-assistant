@@ -219,6 +219,7 @@ async function repairIntakePlan({
   return {
     plan: groundedPlan,
     diff: computeDiff(plan.steps || [], groundedPlan.steps || []),
+    llmUsed: true,
   };
 }
 

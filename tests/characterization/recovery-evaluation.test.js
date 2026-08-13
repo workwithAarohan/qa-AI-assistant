@@ -199,6 +199,28 @@ test('environment and reset failures remain environment failures', () => {
   assert.notEqual(result.status, RECOVERY_EVALUATION_STATUS.FUNCTIONAL_DEFECT);
 });
 
+test('successful network retry with passed preflight is recovered and validated', () => {
+  const sourceFailure = failure('#invite-button', {
+    observation: { error: 'net::ERR_CONNECTION_REFUSED' },
+    classification: { type: 'NETWORK', decision: 'RETRY', confidence: 'high' },
+  });
+  const networkAttempt = {
+    ...attempt({ sourceFailure }),
+    mechanism: 'preflight_retry',
+    action: { type: 'retry_preflight' },
+    result: { status: 'success' },
+  };
+  const result = evaluateRecoveryResult({
+    recoveryAttempt: networkAttempt,
+    caseState: groundedCaseState('passed'),
+  });
+
+  assert.equal(result.status, RECOVERY_EVALUATION_STATUS.RECOVERED_AND_VALIDATED);
+  assert.equal(result.failure.transition, RECOVERY_FAILURE_TRANSITION.RESOLVED);
+  assert.equal(result.runnable, true);
+  assert.notEqual(result.status, RECOVERY_EVALUATION_STATUS.ENVIRONMENT_UNRESOLVED);
+});
+
 test('failed recovery operation without subsequent failure evidence remains a recovery failure', () => {
   const result = evaluateRecoveryResult({
     recoveryAttempt: attempt({ status: 'failed' }),

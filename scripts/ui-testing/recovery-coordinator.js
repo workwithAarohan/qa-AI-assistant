@@ -4,6 +4,9 @@ import {
   decideRecoveryPolicy,
 } from './recovery-policy.js';
 import { failureFingerprint } from './recovery-attempt-ledger.js';
+import { createRecoveryCapabilityRegistry } from './recovery-capability.js';
+
+export { createPreflightRecoveryMechanisms } from './recovery-capability.js';
 
 const EXECUTABLE_DECISIONS = new Set([
   RECOVERY_POLICY_OUTCOME.RETRY,
@@ -24,52 +27,6 @@ function clone(value) {
 
 function now() {
   return new Date().toISOString();
-}
-
-function normalizeMechanismDescriptor(name, descriptor = {}) {
-  if (typeof descriptor.dispatch !== 'function') {
-    throw new Error(`Recovery mechanism "${name}" requires a dispatch function.`);
-  }
-  const phases = Array.isArray(descriptor.phases)
-    ? descriptor.phases.map(String)
-    : [];
-  const decisions = Array.isArray(descriptor.decisions)
-    ? descriptor.decisions.map(String)
-    : [];
-  return {
-    name,
-    dispatch: descriptor.dispatch,
-    phases: new Set(phases),
-    decisions: new Set(decisions),
-    recordsAttempts: descriptor.recordsAttempts === true,
-    requiresApproval: descriptor.requiresApproval === true,
-    isAvailable: typeof descriptor.isAvailable === 'function'
-      ? descriptor.isAvailable
-      : () => true,
-  };
-}
-
-function normalizeRegistry(mechanisms) {
-  return new Map(Object.entries(mechanisms || {}).map(([name, descriptor]) => [
-    name,
-    normalizeMechanismDescriptor(name, descriptor),
-  ]));
-}
-
-function mechanismIsAvailable(descriptor, phase, input) {
-  if (!descriptor) return false;
-  if (descriptor.phases.size && !descriptor.phases.has(phase)) return false;
-  return descriptor.isAvailable(input) !== false;
-}
-
-function availableMechanisms(registry, phase, requested, input) {
-  const requestedNames = Array.isArray(requested)
-    ? new Set(requested.map(item => String(item?.mechanism || item || '')).filter(Boolean))
-    : null;
-  return [...registry.values()]
-    .filter(descriptor => !requestedNames || requestedNames.has(descriptor.name))
-    .filter(descriptor => mechanismIsAvailable(descriptor, phase, input))
-    .map(descriptor => descriptor.name);
 }
 
 function resultStatus(result, dispatchError = null) {
@@ -126,6 +83,8 @@ function coordinatorResult({
 export function createRecoveryCoordinator({
   repository,
   policy = decideRecoveryPolicy,
+  capabilityRegistry = null,
+  capabilities = null,
   mechanisms = {},
 } = {}) {
   if (!repository
@@ -134,7 +93,12 @@ export function createRecoveryCoordinator({
     throw new Error('Recovery Coordinator requires an Attempt Ledger repository.');
   }
   if (typeof policy !== 'function') throw new Error('Recovery Coordinator requires a recovery policy.');
-  const registry = normalizeRegistry(mechanisms);
+  const registry = capabilityRegistry || createRecoveryCapabilityRegistry({
+    capabilities: capabilities || mechanisms,
+  });
+  if (typeof registry.available !== 'function' || typeof registry.resolve !== 'function') {
+    throw new Error('Recovery Coordinator requires a capability registry.');
+  }
 
   async function coordinateRecovery(input = {}) {
     const appId = String(input.appId || '').trim();
@@ -149,12 +113,12 @@ export function createRecoveryCoordinator({
     const attemptHistory = repository.listRecoveryAttempts(appId, ownerId);
     const proposedRecovery = input.proposedRecovery || null;
     const mechanism = String(proposedRecovery?.mechanism || '').trim() || null;
-    const available = availableMechanisms(
-      registry,
-      phase,
+    const capabilityContext = { ...input, appId, ownerId, phase, failure };
+    const availableCapabilities = registry.available(
+      capabilityContext,
       input.availableRecoveryMechanisms,
-      input,
     );
+    const available = availableCapabilities.map(capability => capability.id);
     const policyDecision = policy({
       failure,
       caseState: input.caseState || null,
@@ -185,8 +149,8 @@ export function createRecoveryCoordinator({
       });
     }
 
-    const descriptor = mechanism ? registry.get(mechanism) : null;
-    if (!descriptor || !available.includes(mechanism)) {
+    const capability = mechanism ? registry.resolve(mechanism, capabilityContext) : null;
+    if (!capability || !available.includes(mechanism)) {
       return coordinatorResult({
         policy: policyDecision,
         mechanism,
@@ -195,7 +159,7 @@ export function createRecoveryCoordinator({
         available,
       });
     }
-    if (descriptor.decisions.size && !descriptor.decisions.has(policyDecision.outcome)) {
+    if (capability.decisions.length && !capability.decisions.includes(policyDecision.outcome)) {
       return coordinatorResult({
         policy: policyDecision,
         mechanism,
@@ -204,7 +168,7 @@ export function createRecoveryCoordinator({
         available,
       });
     }
-    if (descriptor.requiresApproval && input.context?.approved !== true) {
+    if (capability.requiresApproval(capabilityContext) && input.context?.approved !== true) {
       return coordinatorResult({
         policy: policyDecision,
         mechanism,
@@ -219,7 +183,7 @@ export function createRecoveryCoordinator({
     let mechanismResult = null;
     let dispatchError = null;
     try {
-      mechanismResult = await descriptor.dispatch({
+      mechanismResult = await capability.execute({
         ...input,
         appId,
         ownerId,
@@ -236,7 +200,7 @@ export function createRecoveryCoordinator({
 
     const failureId = failure.failureFingerprint || failureFingerprint({ ...failure, phase });
     let attempt = null;
-    if (descriptor.recordsAttempts) {
+    if (capability.recordsAttempts) {
       const attempts = repository.listRecoveryAttempts(appId, ownerId);
       attempt = findMechanismAttempt({
         beforeIds,
@@ -281,45 +245,4 @@ export function createRecoveryCoordinator({
   }
 
   return { coordinateRecovery };
-}
-
-function preflightResult(state) {
-  const status = String(state?.preflight?.status || '').toLowerCase();
-  if (status === 'passed') return { status: 'success' };
-  if (['blocked', 'needs_review'].includes(status)) {
-    return {
-      status: 'failed',
-      error: state.preflight.blockedIssue?.error || null,
-    };
-  }
-  return { status: status || 'pending' };
-}
-
-export function createPreflightRecoveryMechanisms({ preflightService } = {}) {
-  if (!preflightService
-    || typeof preflightService.retry !== 'function'
-    || typeof preflightService.retryCase !== 'function'
-    || typeof preflightService.waitForIdle !== 'function') {
-    throw new Error('Preflight recovery mechanisms require the existing preflight service.');
-  }
-  return {
-    preflight_retry: {
-      phases: ['preflight'],
-      decisions: [RECOVERY_POLICY_OUTCOME.RETRY],
-      recordsAttempts: true,
-      async dispatch({ appId, ownerId, context = {} }) {
-        preflightService.retry(appId, ownerId, context.commandInput || {}, context.runtime || {});
-        return preflightResult(await preflightService.waitForIdle(appId, ownerId));
-      },
-    },
-    targeted_auto_fix: {
-      phases: ['preflight'],
-      decisions: [RECOVERY_POLICY_OUTCOME.REPAIR],
-      recordsAttempts: true,
-      async dispatch({ appId, ownerId, context = {} }) {
-        preflightService.retryCase(appId, ownerId, context.commandInput || {}, context.runtime || {});
-        return preflightResult(await preflightService.waitForIdle(appId, ownerId));
-      },
-    },
-  };
 }

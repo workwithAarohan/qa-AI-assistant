@@ -10,6 +10,12 @@ import {
   normalizeRecoveryAttempts,
   projectRecoveryAttemptLedger,
 } from './recovery-attempt-ledger.js';
+import {
+  normalizeRecoveryDecisionEvaluation,
+  normalizeRecoveryDecisionEvaluations,
+  projectRecoveryDecisionEvaluations,
+} from './recovery-decision-evaluation.js';
+import { projectRecoveryObservability } from './recovery-observability.js';
 import { RECOVERY_BUDGETS } from './recovery-policy.js';
 
 const SCHEMA_VERSION = 1;
@@ -136,6 +142,7 @@ function normalizePreflight(preflight) {
     selectorCorrections: Array.isArray(preflight.selectorCorrections) ? preflight.selectorCorrections : [],
     excludedDefects: Array.isArray(preflight.excludedDefects) ? preflight.excludedDefects : [],
     caseIssues: Array.isArray(preflight.caseIssues) ? preflight.caseIssues : [],
+    recoveryTelemetry: Array.isArray(preflight.recoveryTelemetry) ? preflight.recoveryTelemetry : [],
     blockedIssue: preflight.blockedIssue || null,
     activity: preflight.activity || null,
     startedAt: preflight.startedAt || null,
@@ -197,6 +204,7 @@ function normalizeSession(session) {
       : draftCases.map(testCase => testCase.id),
     certification: normalizeCertification(session.certification),
     recoveryAttempts: normalizeRecoveryAttempts(session.recoveryAttempts),
+    recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(session.recoveryDecisionEvaluations),
   };
 }
 
@@ -249,6 +257,7 @@ function normalizeIntake(intake) {
     preflight: staleAnalysis ? null : normalizePreflight(intake.preflight),
     certification: staleAnalysis ? null : normalizeCertification(intake.certification),
     recoveryAttempts: normalizeRecoveryAttempts(intake.recoveryAttempts),
+    recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(intake.recoveryDecisionEvaluations),
     convertedSessionId: intake.convertedSessionId || null,
     supersededAt: intake.supersededAt || null,
     supersededReason: intake.supersededReason || null,
@@ -896,6 +905,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       candidateCases: [],
       finalIncludedCaseIds: [],
       recoveryAttempts: normalizeRecoveryAttempts(input.recoveryAttempts),
+      recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(input.recoveryDecisionEvaluations),
       planId: null,
       runIds: [],
       promotedDraftCaseIds: [],
@@ -933,6 +943,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       preflight: null,
       certification: null,
       recoveryAttempts: [],
+      recoveryDecisionEvaluations: [],
       convertedSessionId: null,
       supersededAt: null,
       supersededReason: null,
@@ -1106,6 +1117,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         ? { featureId: intake.featureTarget.id }
         : { featureName: intake.featureTarget?.name || intake.title }),
       recoveryAttempts: intake.recoveryAttempts,
+      recoveryDecisionEvaluations: intake.recoveryDecisionEvaluations,
     };
     let session = null;
     const artifactSnapshot = readDocument(appId, 'artifacts');
@@ -1737,6 +1749,64 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return projectRecoveryAttemptLedger(listRecoveryAttempts(appId, ownerId));
   }
 
+  function addRecoveryDecisionEvaluation(appId, ownerId, input = {}) {
+    const resolved = recoveryOwner(appId, ownerId);
+    if (!resolved) throw new Error('Test Design recovery owner not found.');
+    const existing = normalizeRecoveryDecisionEvaluations(resolved.owner.recoveryDecisionEvaluations);
+    const evaluationId = String(input.evaluationId || crypto.randomUUID());
+    if (existing.some(evaluation => evaluation.evaluationId === evaluationId)) {
+      throw new Error('Recovery decision evaluation ID already exists.');
+    }
+    const sequence = existing.reduce((maximum, evaluation) => Math.max(maximum, evaluation.sequence), 0) + 1;
+    const evaluation = normalizeRecoveryDecisionEvaluation({
+      ...input,
+      evaluationId,
+      sequence,
+      evaluatedAt: input.evaluatedAt || now(),
+    });
+    resolved.owner.recoveryDecisionEvaluations = [...existing, evaluation];
+    resolved.owner.updatedAt = now();
+    writeDocument(appId, resolved.kind, resolved.document);
+    return clone(evaluation);
+  }
+
+  function listRecoveryDecisionEvaluations(appId, ownerId) {
+    const resolved = recoveryOwner(appId, ownerId);
+    return normalizeRecoveryDecisionEvaluations(resolved?.owner?.recoveryDecisionEvaluations);
+  }
+
+  function getRecoveryDecisionEvaluationProjection(appId, ownerId) {
+    return projectRecoveryDecisionEvaluations(listRecoveryDecisionEvaluations(appId, ownerId));
+  }
+
+  function getRecoveryObservability(appId, ownerId = null) {
+    if (ownerId) {
+      const resolved = recoveryOwner(appId, ownerId);
+      if (!resolved) return projectRecoveryObservability();
+      return projectRecoveryObservability({
+        attempts: resolved.owner.recoveryAttempts,
+        decisionEvaluations: resolved.owner.recoveryDecisionEvaluations,
+        telemetry: normalizePreflight(resolved.owner.preflight)?.recoveryTelemetry || [],
+      });
+    }
+
+    const intakes = readDocument(appId, 'intakes').intakes;
+    const sessions = readDocument(appId, 'sessions').sessions;
+    const sessionIds = new Set(sessions.map(session => session.id));
+    const recoveryOwners = [
+      ...sessions,
+      ...intakes.filter(intake => !intake.convertedSessionId || !sessionIds.has(intake.convertedSessionId)),
+    ];
+    return projectRecoveryObservability({
+      attempts: recoveryOwners.flatMap(owner => owner.recoveryAttempts || []),
+      decisionEvaluations: recoveryOwners.flatMap(owner => owner.recoveryDecisionEvaluations || []),
+      telemetry: [
+        ...intakes,
+        ...sessions,
+      ].flatMap(owner => normalizePreflight(owner.preflight)?.recoveryTelemetry || []),
+    });
+  }
+
   function recordRun(appId, input) {
     const runs = readDocument(appId, 'runs');
     const run = { id: input.id || crypto.randomUUID(), appId, ...input, createdAt: input.createdAt || now() };
@@ -1805,6 +1875,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
 
   return {
     addRecoveryAttempt,
+    addRecoveryDecisionEvaluation,
     addIntakeMilestone,
     approveHealedSteps,
     approveIntake,
@@ -1824,6 +1895,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     getPlan,
     getRun,
     getRecoveryAttemptLedger,
+    getRecoveryDecisionEvaluationProjection,
+    getRecoveryObservability,
     getSession,
     getIntake,
     getTestCase,
@@ -1832,6 +1905,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     listArtifacts,
     listRuns,
     listRecoveryAttempts,
+    listRecoveryDecisionEvaluations,
     listSessions,
     migrateApplication,
     promoteDraftCases,

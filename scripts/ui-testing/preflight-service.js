@@ -1,4 +1,12 @@
 import crypto from 'crypto';
+import { failureFingerprint } from './recovery-attempt-ledger.js';
+import { createPreflightExecutionRecoveryCapabilities } from './recovery-capability.js';
+import { createRecoveryCoordinator } from './recovery-coordinator.js';
+import { evaluateRecoveryDecision } from './recovery-decision-evaluation.js';
+import {
+  RECOVERY_EVALUATION_STATUS,
+  evaluateRecoveryResult,
+} from './recovery-evaluation.js';
 import { RECOVERY_BUDGETS } from './recovery-policy.js';
 
 function now() {
@@ -64,6 +72,7 @@ export function createIntakePreflightService({
   executionLeases = null,
   onEvent = () => {},
   maxRepairs = RECOVERY_BUDGETS.preflight.automationRepairs,
+  recoveryCoordinator = null,
 } = {}) {
   if (!repository) throw new Error('A preflight repository is required.');
   if (typeof preparePlans !== 'function') throw new Error('Preflight plan preparation is required.');
@@ -75,11 +84,24 @@ export function createIntakePreflightService({
   }
 
   const jobs = new Map();
+  const coordinator = recoveryCoordinator || createRecoveryCoordinator({
+    repository,
+    capabilities: createPreflightExecutionRecoveryCapabilities(),
+  });
 
   function recordRecoveryAttempt(appId, intakeId, attempt) {
     if (typeof repository.addRecoveryAttempt !== 'function') return null;
     try {
       return repository.addRecoveryAttempt(appId, intakeId, attempt);
+    } catch {
+      return null;
+    }
+  }
+
+  function recordRecoveryDecisionEvaluation(appId, intakeId, evaluation) {
+    if (typeof repository.addRecoveryDecisionEvaluation !== 'function') return null;
+    try {
+      return repository.addRecoveryDecisionEvaluation(appId, intakeId, evaluation);
     } catch {
       return null;
     }
@@ -112,6 +134,16 @@ export function createIntakePreflightService({
 
   function emit(appId, intakeId, type, data = {}) {
     onEvent({ appId, intakeId, type, data });
+  }
+
+  function recordRecoveryTelemetry(appId, intakeId, telemetry) {
+    const intake = repository.getIntake(appId, intakeId);
+    const recoveryTelemetry = [
+      ...(intake?.preflight?.recoveryTelemetry || []),
+      { ...telemetry, at: now() },
+    ].slice(-50);
+    repository.updateIntakePreflight(appId, intakeId, { recoveryTelemetry });
+    emit(appId, intakeId, 'recovery_telemetry', recoveryTelemetry.at(-1));
   }
 
   function update(appId, intakeId, changes, activity = null) {
@@ -156,122 +188,63 @@ export function createIntakePreflightService({
     }
   }
 
-  async function executeCase(appId, intakeId, adapter, testCase, initialPlan, { parentAttemptId = null } = {}) {
+  function recoveryFailure({ appId, intakeId, testCase, execution, row, index, classification, plan }) {
+    const intake = repository.getIntake(appId, intakeId);
+    return {
+      phase: 'preflight',
+      caseId: testCase.id,
+      stepId: row?.step?.id || (index >= 0 ? String(index) : null),
+      observation: attemptObservation({ execution, row, index, intake, plan }),
+      classification,
+    };
+  }
+
+  function proposedAutomationRecovery(appId, intakeId, failure, row) {
+    const failureId = failureFingerprint(failure);
+    const previous = repository.listRecoveryAttempts(appId, intakeId)
+      .findLast(attempt => attempt.mechanism === 'automation_repair'
+        && attempt.failureFingerprint === failureId
+        && attempt.action
+        && !['success', 'pass', 'passed'].includes(String(attempt.result?.status || '').toLowerCase()));
+    return {
+      mechanism: 'automation_repair',
+      action: previous?.action || {
+        type: 'automation_repair',
+        strategy: 'existing_preflight_repair_loop',
+        originalStep: row?.step || null,
+      },
+    };
+  }
+
+  function proposedNetworkRetry() {
+    return {
+      mechanism: 'preflight_retry',
+      action: { type: 'retry_preflight' },
+    };
+  }
+
+  async function runAutomationRepairLoop({
+    appId,
+    intakeId,
+    adapter,
+    testCase,
+    initialPlan,
+    initialExecution,
+    initialRow,
+    initialIndex,
+    initialClassification,
+    parentAttemptId,
+    tracker,
+  }) {
     let plan = initialPlan;
-    let execution = await withEnvironment(adapter, testCase, () => executePlan({
-      appId,
-      intakeId,
-      testCase,
-      plan,
-      preflight: true,
-      attempt: 0,
-    }));
-    if (passed(execution.result)) return { status: 'passed', plan, execution, repaired: false };
-
-    let { row, index } = failedStep(execution.result);
-    let classification = classifyFailure(row?.step, execution.result?.error, execution.result?.results || [], {
-      unverifiedPlan: true,
-      liveDom: execution.liveDom,
-    });
-    if (classification.decision === 'RETRY') {
-      const attemptId = crypto.randomUUID();
-      const startedAt = now();
-      const intake = repository.getIntake(appId, intakeId);
-      const observation = attemptObservation({ execution, row, index, intake, plan });
-      try {
-        execution = await withEnvironment(adapter, testCase, () => executePlan({
-          appId,
-          intakeId,
-          testCase,
-          plan,
-          preflight: true,
-          attempt: 1,
-          networkRetry: true,
-        }));
-      } catch (error) {
-        recordRecoveryAttempt(appId, intakeId, {
-          attemptId,
-          caseId: testCase.id,
-          stepId: row?.step?.id || (index >= 0 ? String(index) : null),
-          phase: 'preflight',
-          mechanism: 'preflight_retry',
-          startedAt,
-          observation,
-          classification,
-          decision: classification.decision,
-          action: { type: 'retry_preflight' },
-          result: { status: 'failed', error: error.message },
-          evidence: attemptEvidence(null, intake, plan),
-          parentAttemptId,
-        });
-        throw error;
-      }
-      recordRecoveryAttempt(appId, intakeId, {
-        attemptId,
-        caseId: testCase.id,
-        stepId: row?.step?.id || (index >= 0 ? String(index) : null),
-        phase: 'preflight',
-        mechanism: 'preflight_retry',
-        startedAt,
-        observation,
-        classification,
-        decision: classification.decision,
-        action: { type: 'retry_preflight' },
-        result: {
-          status: passed(execution.result) ? 'success' : 'failed',
-          error: execution.result?.error || null,
-        },
-        evidence: attemptEvidence(execution, intake, plan),
-        parentAttemptId,
-      });
-      if (passed(execution.result)) return { status: 'passed', plan, execution, repaired: false };
-      ({ row, index } = failedStep(execution.result));
-      classification = classifyFailure(row?.step, execution.result?.error, execution.result?.results || [], {
-        unverifiedPlan: true,
-        liveDom: execution.liveDom,
-      });
-      return {
-        status: 'blocked',
-        issue: {
-          id: crypto.randomUUID(),
-          caseId: testCase.id,
-          caseTitle: testCase.title,
-          type: 'environment_error',
-          status: 'unresolved',
-          attempts: 1,
-          availableActions: ['review_manually'],
-          classification,
-          failedStep: row?.step || null,
-          failedIndex: index,
-          error: execution.result?.error || row?.error || 'The environment retry failed.',
-          evidence: execution.evidence || null,
-        },
-      };
-    }
-
-    if (classification.decision !== 'HEAL') {
-      const issueType = issueTypeForFailure(classification, row?.step);
-      return {
-        status: issueType === 'functional_defect' ? 'excluded' : 'blocked',
-        issue: {
-          id: crypto.randomUUID(),
-          caseId: testCase.id,
-          caseTitle: testCase.title,
-          type: issueType,
-          status: 'unresolved',
-          attempts: 1,
-          availableActions: ['review_manually'],
-          classification,
-          failedStep: row?.step || null,
-          failedIndex: index,
-          error: execution.result?.error || row?.error || 'The application did not satisfy the test contract.',
-          evidence: execution.evidence || null,
-        },
-      };
-    }
-
+    let execution = initialExecution;
+    let row = initialRow;
+    let index = initialIndex;
+    let classification = initialClassification;
     let previousAttemptId = parentAttemptId;
+
     for (let repairAttempt = 1; repairAttempt <= maxRepairs; repairAttempt += 1) {
+      tracker.attemptCount = repairAttempt;
       const attemptId = crypto.randomUUID();
       const startedAt = now();
       const originalStep = row?.step || null;
@@ -299,6 +272,7 @@ export function createIntakePreflightService({
           repairAttempt,
           preflight: true,
         });
+        tracker.llmUsed ||= repaired?.llmUsed === true;
         plan = repaired.plan;
         execution = await withEnvironment(adapter, testCase, () => executePlan({
           appId,
@@ -309,7 +283,9 @@ export function createIntakePreflightService({
           attempt: repairAttempt,
           repaired: true,
         }));
+        tracker.latestExecution = execution;
       } catch (error) {
+        tracker.error = error.message;
         recordRecoveryAttempt(appId, intakeId, {
           attemptId,
           caseId: testCase.id,
@@ -364,6 +340,8 @@ export function createIntakePreflightService({
           plan,
           execution,
           repaired: true,
+          internalAttemptCount: repairAttempt,
+          llmUsed: tracker.llmUsed,
           repair: {
             attempts: repairAttempt,
             diff: repaired.diff,
@@ -377,12 +355,25 @@ export function createIntakePreflightService({
         unverifiedPlan: true,
         liveDom: execution.liveDom,
       });
+      tracker.currentFailure = recoveryFailure({
+        appId,
+        intakeId,
+        testCase,
+        execution,
+        row,
+        index,
+        classification,
+        plan,
+      });
       if (classification.decision !== 'HEAL') break;
     }
 
     const issueType = issueTypeForFailure(classification, row?.step, { recoveryAttempted: true });
     return {
       status: issueType === 'functional_defect' ? 'excluded' : 'blocked',
+      internalAttemptCount: tracker.attemptCount,
+      llmUsed: tracker.llmUsed,
+      finalFailure: tracker.currentFailure,
       issue: {
         id: crypto.randomUUID(),
         caseId: testCase.id,
@@ -398,6 +389,633 @@ export function createIntakePreflightService({
         evidence: execution.evidence || null,
       },
     };
+  }
+
+  function evaluatedRecoveryOutcome(testCase, outcome, evaluation, tracker, coordinatorResult) {
+    if (evaluation?.status === RECOVERY_EVALUATION_STATUS.RECOVERED_AND_VALIDATED
+      && outcome?.status === 'passed') {
+      return { ...outcome, recoveryEvaluation: evaluation };
+    }
+    const type = {
+      [RECOVERY_EVALUATION_STATUS.FUNCTIONAL_DEFECT]: 'functional_defect',
+      [RECOVERY_EVALUATION_STATUS.ENVIRONMENT_UNRESOLVED]: 'environment_error',
+      [RECOVERY_EVALUATION_STATUS.AUTOMATION_UNRESOLVED]: 'automation_unresolved',
+      [RECOVERY_EVALUATION_STATUS.RECOVERY_FAILED]: 'automation_unresolved',
+      [RECOVERY_EVALUATION_STATUS.AWAITING_REVIEW]: 'unknown',
+      [RECOVERY_EVALUATION_STATUS.OPERATION_SUCCEEDED]: 'unknown',
+    }[evaluation?.status] || 'automation_unresolved';
+    const source = outcome?.issue || {};
+    return {
+      status: type === 'functional_defect' ? 'excluded' : 'blocked',
+      issue: {
+        id: source.id || crypto.randomUUID(),
+        caseId: testCase.id,
+        caseTitle: testCase.title,
+        type,
+        status: 'unresolved',
+        attempts: tracker.attemptCount,
+        availableActions: ['review_manually'],
+        classification: evaluation?.classification || source.classification || null,
+        failedStep: source.failedStep || tracker.currentFailure?.observation?.failedStep || null,
+        failedIndex: source.failedIndex ?? tracker.currentFailure?.observation?.failedIndex ?? -1,
+        error: source.error
+          || coordinatorResult?.result?.error
+          || tracker.error
+          || 'Automatic preflight recovery requires QA review.',
+        evidence: source.evidence || tracker.latestExecution?.evidence || null,
+        recoveryEvaluation: evaluation || null,
+        recoveryPolicy: coordinatorResult?.policy || null,
+      },
+    };
+  }
+
+  async function coordinateAutomationRepair(args) {
+    const {
+      appId,
+      intakeId,
+      testCase,
+      initialPlan,
+      initialExecution,
+      initialRow,
+      initialIndex,
+      initialClassification,
+    } = args;
+    const tracker = {
+      attemptCount: 0,
+      llmUsed: false,
+      latestExecution: initialExecution,
+      currentFailure: null,
+      error: null,
+    };
+    const initialFailure = recoveryFailure({
+      appId,
+      intakeId,
+      testCase,
+      execution: initialExecution,
+      row: initialRow,
+      index: initialIndex,
+      classification: initialClassification,
+      plan: initialPlan,
+    });
+    tracker.currentFailure = initialFailure;
+    const proposedRecovery = proposedAutomationRecovery(appId, intakeId, initialFailure, initialRow);
+    let mechanismOutcome = null;
+    const runExistingMechanism = async () => {
+      mechanismOutcome = await runAutomationRepairLoop({ ...args, tracker });
+      return mechanismOutcome;
+    };
+    const startedAt = Date.now();
+    const priorAttemptHistory = repository.listRecoveryAttempts(appId, intakeId);
+    const priorAttemptIds = new Set(priorAttemptHistory.map(attempt => attempt.attemptId));
+    let coordinated;
+    try {
+      coordinated = await coordinator.coordinateRecovery({
+        appId,
+        ownerId: intakeId,
+        phase: 'preflight',
+        caseId: testCase.id,
+        failure: initialFailure,
+        proposedRecovery,
+        availableRecoveryMechanisms: ['automation_repair'],
+        context: {
+          runAutomationRepair: async () => {
+            const outcome = await runExistingMechanism();
+            return {
+              status: outcome.status === 'passed' ? 'success' : 'failed',
+              error: outcome.issue?.error || null,
+              outcome,
+            };
+          },
+        },
+      });
+    } catch (error) {
+      const outcome = mechanismOutcome || (tracker.attemptCount === 0
+        ? await runExistingMechanism()
+        : {
+            status: 'blocked',
+            issue: {
+              id: crypto.randomUUID(),
+              caseId: testCase.id,
+              caseTitle: testCase.title,
+              type: 'automation_unresolved',
+              status: 'unresolved',
+              attempts: tracker.attemptCount,
+              availableActions: ['review_manually'],
+              classification: tracker.currentFailure?.classification || initialClassification,
+              failedStep: tracker.currentFailure?.observation?.failedStep || initialRow?.step || null,
+              failedIndex: tracker.currentFailure?.observation?.failedIndex ?? initialIndex,
+              error: tracker.error || error.message,
+              evidence: tracker.latestExecution?.evidence || null,
+            },
+          });
+      recordRecoveryTelemetry(appId, intakeId, {
+        coordinatorInvoked: true,
+        policyDecision: null,
+        mechanism: 'automation_repair',
+        llmUsed: tracker.llmUsed,
+        mechanismResult: outcome.status,
+        evaluationResult: null,
+        durationMs: Date.now() - startedAt,
+        attemptCount: tracker.attemptCount,
+        fallback: true,
+        fallbackReason: tracker.attemptCount === 0
+          ? error.message
+          : `Coordinator failed after mechanism dispatch: ${error.message}`,
+        caseId: testCase.id,
+      });
+      return outcome;
+    }
+
+    if (['unsupported_decision', 'mechanism_unavailable', 'mechanism_boundary'].includes(coordinated.status)) {
+      const outcome = await runExistingMechanism();
+      recordRecoveryTelemetry(appId, intakeId, {
+        coordinatorInvoked: true,
+        policyDecision: coordinated.decision || null,
+        mechanism: 'automation_repair',
+        llmUsed: tracker.llmUsed,
+        mechanismResult: outcome.status,
+        evaluationResult: null,
+        durationMs: Date.now() - startedAt,
+        attemptCount: tracker.attemptCount,
+        fallback: true,
+        fallbackReason: coordinated.status,
+        caseId: testCase.id,
+      });
+      return outcome;
+    }
+
+    const outcome = coordinated.result?.outcome || null;
+    const currentAttemptHistory = repository.listRecoveryAttempts(appId, intakeId);
+    const decisionAttempts = currentAttemptHistory.filter(attempt => !priorAttemptIds.has(attempt.attemptId));
+    const attempt = coordinated.attemptId
+      ? currentAttemptHistory
+        .find(candidate => candidate.attemptId === coordinated.attemptId)
+      : null;
+    const evaluation = attempt ? evaluateRecoveryResult({
+      recoveryAttempt: attempt,
+      mechanismResult: coordinated.result,
+      validationEvidence: {
+        groundingValidated: true,
+        preflight: outcome?.status === 'passed' ? { status: 'passed' } : null,
+        execution: outcome?.execution || tracker.latestExecution,
+        expectedOutcomeObserved: outcome?.status === 'passed',
+        currentFailure: outcome?.finalFailure || tracker.currentFailure,
+        recoveryExhausted: tracker.attemptCount >= maxRepairs,
+      },
+    }) : null;
+    const decisionEvaluation = evaluateRecoveryDecision({
+      coordinatorDecision: { ...coordinated, caseId: testCase.id },
+      recoveryOutcome: evaluation,
+      attemptHistory: priorAttemptHistory,
+      decisionAttempts,
+      attempt,
+      efficiency: {
+        attemptCount: tracker.attemptCount,
+        durationMs: Date.now() - startedAt,
+        llmUsed: tracker.llmUsed,
+      },
+    });
+    const storedDecisionEvaluation = recordRecoveryDecisionEvaluation(
+      appId,
+      intakeId,
+      decisionEvaluation,
+    );
+    recordRecoveryTelemetry(appId, intakeId, {
+      coordinatorInvoked: true,
+      policyDecision: coordinated.decision || null,
+      mechanism: coordinated.mechanism || 'automation_repair',
+      llmUsed: tracker.llmUsed,
+      mechanismResult: coordinated.status,
+      evaluationResult: evaluation?.status || null,
+      durationMs: Date.now() - startedAt,
+      attemptCount: tracker.attemptCount,
+      fallback: false,
+      caseId: testCase.id,
+      attemptId: attempt?.attemptId || null,
+      failureFingerprint: decisionEvaluation.evidence.failureFingerprint,
+      actionFingerprint: decisionEvaluation.evidence.actionFingerprint,
+      decisionEvaluationId: storedDecisionEvaluation?.evaluationId || null,
+    });
+    return evaluatedRecoveryOutcome(testCase, outcome, evaluation, tracker, coordinated);
+  }
+
+  function networkBlockedOutcome({ testCase, tracker, coordinated = null, evaluation = null }) {
+    const failure = tracker.currentFailure || null;
+    return {
+      status: 'blocked',
+      issue: {
+        id: crypto.randomUUID(),
+        caseId: testCase.id,
+        caseTitle: testCase.title,
+        type: 'environment_error',
+        status: 'unresolved',
+        attempts: Math.max(
+          tracker.attemptCount,
+          coordinated?.policy?.matchingAttemptIds?.length || 0,
+          1,
+        ),
+        availableActions: ['review_manually'],
+        classification: failure?.classification || null,
+        failedStep: failure?.observation?.failedStep || null,
+        failedIndex: failure?.observation?.failedIndex ?? -1,
+        error: failure?.observation?.error
+          || coordinated?.result?.error
+          || tracker.error
+          || 'The environment retry failed.',
+        evidence: tracker.latestExecution?.evidence || null,
+        recoveryEvaluation: evaluation,
+        recoveryPolicy: coordinated?.policy || null,
+      },
+    };
+  }
+
+  async function runNetworkRetryOperation({
+    appId,
+    intakeId,
+    adapter,
+    testCase,
+    plan,
+    initialExecution,
+    initialRow,
+    initialIndex,
+    initialClassification,
+    parentAttemptId,
+    tracker,
+  }) {
+    const attemptId = crypto.randomUUID();
+    const startedAt = now();
+    const intake = repository.getIntake(appId, intakeId);
+    const observation = attemptObservation({
+      execution: initialExecution,
+      row: initialRow,
+      index: initialIndex,
+      intake,
+      plan,
+    });
+    tracker.attemptCount = 1;
+    tracker.currentFailure = recoveryFailure({
+      appId,
+      intakeId,
+      testCase,
+      execution: initialExecution,
+      row: initialRow,
+      index: initialIndex,
+      classification: initialClassification,
+      plan,
+    });
+
+    let execution = null;
+    try {
+      execution = await withEnvironment(adapter, testCase, () => executePlan({
+        appId,
+        intakeId,
+        testCase,
+        plan,
+        preflight: true,
+        attempt: RECOVERY_BUDGETS.preflight.networkRetries,
+        networkRetry: true,
+      }));
+      tracker.latestExecution = execution;
+    } catch (error) {
+      tracker.error = error.message;
+      tracker.currentFailure = {
+        ...tracker.currentFailure,
+        observation: { ...tracker.currentFailure.observation, error: error.message },
+      };
+      recordRecoveryAttempt(appId, intakeId, {
+        attemptId,
+        caseId: testCase.id,
+        stepId: initialRow?.step?.id || (initialIndex >= 0 ? String(initialIndex) : null),
+        phase: 'preflight',
+        mechanism: 'preflight_retry',
+        startedAt,
+        observation,
+        classification: initialClassification,
+        decision: initialClassification.decision,
+        action: { type: 'retry_preflight' },
+        result: { status: 'failed', error: error.message },
+        evidence: attemptEvidence(null, intake, plan),
+        parentAttemptId,
+      });
+      return {
+        ...networkBlockedOutcome({ testCase, tracker }),
+        attemptId,
+      };
+    }
+
+    const retryPassed = passed(execution.result);
+    let retryRow = null;
+    let retryIndex = -1;
+    let retryClassification = initialClassification;
+    if (!retryPassed) {
+      ({ row: retryRow, index: retryIndex } = failedStep(execution.result));
+      retryClassification = classifyFailure(
+        retryRow?.step,
+        execution.result?.error,
+        execution.result?.results || [],
+        { unverifiedPlan: true, liveDom: execution.liveDom },
+      );
+      tracker.currentFailure = recoveryFailure({
+        appId,
+        intakeId,
+        testCase,
+        execution,
+        row: retryRow,
+        index: retryIndex,
+        classification: retryClassification,
+        plan,
+      });
+    } else {
+      tracker.currentFailure = null;
+    }
+    recordRecoveryAttempt(appId, intakeId, {
+      attemptId,
+      caseId: testCase.id,
+      stepId: initialRow?.step?.id || (initialIndex >= 0 ? String(initialIndex) : null),
+      phase: 'preflight',
+      mechanism: 'preflight_retry',
+      startedAt,
+      observation,
+      classification: initialClassification,
+      decision: initialClassification.decision,
+      action: { type: 'retry_preflight' },
+      result: {
+        status: retryPassed ? 'success' : 'failed',
+        error: execution.result?.error || null,
+      },
+      evidence: attemptEvidence(execution, intake, plan),
+      parentAttemptId,
+    });
+    if (retryPassed) {
+      return { status: 'passed', plan, execution, repaired: false, attemptId };
+    }
+    return {
+      ...networkBlockedOutcome({ testCase, tracker }),
+      attemptId,
+    };
+  }
+
+  async function coordinateNetworkRetry(args) {
+    const {
+      appId,
+      intakeId,
+      testCase,
+      initialPlan,
+      initialExecution,
+      initialRow,
+      initialIndex,
+      initialClassification,
+    } = args;
+    const tracker = {
+      attemptCount: 0,
+      llmUsed: false,
+      latestExecution: initialExecution,
+      currentFailure: null,
+      error: null,
+    };
+    const initialFailure = recoveryFailure({
+      appId,
+      intakeId,
+      testCase,
+      execution: initialExecution,
+      row: initialRow,
+      index: initialIndex,
+      classification: initialClassification,
+      plan: initialPlan,
+    });
+    tracker.currentFailure = initialFailure;
+    const proposedRecovery = proposedNetworkRetry();
+    const failureId = failureFingerprint(initialFailure);
+    const priorAttemptHistory = repository.listRecoveryAttempts(appId, intakeId);
+    const priorAttemptIds = new Set(priorAttemptHistory.map(attempt => attempt.attemptId));
+    const usedAttempts = priorAttemptHistory.filter(attempt =>
+      attempt.mechanism === 'preflight_retry' && attempt.failureFingerprint === failureId
+    ).length;
+    let mechanismOutcome = null;
+    let mechanismPromise = null;
+    const runExistingMechanism = () => {
+      if (mechanismPromise) return mechanismPromise;
+      mechanismPromise = runNetworkRetryOperation({ ...args, plan: initialPlan, tracker })
+        .then(result => {
+          mechanismOutcome = result;
+          return result;
+        });
+      return mechanismPromise;
+    };
+    const startedAt = Date.now();
+    let coordinated;
+    try {
+      coordinated = await coordinator.coordinateRecovery({
+        appId,
+        ownerId: intakeId,
+        phase: 'preflight',
+        caseId: testCase.id,
+        failure: initialFailure,
+        proposedRecovery,
+        availableRecoveryMechanisms: ['preflight_retry'],
+        budget: {
+          usedAttempts,
+          maxAttempts: RECOVERY_BUDGETS.preflight.networkRetries,
+        },
+        context: { runNetworkRetry: runExistingMechanism },
+      });
+    } catch (error) {
+      if (!mechanismPromise) await runExistingMechanism();
+      coordinated = {
+        decision: 'RETRY',
+        policy: null,
+        mechanism: 'preflight_retry',
+        executed: tracker.attemptCount > 0,
+        result: mechanismOutcome || { status: 'failed', error: error.message },
+        attemptId: mechanismOutcome?.attemptId || null,
+        status: mechanismOutcome?.status === 'passed' ? 'recovered' : 'recovery_failed',
+        fallback: true,
+        fallbackReason: tracker.attemptCount > 0
+          ? `Coordinator failed after mechanism dispatch: ${error.message}`
+          : error.message,
+      };
+    }
+
+    if (['unsupported_decision', 'mechanism_unavailable', 'mechanism_boundary'].includes(coordinated.status)) {
+      mechanismOutcome = await runExistingMechanism();
+      coordinated = {
+        ...coordinated,
+        decision: coordinated.decision || 'RETRY',
+        executed: true,
+        result: mechanismOutcome,
+        attemptId: mechanismOutcome.attemptId,
+        status: mechanismOutcome.status === 'passed' ? 'recovered' : 'recovery_failed',
+        fallback: true,
+        fallbackReason: coordinated.status,
+      };
+    }
+
+    const currentAttemptHistory = repository.listRecoveryAttempts(appId, intakeId);
+    const decisionAttempts = currentAttemptHistory.filter(attempt => !priorAttemptIds.has(attempt.attemptId));
+    const attempt = coordinated.attemptId
+      ? currentAttemptHistory.find(candidate => candidate.attemptId === coordinated.attemptId) || null
+      : null;
+    const outcome = mechanismOutcome || coordinated.result || null;
+    const evaluation = attempt ? evaluateRecoveryResult({
+      recoveryAttempt: attempt,
+      mechanismResult: coordinated.result,
+      validationEvidence: {
+        groundingValidated: true,
+        preflight: outcome?.status === 'passed' ? { status: 'passed' } : null,
+        execution: outcome?.execution || tracker.latestExecution,
+        expectedOutcomeObserved: outcome?.status === 'passed',
+        currentFailure: tracker.currentFailure,
+        recoveryExhausted: tracker.attemptCount >= RECOVERY_BUDGETS.preflight.networkRetries,
+      },
+    }) : {
+      status: RECOVERY_EVALUATION_STATUS.ENVIRONMENT_UNRESOLVED,
+      recovered: false,
+      validated: false,
+      runnable: false,
+      classification: initialClassification,
+      reason: 'network_retry_was_stopped_by_policy',
+    };
+    const decisionEvaluation = evaluateRecoveryDecision({
+      coordinatorDecision: { ...coordinated, caseId: testCase.id },
+      recoveryOutcome: evaluation,
+      attemptHistory: priorAttemptHistory,
+      decisionAttempts,
+      attempt,
+      efficiency: {
+        attemptCount: tracker.attemptCount,
+        durationMs: Date.now() - startedAt,
+        llmUsed: false,
+      },
+    });
+    const storedDecisionEvaluation = recordRecoveryDecisionEvaluation(
+      appId,
+      intakeId,
+      decisionEvaluation,
+    );
+    recordRecoveryTelemetry(appId, intakeId, {
+      coordinatorInvoked: true,
+      policyDecision: coordinated.decision || null,
+      mechanism: 'preflight_retry',
+      llmUsed: false,
+      mechanismResult: coordinated.status,
+      evaluationResult: evaluation.status,
+      durationMs: Date.now() - startedAt,
+      attemptCount: tracker.attemptCount,
+      fallback: coordinated.fallback === true,
+      fallbackReason: coordinated.fallbackReason || null,
+      caseId: testCase.id,
+      attemptId: attempt?.attemptId || null,
+      failureFingerprint: decisionEvaluation.evidence.failureFingerprint,
+      actionFingerprint: decisionEvaluation.evidence.actionFingerprint,
+      decisionEvaluationId: storedDecisionEvaluation?.evaluationId || null,
+    });
+    if (evaluation.status === RECOVERY_EVALUATION_STATUS.RECOVERED_AND_VALIDATED
+      && outcome?.status === 'passed') {
+      return { ...outcome, recoveryEvaluation: evaluation };
+    }
+    return networkBlockedOutcome({ testCase, tracker, coordinated, evaluation });
+  }
+
+  async function executeCase(appId, intakeId, adapter, testCase, initialPlan, {
+    parentAttemptId = null,
+    useRecoveryCoordinator = true,
+  } = {}) {
+    let plan = initialPlan;
+    let execution = await withEnvironment(adapter, testCase, () => executePlan({
+      appId,
+      intakeId,
+      testCase,
+      plan,
+      preflight: true,
+      attempt: 0,
+    }));
+    if (passed(execution.result)) return { status: 'passed', plan, execution, repaired: false };
+
+    let { row, index } = failedStep(execution.result);
+    let classification = classifyFailure(row?.step, execution.result?.error, execution.result?.results || [], {
+      unverifiedPlan: true,
+      liveDom: execution.liveDom,
+    });
+    if (classification.decision === 'RETRY') {
+      const retryArgs = {
+        appId,
+        intakeId,
+        adapter,
+        testCase,
+        initialPlan: plan,
+        initialExecution: execution,
+        initialRow: row,
+        initialIndex: index,
+        initialClassification: classification,
+        parentAttemptId,
+      };
+      if (useRecoveryCoordinator) return coordinateNetworkRetry(retryArgs);
+      return runNetworkRetryOperation({
+        ...retryArgs,
+        plan,
+        tracker: {
+          attemptCount: 0,
+          llmUsed: false,
+          latestExecution: execution,
+          currentFailure: null,
+          error: null,
+        },
+      });
+    }
+
+    if (classification.decision !== 'HEAL') {
+      const issueType = issueTypeForFailure(classification, row?.step);
+      return {
+        status: issueType === 'functional_defect' ? 'excluded' : 'blocked',
+        issue: {
+          id: crypto.randomUUID(),
+          caseId: testCase.id,
+          caseTitle: testCase.title,
+          type: issueType,
+          status: 'unresolved',
+          attempts: 1,
+          availableActions: ['review_manually'],
+          classification,
+          failedStep: row?.step || null,
+          failedIndex: index,
+          error: execution.result?.error || row?.error || 'The application did not satisfy the test contract.',
+          evidence: execution.evidence || null,
+        },
+      };
+    }
+
+    const repairArgs = {
+      appId,
+      intakeId,
+      adapter,
+      testCase,
+      initialPlan: plan,
+      initialExecution: execution,
+      initialRow: row,
+      initialIndex: index,
+      initialClassification: classification,
+      parentAttemptId,
+    };
+    if (useRecoveryCoordinator) return coordinateAutomationRepair(repairArgs);
+    return runAutomationRepairLoop({
+      ...repairArgs,
+      tracker: {
+        attemptCount: 0,
+        llmUsed: false,
+        latestExecution: execution,
+        currentFailure: recoveryFailure({
+          appId,
+          intakeId,
+          testCase,
+          execution,
+          row,
+          index,
+          classification,
+          plan,
+        }),
+        error: null,
+      },
+    });
   }
 
   function preparationIssue(testCase, error, previousIssue = null, correctionAttempt = false) {
@@ -576,6 +1194,7 @@ export function createIntakePreflightService({
         try {
           outcome = await executeCase(appId, intakeId, adapter, testCase, plan, {
             parentAttemptId: runtime.recoveryAttempt?.attemptId || null,
+            useRecoveryCoordinator: !runtime.recoveryAttempt,
           });
         } catch (error) {
           outcome = {
@@ -801,6 +1420,7 @@ export function createIntakePreflightService({
         selectorCorrections: [],
         excludedDefects: [],
         caseIssues: [],
+        recoveryTelemetry: [],
         blockedIssue: null,
         activity: { phase: 'queued', message: 'Sandbox preflight is queued.', at: now() },
         startedAt: now(),
@@ -842,6 +1462,241 @@ export function createIntakePreflightService({
     });
   }
 
+  function targetedRecoveryFailure(intake, issue) {
+    return {
+      phase: 'preflight',
+      caseId: String(issue.caseId),
+      stepId: issue.failedStep?.id || (Number(issue.failedIndex) >= 0 ? String(issue.failedIndex) : null),
+      observation: {
+        error: issue.error || null,
+        failedStep: issue.failedStep || null,
+        failedIndex: issue.failedIndex ?? null,
+        preflightId: intake.preflight.id,
+        planHash: intake.preflight.preparedPlans
+          .find(plan => String(plan.draftCaseId || plan.scenario) === String(issue.caseId))?.planHash || null,
+      },
+      classification: issue.classification || (issue.type ? { type: issue.type } : null),
+    };
+  }
+
+  function targetedRecoveryAttempt(intake, issue, runtime = {}) {
+    return {
+      attemptId: crypto.randomUUID(),
+      caseId: String(issue.caseId),
+      phase: 'preflight',
+      mechanism: 'targeted_auto_fix',
+      startedAt: now(),
+      observation: targetedRecoveryFailure(intake, issue).observation,
+      classification: issue.classification || (issue.type ? { type: issue.type } : null),
+      decision: 'repair',
+      action: { type: 'targeted_auto_fix' },
+      parentAttemptId: runtime.parentAttemptId || null,
+    };
+  }
+
+  function targetedMechanismResult(state, caseId, attemptId) {
+    const caseResult = state?.preflight?.caseResults
+      ?.find(result => String(result.caseId) === String(caseId));
+    const issue = state?.preflight?.caseIssues
+      ?.find(candidate => String(candidate.caseId) === String(caseId) && candidate.status !== 'resolved');
+    return {
+      status: caseResult?.status === 'passed' ? 'success' : 'failed',
+      error: caseResult?.status === 'passed' ? null : issue?.error || state?.preflight?.blockedIssue?.error || null,
+      attemptId,
+    };
+  }
+
+  function targetedValidationEvidence(intake, caseId, issue) {
+    const caseResult = intake?.preflight?.caseResults
+      ?.find(result => String(result.caseId) === String(caseId));
+    const preparedPlan = intake?.preflight?.preparedPlans
+      ?.find(plan => String(plan.draftCaseId || plan.scenario) === String(caseId));
+    const currentFailure = issue ? targetedRecoveryFailure(intake, issue) : null;
+    const execution = issue?.failedStep ? {
+      status: 'failed',
+      error: issue.error || null,
+      results: [{
+        status: 'failed',
+        step: issue.failedStep,
+        error: issue.error || null,
+      }],
+    } : null;
+    return {
+      groundingValidated: !!preparedPlan && intake?.reconnaissance?.status === 'ready',
+      preflight: caseResult?.status === 'passed' ? { status: 'passed' } : null,
+      execution,
+      expectedOutcomeObserved: caseResult?.status === 'passed',
+      currentFailure,
+      recoveryExhausted: Number(issue?.attempts || 0) >= maxRepairs,
+    };
+  }
+
+  function attachTargetedRecoveryDecision(appId, intakeId, caseId, coordinated, evaluation, decisionEvaluationId) {
+    const intake = repository.getIntake(appId, intakeId);
+    const recoveryStopped = ['STOP_REDUNDANT', 'STOP_EXHAUSTED', 'ESCALATE', 'NO_ACTION']
+      .includes(String(coordinated.decision || ''));
+    const caseIssues = (intake.preflight?.caseIssues || []).map(issue =>
+      String(issue.caseId) === String(caseId) && issue.status !== 'resolved'
+        ? {
+            ...issue,
+            availableActions: recoveryStopped
+              ? (issue.availableActions || []).filter(action => action !== 'auto_fix')
+              : issue.availableActions,
+            recoveryPolicy: coordinated.policy || null,
+            recoveryEvaluation: evaluation || issue.recoveryEvaluation || null,
+            recoveryDecisionEvaluationId: decisionEvaluationId || null,
+          }
+        : issue
+    );
+    const blockedIssue = caseIssues.find(issue => issue.id === intake.preflight?.blockedIssue?.id)
+      || caseIssues.find(issue => issue.status !== 'resolved')
+      || null;
+    if (!caseIssues.some(issue => String(issue.caseId) === String(caseId))) return intake;
+    return update(appId, intakeId, { caseIssues, blockedIssue });
+  }
+
+  async function coordinateTargetedAutoFix(appId, intakeId, input, issue, runtime = {}) {
+    const initialIntake = repository.getIntake(appId, intakeId);
+    const caseId = String(issue.caseId);
+    const failure = targetedRecoveryFailure(initialIntake, issue);
+    const proposedRecovery = {
+      mechanism: 'targeted_auto_fix',
+      action: { type: 'targeted_auto_fix' },
+    };
+    const priorAttemptHistory = repository.listRecoveryAttempts(appId, intakeId);
+    const priorAttemptIds = new Set(priorAttemptHistory.map(attempt => attempt.attemptId));
+    const startedAt = Date.now();
+    let dispatchCount = 0;
+    let mechanismResult = null;
+    let mechanismPromise = null;
+
+    const runExistingMechanism = () => {
+      if (mechanismPromise) return mechanismPromise;
+      dispatchCount = 1;
+      mechanismPromise = (async () => {
+        const recoveryAttempt = targetedRecoveryAttempt(initialIntake, issue, runtime);
+        const state = await run(appId, intakeId, {
+          ...runtime,
+          targetCaseId: caseId,
+          recoveryAttempt,
+        });
+        mechanismResult = targetedMechanismResult(state, caseId, recoveryAttempt.attemptId);
+        return mechanismResult;
+      })();
+      return mechanismPromise;
+    };
+
+    let coordinated;
+    try {
+      coordinated = await coordinator.coordinateRecovery({
+        appId,
+        ownerId: intakeId,
+        phase: 'preflight',
+        caseId,
+        failure,
+        proposedRecovery,
+        availableRecoveryMechanisms: ['targeted_auto_fix'],
+        budget: {
+          usedAttempts: Number(issue.attempts || 0),
+          maxAttempts: maxRepairs,
+        },
+        caseState: {
+          caseId,
+          issue,
+          preflightId: initialIntake.preflight.id,
+        },
+        context: {
+          userRequested: true,
+          runTargetedAutoFix: runExistingMechanism,
+        },
+      });
+    } catch (error) {
+      if (dispatchCount === 0) {
+        mechanismResult = await runExistingMechanism();
+      }
+      coordinated = {
+        decision: 'REPAIR',
+        policy: null,
+        mechanism: 'targeted_auto_fix',
+        executed: dispatchCount > 0,
+        result: mechanismResult || { status: 'failed', error: error.message },
+        attemptId: mechanismResult?.attemptId || null,
+        status: mechanismResult?.status === 'success' ? 'recovered' : 'recovery_failed',
+        fallback: true,
+        fallbackReason: dispatchCount === 1
+          ? error.message
+          : `Coordinator failed after mechanism dispatch: ${error.message}`,
+      };
+    }
+
+    if (['unsupported_decision', 'mechanism_unavailable', 'mechanism_boundary'].includes(coordinated.status)) {
+      mechanismResult = await runExistingMechanism();
+      coordinated = {
+        ...coordinated,
+        decision: coordinated.decision || 'REPAIR',
+        executed: true,
+        result: mechanismResult,
+        attemptId: mechanismResult.attemptId,
+        status: mechanismResult.status === 'success' ? 'recovered' : 'recovery_failed',
+        fallback: true,
+        fallbackReason: coordinated.status,
+      };
+    }
+
+    const currentAttemptHistory = repository.listRecoveryAttempts(appId, intakeId);
+    const decisionAttempts = currentAttemptHistory.filter(attempt => !priorAttemptIds.has(attempt.attemptId));
+    const attempt = coordinated.attemptId
+      ? currentAttemptHistory.find(candidate => candidate.attemptId === coordinated.attemptId) || null
+      : decisionAttempts.findLast(candidate => candidate.mechanism === 'targeted_auto_fix') || null;
+    const latest = repository.getIntake(appId, intakeId);
+    const currentIssue = latest.preflight?.caseIssues
+      ?.find(candidate => String(candidate.caseId) === caseId && candidate.status !== 'resolved') || null;
+    const evaluation = attempt ? evaluateRecoveryResult({
+      recoveryAttempt: attempt,
+      mechanismResult: coordinated.result,
+      validationEvidence: targetedValidationEvidence(latest, caseId, currentIssue),
+    }) : null;
+    const decisionEvaluation = evaluateRecoveryDecision({
+      coordinatorDecision: { ...coordinated, caseId },
+      recoveryOutcome: evaluation,
+      attemptHistory: priorAttemptHistory,
+      decisionAttempts,
+      attempt,
+      efficiency: {
+        attemptCount: decisionAttempts.length,
+        durationMs: Date.now() - startedAt,
+        llmUsed: null,
+      },
+    });
+    const storedDecisionEvaluation = recordRecoveryDecisionEvaluation(appId, intakeId, decisionEvaluation);
+    recordRecoveryTelemetry(appId, intakeId, {
+      coordinatorInvoked: true,
+      policyDecision: coordinated.decision || null,
+      mechanism: coordinated.mechanism || 'targeted_auto_fix',
+      llmUsed: null,
+      mechanismResult: coordinated.status,
+      evaluationResult: evaluation?.status || null,
+      durationMs: Date.now() - startedAt,
+      attemptCount: decisionAttempts.length,
+      fallback: coordinated.fallback === true,
+      fallbackReason: coordinated.fallbackReason || null,
+      caseId,
+      attemptId: attempt?.attemptId || null,
+      failureFingerprint: decisionEvaluation.evidence.failureFingerprint,
+      actionFingerprint: decisionEvaluation.evidence.actionFingerprint,
+      decisionEvaluationId: storedDecisionEvaluation?.evaluationId || null,
+    });
+    attachTargetedRecoveryDecision(
+      appId,
+      intakeId,
+      caseId,
+      coordinated,
+      evaluation,
+      storedDecisionEvaluation?.evaluationId || null,
+    );
+    return repository.getIntake(appId, intakeId);
+  }
+
   function retryCase(appId, intakeId, input = {}, runtime = {}) {
     const intake = repository.getIntake(appId, intakeId);
     if (!intake?.preflight || !['blocked', 'needs_review'].includes(intake.preflight.status)) {
@@ -858,26 +1713,21 @@ export function createIntakePreflightService({
       throw new Error('This test case requires a QA decision and cannot be retried as an automation correction.');
     }
     if (!intake.selectedCaseIds.includes(caseId)) throw new Error('This test case is no longer selected.');
-    launch(appId, intakeId, {
-      ...runtime,
-      targetCaseId: caseId,
-      recoveryAttempt: {
-        attemptId: crypto.randomUUID(),
-        caseId,
-        phase: 'preflight',
-        mechanism: 'targeted_auto_fix',
-        startedAt: now(),
-        observation: {
-          error: issue.error || null,
-          failedStep: issue.failedStep || null,
-          failedIndex: issue.failedIndex ?? null,
-          preflightId: intake.preflight.id,
-        },
-        classification: issue.classification || (issue.type ? { type: issue.type } : null),
-        decision: 'repair',
-        action: { type: 'targeted_auto_fix' },
-      },
-    });
+    if (runtime.coordinatorDispatch === true) {
+      launch(appId, intakeId, {
+        ...runtime,
+        targetCaseId: caseId,
+        recoveryAttempt: targetedRecoveryAttempt(intake, issue, runtime),
+      });
+      return repository.getIntake(appId, intakeId);
+    }
+    const key = jobKey(appId, intakeId);
+    if (!jobs.has(key)) {
+      const job = Promise.resolve()
+        .then(() => coordinateTargetedAutoFix(appId, intakeId, input, issue, runtime))
+        .finally(() => jobs.delete(key));
+      jobs.set(key, job);
+    }
     return repository.getIntake(appId, intakeId);
   }
 

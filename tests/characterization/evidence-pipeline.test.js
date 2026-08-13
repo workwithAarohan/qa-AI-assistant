@@ -435,7 +435,7 @@ test('targeted preflight retry preserves passed cases and reruns only the failed
   assert.equal(recoveryAttempts[0].result.status, 'success');
 });
 
-test('selector correction permits three retries before requiring manual defect review', async t => {
+test('selector correction stops an identical second Auto Fix as redundant', async t => {
   const fixture = preflightFixture();
   t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
   const service = preflightService(fixture.repository, [], {
@@ -447,28 +447,28 @@ test('selector correction permits three retries before requiring manual defect r
   });
   await service.waitForIdle('testapp', fixture.intake.id);
 
-  for (let expectedAttempt = 1; expectedAttempt <= 3; expectedAttempt += 1) {
-    const current = fixture.repository.getIntake('testapp', fixture.intake.id);
-    service.retryCase('testapp', fixture.intake.id, {
-      analysisId: current.analysis.id,
-      proposalRevision: current.proposalRevision,
-      preflightId: current.preflight.id,
-      caseId: fixture.testCase.id,
-    });
-    await service.waitForIdle('testapp', fixture.intake.id);
-    const retried = fixture.repository.getIntake('testapp', fixture.intake.id);
-    assert.equal(retried.preflight.caseIssues[0].attempts, expectedAttempt);
-    assert.equal(
-      retried.preflight.caseIssues[0].type,
-      expectedAttempt < 3 ? 'selector_issue' : 'automation_unresolved',
-    );
-  }
-
-  const exhausted = fixture.repository.getIntake('testapp', fixture.intake.id);
-  assert.throws(() => service.retryCase('testapp', fixture.intake.id, {
-    analysisId: exhausted.analysis.id,
-    proposalRevision: exhausted.proposalRevision,
-    preflightId: exhausted.preflight.id,
+  let current = fixture.repository.getIntake('testapp', fixture.intake.id);
+  service.retryCase('testapp', fixture.intake.id, {
+    analysisId: current.analysis.id,
+    proposalRevision: current.proposalRevision,
+    preflightId: current.preflight.id,
     caseId: fixture.testCase.id,
-  }), /requires a QA decision/);
+  });
+  await service.waitForIdle('testapp', fixture.intake.id);
+  current = fixture.repository.getIntake('testapp', fixture.intake.id);
+  assert.equal(current.preflight.caseIssues[0].attempts, 1);
+  assert.equal(current.preflight.caseIssues[0].type, 'selector_issue');
+  const attempts = fixture.repository.listRecoveryAttempts('testapp', fixture.intake.id).length;
+
+  service.retryCase('testapp', fixture.intake.id, {
+    analysisId: current.analysis.id,
+    proposalRevision: current.proposalRevision,
+    preflightId: current.preflight.id,
+    caseId: fixture.testCase.id,
+  });
+  await service.waitForIdle('testapp', fixture.intake.id);
+  const stopped = fixture.repository.getIntake('testapp', fixture.intake.id);
+  assert.equal(stopped.preflight.caseIssues[0].attempts, 1);
+  assert.equal(fixture.repository.listRecoveryAttempts('testapp', fixture.intake.id).length, attempts);
+  assert.equal(stopped.preflight.recoveryTelemetry.at(-1).policyDecision, 'STOP_REDUNDANT');
 });
