@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { RECOVERY_BUDGETS } from './recovery-policy.js';
 
 function now() {
   return new Date().toISOString();
@@ -11,6 +12,31 @@ function passed(result) {
 function failedStep(result) {
   const row = (result?.results || []).find(item => item.status === 'failed') || null;
   return { row, index: row ? (result.results || []).indexOf(row) : -1 };
+}
+
+const APPLICATION_ASSERTION_ACTIONS = new Set([
+  'assert',
+  'asserttext',
+  'expect',
+  'expecturl',
+  'verify',
+  'verifyurl',
+]);
+
+function issueTypeForFailure(classification, step, { recoveryAttempted = false } = {}) {
+  const type = String(classification?.type || '').toUpperCase();
+  const decision = String(classification?.decision || '').toUpperCase();
+  const action = String(step?.action || '').toLowerCase();
+  if (decision === 'RETRY' || ['NETWORK', 'ENVIRONMENT', 'ENVIRONMENT_ERROR'].includes(type)) {
+    return 'environment_error';
+  }
+  if (decision === 'BUG_REPORT' && APPLICATION_ASSERTION_ACTIONS.has(action)) {
+    return 'functional_defect';
+  }
+  if (decision === 'HEAL' || type === 'AUTOMATION' || (recoveryAttempted && !type && !decision)) {
+    return 'automation_unresolved';
+  }
+  return 'unknown';
 }
 
 function planHash(plan, { intake = null, testCase = null } = {}) {
@@ -37,7 +63,7 @@ export function createIntakePreflightService({
   getApplication,
   executionLeases = null,
   onEvent = () => {},
-  maxRepairs = 3,
+  maxRepairs = RECOVERY_BUDGETS.preflight.automationRepairs,
 } = {}) {
   if (!repository) throw new Error('A preflight repository is required.');
   if (typeof preparePlans !== 'function') throw new Error('Preflight plan preparation is required.');
@@ -49,6 +75,36 @@ export function createIntakePreflightService({
   }
 
   const jobs = new Map();
+
+  function recordRecoveryAttempt(appId, intakeId, attempt) {
+    if (typeof repository.addRecoveryAttempt !== 'function') return null;
+    try {
+      return repository.addRecoveryAttempt(appId, intakeId, attempt);
+    } catch {
+      return null;
+    }
+  }
+
+  function attemptObservation({ execution, row, index, intake, plan }) {
+    return {
+      error: execution?.result?.error || row?.error || null,
+      failedStep: row?.step || null,
+      failedIndex: index,
+      url: execution?.liveUrl || null,
+      preflightId: intake?.preflight?.id || null,
+      planHash: plan?.planHash || null,
+    };
+  }
+
+  function attemptEvidence(execution, intake, plan) {
+    return {
+      screenshotPath: execution?.evidence?.screenshotPath || null,
+      tracePath: execution?.evidence?.tracePath || null,
+      liveUrl: execution?.liveUrl || null,
+      planHash: plan?.planHash || null,
+      browserSnapshotHash: intake?.reconnaissance?.snapshotHash || null,
+    };
+  }
 
   function jobKey(appId, intakeId) {
     return `${appId}:${intakeId}`;
@@ -100,7 +156,7 @@ export function createIntakePreflightService({
     }
   }
 
-  async function executeCase(appId, intakeId, adapter, testCase, initialPlan) {
+  async function executeCase(appId, intakeId, adapter, testCase, initialPlan, { parentAttemptId = null } = {}) {
     let plan = initialPlan;
     let execution = await withEnvironment(adapter, testCase, () => executePlan({
       appId,
@@ -118,15 +174,56 @@ export function createIntakePreflightService({
       liveDom: execution.liveDom,
     });
     if (classification.decision === 'RETRY') {
-      execution = await withEnvironment(adapter, testCase, () => executePlan({
-        appId,
-        intakeId,
-        testCase,
-        plan,
-        preflight: true,
-        attempt: 1,
-        networkRetry: true,
-      }));
+      const attemptId = crypto.randomUUID();
+      const startedAt = now();
+      const intake = repository.getIntake(appId, intakeId);
+      const observation = attemptObservation({ execution, row, index, intake, plan });
+      try {
+        execution = await withEnvironment(adapter, testCase, () => executePlan({
+          appId,
+          intakeId,
+          testCase,
+          plan,
+          preflight: true,
+          attempt: 1,
+          networkRetry: true,
+        }));
+      } catch (error) {
+        recordRecoveryAttempt(appId, intakeId, {
+          attemptId,
+          caseId: testCase.id,
+          stepId: row?.step?.id || (index >= 0 ? String(index) : null),
+          phase: 'preflight',
+          mechanism: 'preflight_retry',
+          startedAt,
+          observation,
+          classification,
+          decision: classification.decision,
+          action: { type: 'retry_preflight' },
+          result: { status: 'failed', error: error.message },
+          evidence: attemptEvidence(null, intake, plan),
+          parentAttemptId,
+        });
+        throw error;
+      }
+      recordRecoveryAttempt(appId, intakeId, {
+        attemptId,
+        caseId: testCase.id,
+        stepId: row?.step?.id || (index >= 0 ? String(index) : null),
+        phase: 'preflight',
+        mechanism: 'preflight_retry',
+        startedAt,
+        observation,
+        classification,
+        decision: classification.decision,
+        action: { type: 'retry_preflight' },
+        result: {
+          status: passed(execution.result) ? 'success' : 'failed',
+          error: execution.result?.error || null,
+        },
+        evidence: attemptEvidence(execution, intake, plan),
+        parentAttemptId,
+      });
       if (passed(execution.result)) return { status: 'passed', plan, execution, repaired: false };
       ({ row, index } = failedStep(execution.result));
       classification = classifyFailure(row?.step, execution.result?.error, execution.result?.results || [], {
@@ -153,13 +250,14 @@ export function createIntakePreflightService({
     }
 
     if (classification.decision !== 'HEAL') {
+      const issueType = issueTypeForFailure(classification, row?.step);
       return {
-        status: 'excluded',
+        status: issueType === 'functional_defect' ? 'excluded' : 'blocked',
         issue: {
           id: crypto.randomUUID(),
           caseId: testCase.id,
           caseTitle: testCase.title,
-          type: classification.decision === 'BUG_REPORT' ? 'functional_defect' : 'unknown',
+          type: issueType,
           status: 'unresolved',
           attempts: 1,
           availableActions: ['review_manually'],
@@ -172,8 +270,14 @@ export function createIntakePreflightService({
       };
     }
 
+    let previousAttemptId = parentAttemptId;
     for (let repairAttempt = 1; repairAttempt <= maxRepairs; repairAttempt += 1) {
+      const attemptId = crypto.randomUUID();
+      const startedAt = now();
       const originalStep = row?.step || null;
+      const observedClassification = classification;
+      const intake = repository.getIntake(appId, intakeId);
+      const observation = attemptObservation({ execution, row, index, intake, plan });
       update(appId, intakeId, {
         status: 'repairing',
         currentCaseId: testCase.id,
@@ -181,28 +285,79 @@ export function createIntakePreflightService({
         phase: 'repairing_preflight',
         message: `Refining provisional automation for ${testCase.title} (${repairAttempt} of ${maxRepairs}).`,
       });
-      const repaired = await repairPlan({
-        appId,
-        intakeId,
-        testCase,
-        plan,
-        execution,
-        failedStepResult: row,
-        failedIndex: index,
-        classification,
-        repairAttempt,
-        preflight: true,
+      let repaired = null;
+      try {
+        repaired = await repairPlan({
+          appId,
+          intakeId,
+          testCase,
+          plan,
+          execution,
+          failedStepResult: row,
+          failedIndex: index,
+          classification,
+          repairAttempt,
+          preflight: true,
+        });
+        plan = repaired.plan;
+        execution = await withEnvironment(adapter, testCase, () => executePlan({
+          appId,
+          intakeId,
+          testCase,
+          plan,
+          preflight: true,
+          attempt: repairAttempt,
+          repaired: true,
+        }));
+      } catch (error) {
+        recordRecoveryAttempt(appId, intakeId, {
+          attemptId,
+          caseId: testCase.id,
+          stepId: originalStep?.id || (index >= 0 ? String(index) : null),
+          phase: 'preflight',
+          mechanism: 'automation_repair',
+          startedAt,
+          observation,
+          classification: observedClassification,
+          decision: observedClassification.decision,
+          action: {
+            type: 'automation_repair',
+            repairAttempt,
+            originalStep,
+            repairedStep: repaired?.plan?.steps?.[index] || null,
+            diff: repaired?.diff || null,
+          },
+          result: { status: 'failed', error: error.message },
+          evidence: attemptEvidence(null, intake, plan),
+          parentAttemptId: previousAttemptId,
+        });
+        throw error;
+      }
+      recordRecoveryAttempt(appId, intakeId, {
+        attemptId,
+        caseId: testCase.id,
+        stepId: originalStep?.id || (index >= 0 ? String(index) : null),
+        phase: 'preflight',
+        mechanism: 'automation_repair',
+        startedAt,
+        observation,
+        classification: observedClassification,
+        decision: observedClassification.decision,
+        action: {
+          type: 'automation_repair',
+          repairAttempt,
+          originalStep,
+          repairedStep: plan.steps?.[index] || null,
+          diff: repaired.diff,
+        },
+        result: {
+          status: passed(execution.result) ? 'success' : 'failed',
+          error: execution.result?.error || null,
+        },
+        evidence: attemptEvidence(execution, intake, plan),
+        parentAttemptId: previousAttemptId,
       });
-      plan = repaired.plan;
-      execution = await withEnvironment(adapter, testCase, () => executePlan({
-        appId,
-        intakeId,
-        testCase,
-        plan,
-        preflight: true,
-        attempt: repairAttempt,
-        repaired: true,
-      }));
+      previousAttemptId = attemptId;
       if (passed(execution.result)) {
         return {
           status: 'passed',
@@ -225,13 +380,14 @@ export function createIntakePreflightService({
       if (classification.decision !== 'HEAL') break;
     }
 
+    const issueType = issueTypeForFailure(classification, row?.step, { recoveryAttempted: true });
     return {
-      status: 'excluded',
+      status: issueType === 'functional_defect' ? 'excluded' : 'blocked',
       issue: {
         id: crypto.randomUUID(),
         caseId: testCase.id,
         caseTitle: testCase.title,
-        type: 'functional_defect',
+        type: issueType,
         status: 'unresolved',
         attempts: maxRepairs,
         availableActions: ['review_manually'],
@@ -254,7 +410,7 @@ export function createIntakePreflightService({
       caseTitle: testCase.title,
       type: correctionAvailable
         ? 'selector_issue'
-        : selectorIssue ? 'functional_defect' : 'preparation_error',
+        : selectorIssue ? 'automation_unresolved' : 'preparation_error',
       status: 'unresolved',
       attempts,
       failedStep: null,
@@ -418,7 +574,9 @@ export function createIntakePreflightService({
         }, { phase: 'running_preflight', message: `Checking ${index + 1} of ${plansToRun.length}: ${testCase.title}` });
         let outcome;
         try {
-          outcome = await executeCase(appId, intakeId, adapter, testCase, plan);
+          outcome = await executeCase(appId, intakeId, adapter, testCase, plan, {
+            parentAttemptId: runtime.recoveryAttempt?.attemptId || null,
+          });
         } catch (error) {
           outcome = {
             status: 'blocked',
@@ -564,6 +722,33 @@ export function createIntakePreflightService({
         error: error.message,
       }, `Sandbox preflight could not continue: ${error.message}`);
     } finally {
+      if (runtime.recoveryAttempt) {
+        const latest = repository.getIntake(appId, intakeId);
+        const caseId = runtime.recoveryAttempt.caseId || null;
+        const caseResult = caseId
+          ? latest?.preflight?.caseResults?.find(result => String(result.caseId) === String(caseId))
+          : null;
+        const issue = caseId
+          ? latest?.preflight?.caseIssues?.find(candidate => String(candidate.caseId) === String(caseId) && candidate.status !== 'resolved')
+          : latest?.preflight?.blockedIssue;
+        const success = caseId
+          ? caseResult?.status === 'passed'
+          : latest?.preflight?.status === 'passed';
+        recordRecoveryAttempt(appId, intakeId, {
+          ...runtime.recoveryAttempt,
+          classification: runtime.recoveryAttempt.classification || issue?.classification || (issue?.type ? { type: issue.type } : null),
+          result: {
+            status: success ? 'success' : 'failed',
+            error: success ? null : issue?.error || latest?.preflight?.blockedIssue?.error || null,
+          },
+          evidence: {
+            screenshotPath: caseResult?.evidence?.screenshotPath || issue?.evidence?.screenshotPath || null,
+            tracePath: caseResult?.evidence?.tracePath || issue?.evidence?.tracePath || null,
+            planHash: caseResult?.planHash || null,
+            browserSnapshotHash: latest?.reconnaissance?.snapshotHash || null,
+          },
+        });
+      }
       release();
     }
   }
@@ -635,7 +820,26 @@ export function createIntakePreflightService({
     return start(appId, intakeId, {
       analysisId: input.analysisId || intake.analysis.id,
       proposalRevision: input.proposalRevision ?? intake.proposalRevision,
-    }, runtime);
+    }, {
+      ...runtime,
+      recoveryAttempt: {
+        attemptId: crypto.randomUUID(),
+        phase: 'preflight',
+        mechanism: 'preflight_retry',
+        startedAt: now(),
+        observation: {
+          error: intake.preflight.blockedIssue?.error || null,
+          failedStep: intake.preflight.blockedIssue?.failedStep || null,
+          failedIndex: intake.preflight.blockedIssue?.failedIndex ?? null,
+          preflightId: intake.preflight.id,
+        },
+        classification: intake.preflight.blockedIssue?.classification || (intake.preflight.blockedIssue?.type
+          ? { type: intake.preflight.blockedIssue.type }
+          : null),
+        decision: 'retry',
+        action: { type: 'retry_preflight' },
+      },
+    });
   }
 
   function retryCase(appId, intakeId, input = {}, runtime = {}) {
@@ -650,11 +854,30 @@ export function createIntakePreflightService({
     const issue = intake.preflight.caseIssues.find(candidate => String(candidate.caseId) === caseId
       && candidate.status !== 'resolved');
     if (!issue) throw new Error('This test case no longer has an unresolved preflight issue.');
-    if (['functional_defect', 'unknown'].includes(issue.type)) {
+    if (['automation_unresolved', 'functional_defect', 'unknown'].includes(issue.type)) {
       throw new Error('This test case requires a QA decision and cannot be retried as an automation correction.');
     }
     if (!intake.selectedCaseIds.includes(caseId)) throw new Error('This test case is no longer selected.');
-    launch(appId, intakeId, { ...runtime, targetCaseId: caseId });
+    launch(appId, intakeId, {
+      ...runtime,
+      targetCaseId: caseId,
+      recoveryAttempt: {
+        attemptId: crypto.randomUUID(),
+        caseId,
+        phase: 'preflight',
+        mechanism: 'targeted_auto_fix',
+        startedAt: now(),
+        observation: {
+          error: issue.error || null,
+          failedStep: issue.failedStep || null,
+          failedIndex: issue.failedIndex ?? null,
+          preflightId: intake.preflight.id,
+        },
+        classification: issue.classification || (issue.type ? { type: issue.type } : null),
+        decision: 'repair',
+        action: { type: 'targeted_auto_fix' },
+      },
+    });
     return repository.getIntake(appId, intakeId);
   }
 

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { RECOVERY_BUDGETS } from './recovery-policy.js';
 
 function now() {
   return new Date().toISOString();
@@ -20,6 +21,11 @@ function passed(result) {
   return ['success', 'pass', 'passed'].includes(String(result?.status || '').toLowerCase());
 }
 
+function isApplicationAssertion(step) {
+  return ['assert', 'asserttext', 'expect', 'expecturl', 'verify', 'verifyurl']
+    .includes(String(step?.action || '').toLowerCase());
+}
+
 export function createIntakeCertificationService({
   repository,
   preparePlans,
@@ -30,8 +36,8 @@ export function createIntakeCertificationService({
   getApplication = null,
   executionLeases = null,
   onEvent = () => {},
-  maxCycles = 3,
-  maxRepairs = 2,
+  maxCycles = RECOVERY_BUDGETS.certification.cycles,
+  maxRepairs = RECOVERY_BUDGETS.certification.automationRepairs,
 } = {}) {
   if (!repository) throw new Error('Certification repository is required.');
   if (typeof preparePlans !== 'function') throw new Error('Certification plan preparation is required.');
@@ -188,12 +194,14 @@ export function createIntakeCertificationService({
     }
 
     if (finalSweep) {
+      const applicationMismatch = classification.decision === 'BUG_REPORT'
+        && isApplicationAssertion(row?.step);
       return {
         status: 'blocked',
         failure: {
           caseId: testCase.id,
           caseTitle: testCase.title,
-          type: classification.decision === 'BUG_REPORT' ? 'product_mismatch' : classification.type || 'unknown',
+          type: applicationMismatch ? 'product_mismatch' : classification.type || 'unknown',
           classification,
           failedStep: row?.step || null,
           failedIndex: index,

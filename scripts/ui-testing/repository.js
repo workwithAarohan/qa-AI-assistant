@@ -5,6 +5,12 @@ import { parseScenariosFromDoc } from '../applications/module-catalog.js';
 import { validatePlan } from '../validator.js';
 import { ANALYSIS_SCHEMA_VERSION } from './artifact-analysis.js';
 import { STEP_GROUNDING_VERSION } from './step-grounding.js';
+import {
+  normalizeRecoveryAttempt,
+  normalizeRecoveryAttempts,
+  projectRecoveryAttemptLedger,
+} from './recovery-attempt-ledger.js';
+import { RECOVERY_BUDGETS } from './recovery-policy.js';
 
 const SCHEMA_VERSION = 1;
 const CANDIDATE_CASE_STATE_VERSION = 1;
@@ -148,7 +154,7 @@ function normalizeCertification(certification) {
     status,
     proposalRevision: Number(certification.proposalRevision) || 0,
     cycle: Number(certification.cycle) || 0,
-    maxCycles: Number(certification.maxCycles) || 3,
+    maxCycles: Number(certification.maxCycles) || RECOVERY_BUDGETS.certification.cycles,
     currentCaseId: certification.currentCaseId || null,
     completedCases: Number(certification.completedCases) || 0,
     totalCases: Number(certification.totalCases) || 0,
@@ -190,6 +196,7 @@ function normalizeSession(session) {
       ? session.finalIncludedCaseIds.map(String)
       : draftCases.map(testCase => testCase.id),
     certification: normalizeCertification(session.certification),
+    recoveryAttempts: normalizeRecoveryAttempts(session.recoveryAttempts),
   };
 }
 
@@ -241,6 +248,7 @@ function normalizeIntake(intake) {
       : [],
     preflight: staleAnalysis ? null : normalizePreflight(intake.preflight),
     certification: staleAnalysis ? null : normalizeCertification(intake.certification),
+    recoveryAttempts: normalizeRecoveryAttempts(intake.recoveryAttempts),
     convertedSessionId: intake.convertedSessionId || null,
     supersededAt: intake.supersededAt || null,
     supersededReason: intake.supersededReason || null,
@@ -887,6 +895,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       caseChangeHistory: [],
       candidateCases: [],
       finalIncludedCaseIds: [],
+      recoveryAttempts: normalizeRecoveryAttempts(input.recoveryAttempts),
       planId: null,
       runIds: [],
       promotedDraftCaseIds: [],
@@ -923,6 +932,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       contracts: [],
       preflight: null,
       certification: null,
+      recoveryAttempts: [],
       convertedSessionId: null,
       supersededAt: null,
       supersededReason: null,
@@ -1095,6 +1105,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       ...(intake.featureTarget?.mode === 'existing'
         ? { featureId: intake.featureTarget.id }
         : { featureName: intake.featureTarget?.name || intake.title }),
+      recoveryAttempts: intake.recoveryAttempts,
     };
     let session = null;
     const artifactSnapshot = readDocument(appId, 'artifacts');
@@ -1240,7 +1251,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       status: 'queued',
       proposalRevision: intake.proposalRevision,
       cycle: 0,
-      maxCycles: 3,
+      maxCycles: RECOVERY_BUDGETS.certification.cycles,
       currentCaseId: null,
       completedCases: 0,
       totalCases: selectedCases.length,
@@ -1680,6 +1691,52 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return clone({ feature, testCases: promoted, session: updatedSession });
   }
 
+  function recoveryOwner(appId, ownerId) {
+    const intakes = readDocument(appId, 'intakes');
+    const intake = intakes.intakes.find(item => item.id === ownerId);
+    if (intake?.convertedSessionId) {
+      const sessions = readDocument(appId, 'sessions');
+      const session = sessions.sessions.find(item => item.id === intake.convertedSessionId);
+      if (session) return { kind: 'sessions', document: sessions, owner: session };
+    }
+    if (intake) return { kind: 'intakes', document: intakes, owner: intake };
+    const sessions = readDocument(appId, 'sessions');
+    const session = sessions.sessions.find(item => item.id === ownerId);
+    return session ? { kind: 'sessions', document: sessions, owner: session } : null;
+  }
+
+  function addRecoveryAttempt(appId, ownerId, input = {}) {
+    const resolved = recoveryOwner(appId, ownerId);
+    if (!resolved) throw new Error('Test Design recovery owner not found.');
+    const existing = normalizeRecoveryAttempts(resolved.owner.recoveryAttempts);
+    const attemptId = String(input.attemptId || crypto.randomUUID());
+    if (existing.some(attempt => attempt.attemptId === attemptId)) {
+      throw new Error('Recovery attempt ID already exists.');
+    }
+    const sequence = existing.reduce((maximum, attempt) => Math.max(maximum, attempt.sequence), 0) + 1;
+    const completedAt = input.completedAt || now();
+    const attempt = normalizeRecoveryAttempt({
+      ...input,
+      attemptId,
+      sequence,
+      startedAt: input.startedAt || completedAt,
+      completedAt,
+    });
+    resolved.owner.recoveryAttempts = [...existing, attempt];
+    resolved.owner.updatedAt = now();
+    writeDocument(appId, resolved.kind, resolved.document);
+    return clone(attempt);
+  }
+
+  function listRecoveryAttempts(appId, ownerId) {
+    const resolved = recoveryOwner(appId, ownerId);
+    return normalizeRecoveryAttempts(resolved?.owner?.recoveryAttempts);
+  }
+
+  function getRecoveryAttemptLedger(appId, ownerId) {
+    return projectRecoveryAttemptLedger(listRecoveryAttempts(appId, ownerId));
+  }
+
   function recordRun(appId, input) {
     const runs = readDocument(appId, 'runs');
     const run = { id: input.id || crypto.randomUUID(), appId, ...input, createdAt: input.createdAt || now() };
@@ -1747,6 +1804,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   return {
+    addRecoveryAttempt,
     addIntakeMilestone,
     approveHealedSteps,
     approveIntake,
@@ -1765,6 +1823,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     getLibrary,
     getPlan,
     getRun,
+    getRecoveryAttemptLedger,
     getSession,
     getIntake,
     getTestCase,
@@ -1772,6 +1831,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     interruptActiveCertifications,
     listArtifacts,
     listRuns,
+    listRecoveryAttempts,
     listSessions,
     migrateApplication,
     promoteDraftCases,

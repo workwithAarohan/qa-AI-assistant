@@ -428,6 +428,11 @@ test('targeted preflight retry preserves passed cases and reruns only the failed
     completed.preflight.caseResults.find(result => result.caseId === fixture.testCase.id).planHash,
     preservedResult.planHash,
   );
+  const recoveryAttempts = fixture.repository.listRecoveryAttempts('testapp', fixture.intake.id);
+  assert.equal(recoveryAttempts.length, 1);
+  assert.equal(recoveryAttempts[0].caseId, failedCase.id);
+  assert.equal(recoveryAttempts[0].mechanism, 'targeted_auto_fix');
+  assert.equal(recoveryAttempts[0].result.status, 'success');
 });
 
 test('selector correction permits three retries before requiring manual defect review', async t => {
@@ -455,7 +460,7 @@ test('selector correction permits three retries before requiring manual defect r
     assert.equal(retried.preflight.caseIssues[0].attempts, expectedAttempt);
     assert.equal(
       retried.preflight.caseIssues[0].type,
-      expectedAttempt < 3 ? 'selector_issue' : 'functional_defect',
+      expectedAttempt < 3 ? 'selector_issue' : 'automation_unresolved',
     );
   }
 

@@ -224,6 +224,37 @@ test('functional final-sweep failures remain private certification evidence', as
   assert.equal(first.repository.listSessions('testapp').length, 0);
 });
 
+test('failed test action is not promoted to a product mismatch without an executed assertion', async t => {
+  const { root, repository, intake } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const service = createService(repository, {
+    executePlan: async () => {
+      const step = { action: 'click', selector: '#send-invitation-btn' };
+      return {
+        result: {
+          status: 'failed',
+          error: 'The interaction ended in an unexpected state.',
+          results: [{ step, status: 'failed', error: 'The interaction ended in an unexpected state.' }],
+        },
+        evidence: { screenshotPath: '/private/action-failed.png' },
+      };
+    },
+    classifyFailure: () => ({
+      type: 'FUNCTIONAL',
+      decision: 'BUG_REPORT',
+      confidence: 'medium',
+      reason: 'The action failed, but no expected application assertion executed.',
+    }),
+  });
+
+  service.start('testapp', intake.id, approval(intake));
+  await service.waitForIdle('testapp', intake.id);
+  const blocked = repository.getIntake('testapp', intake.id);
+  assert.equal(blocked.status, 'certification_blocked');
+  assert.equal(blocked.certification.blockedFailure.type, 'FUNCTIONAL');
+  assert.notEqual(blocked.certification.blockedFailure.type, 'product_mismatch');
+});
+
 test('active certification is restored as interrupted after a server restart', t => {
   const { root, repository, intake } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

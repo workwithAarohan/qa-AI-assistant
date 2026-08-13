@@ -778,6 +778,15 @@ function uiPlanToExecutionPlan(plan) {
   };
 }
 
+function recordRuntimeRecoveryAttempt(appId, ownerId, attempt) {
+  if (!ownerId) return null;
+  try {
+    return uiTestRepository.addRecoveryAttempt(appId, ownerId, attempt);
+  } catch {
+    return null;
+  }
+}
+
 // ── Execute one scenario ──────────────────────────────────────────────────────
 async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'default', options = {}) {
   const allowMemorySave = options.allowMemorySave !== false && !scenario?.temporary;
@@ -826,37 +835,94 @@ async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'de
     const choice = await waitForHealAnswer(ws);
 
     if (/yes|heal|fix/i.test(choice) && DECISION_META[clf.decision].canHeal) {
+      const recoveryAttemptId = crypto.randomUUID();
+      const recoveryStartedAt = new Date().toISOString();
+      const observedUrl = liveUrl || baseUrl;
       phase(ws, '── Auto-healing ──');
       log(ws, 'Sending live DOM to LLM...', 'info');
-      const healCtx  = buildHealCtx(finalPlan, result, failedSR, liveDom);
-      const fixedRaw = await fixSteps(finalPlan, result.error, '', healCtx);
-      const fixedPlan = splicePlan(finalPlan, fixedRaw, fi);
-      validatePlan(fixedPlan);
-      const fixedU = injectUrl(fixedPlan, baseUrl);
-      const diff = computeDiff(finalPlan.steps, fixedU.steps);
-      send(ws, 'heal_diff', diff);
-      send(ws, 'execution_plan', { ...fixedU, scenarioId: scenario.id });
-      phase(ws, '── Retrying healed plan ──');
-      liveDom = null; liveUrl = null;
-      result = await runSteps(fixedU.steps, {
-        browser, baseUrl,
-        onStep: (i,s,st) => send(ws,'step',{index:i,step:s,status:st}),
-        onLog:  (t,l) => log(ws,t,l),
-        onFail: async (page) => { try { liveUrl=page.url(); liveDom=await captureLiveDom(page); } catch {} },
-      });
-      healCount++;
-      if (result.status === 'success') {
-        log(ws, 'Heal succeeded ✓', 'success');
-        if (allowMemorySave && !scenario.testCaseId) saveToMemory(appId, fixedPlan);
-        healMeta = { failedStep: failedSR?.step??null, failedIndex: fi, fixedStep: fixedPlan.steps[fi]??null, healedSteps: fixedU.steps, diff, classification: clf, error: failedSR?.error || initialError || null };
-        // Record heal outcome in learning memory
-        if (failedSR?.step?.selector && fixedPlan.steps[fi]?.selector) {
-          recordHeal(appId, failedSR.step.selector, fixedPlan.steps[fi].selector, scenario.module);
+      let fixedPlan = null;
+      let diff = null;
+      try {
+        const healCtx  = buildHealCtx(finalPlan, result, failedSR, liveDom);
+        const fixedRaw = await fixSteps(finalPlan, result.error, '', healCtx);
+        fixedPlan = splicePlan(finalPlan, fixedRaw, fi);
+        validatePlan(fixedPlan);
+        const fixedU = injectUrl(fixedPlan, baseUrl);
+        diff = computeDiff(finalPlan.steps, fixedU.steps);
+        send(ws, 'heal_diff', diff);
+        send(ws, 'execution_plan', { ...fixedU, scenarioId: scenario.id });
+        phase(ws, '── Retrying healed plan ──');
+        liveDom = null; liveUrl = null;
+        result = await runSteps(fixedU.steps, {
+          browser, baseUrl,
+          onStep: (i,s,st) => send(ws,'step',{index:i,step:s,status:st}),
+          onLog:  (t,l) => log(ws,t,l),
+          onFail: async (page) => { try { liveUrl=page.url(); liveDom=await captureLiveDom(page); } catch {} },
+        });
+        healCount++;
+        if (result.status === 'success') {
+          log(ws, 'Heal succeeded ✓', 'success');
+          if (allowMemorySave && !scenario.testCaseId) saveToMemory(appId, fixedPlan);
+          healMeta = { failedStep: failedSR?.step??null, failedIndex: fi, fixedStep: fixedPlan.steps[fi]??null, healedSteps: fixedU.steps, diff, classification: clf, error: failedSR?.error || initialError || null };
+          // Record heal outcome in learning memory
+          if (failedSR?.step?.selector && fixedPlan.steps[fi]?.selector) {
+            recordHeal(appId, failedSR.step.selector, fixedPlan.steps[fi].selector, scenario.module);
+          }
+        } else {
+          log(ws, 'Heal also failed.', 'error');
+          send(ws, 'heal_failed', { error: result.error, classification: clf });
         }
-      } else {
-        log(ws, 'Heal also failed.', 'error');
-        send(ws, 'heal_failed', { error: result.error, classification: clf });
+      } catch (error) {
+        recordRuntimeRecoveryAttempt(appId, options.recoveryOwnerId, {
+          attemptId: recoveryAttemptId,
+          caseId: scenario.testCaseId || scenario.draftCaseId || scenario.id,
+          stepId: failedSR?.step?.id || (fi >= 0 ? String(fi) : null),
+          phase: 'runtime',
+          mechanism: 'runtime_heal',
+          startedAt: recoveryStartedAt,
+          observation: {
+            error: failedSR?.error || initialError || null,
+            failedStep: failedSR?.step || null,
+            failedIndex: fi,
+            url: observedUrl,
+          },
+          classification: clf,
+          decision: clf.decision,
+          action: {
+            type: 'runtime_heal',
+            originalStep: failedSR?.step || null,
+            repairedStep: fixedPlan?.steps?.[fi] || null,
+            diff,
+          },
+          result: { status: 'failed', error: error.message },
+          evidence: { liveUrl: liveUrl || observedUrl },
+        });
+        throw error;
       }
+      recordRuntimeRecoveryAttempt(appId, options.recoveryOwnerId, {
+        attemptId: recoveryAttemptId,
+        caseId: scenario.testCaseId || scenario.draftCaseId || scenario.id,
+        stepId: failedSR?.step?.id || (fi >= 0 ? String(fi) : null),
+        phase: 'runtime',
+        mechanism: 'runtime_heal',
+        startedAt: recoveryStartedAt,
+        observation: {
+          error: failedSR?.error || initialError || null,
+          failedStep: failedSR?.step || null,
+          failedIndex: fi,
+          url: observedUrl,
+        },
+        classification: clf,
+        decision: clf.decision,
+        action: {
+          type: 'runtime_heal',
+          originalStep: failedSR?.step || null,
+          repairedStep: fixedPlan?.steps?.[fi] || null,
+          diff,
+        },
+        result: { status: result.status === 'success' ? 'success' : 'failed', error: result.error || null },
+        evidence: { liveUrl: liveUrl || observedUrl },
+      });
     } else {
       log(ws, 'Stopped by user.', 'warn');
     }
@@ -1760,6 +1826,7 @@ Return ONLY valid JSON:
     // ── Run a full layer plan (from planFeature) ──────────────────────────────
     if (type === 'run_plan') {
       let { plan } = data;
+      let recoveryOwnerId = null;
       const { layerIndex } = data; // layerIndex = null means run all layers
       const runApp = st.currentApp;
       if (executionLeases.isBusy(runApp.id)) {
@@ -1782,6 +1849,7 @@ Return ONLY valid JSON:
           });
           return;
         }
+        recoveryOwnerId = storedPlan.featureSessionId || null;
         plan = uiPlanToExecutionPlan(storedPlan);
       }
       const layers = layerIndex != null ? [plan.layers[layerIndex]] : plan.layers;
@@ -1856,7 +1924,10 @@ Return ONLY valid JSON:
                 st.temporaryScenarioPlans[scenarioKeyId(layer.type, scenarioWithRunner)] = p;
               }
               browser = await launchChromium({ headless: false });
-              const { result, healCount, healMeta } = await executeScenario(ws, p, scenarioWithRunner, runApp.baseUrl, browser, runApp.id, { allowMemorySave });
+              const { result, healCount, healMeta } = await executeScenario(ws, p, scenarioWithRunner, runApp.baseUrl, browser, runApp.id, {
+                allowMemorySave,
+                recoveryOwnerId,
+              });
               allResults.push({ scenario: scenarioWithRunner, result, healCount, healMeta, layer: layer.type });
               totalHealed += healCount;
               if (result.status === 'failed') layerFailed = true;
