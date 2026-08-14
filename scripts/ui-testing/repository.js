@@ -17,6 +17,7 @@ import {
 } from './recovery-decision-evaluation.js';
 import { projectRecoveryObservability } from './recovery-observability.js';
 import { RECOVERY_BUDGETS } from './recovery-policy.js';
+import { testDesignPlanScopeHash } from './execution-scope.js';
 
 const SCHEMA_VERSION = 1;
 const CANDIDATE_CASE_STATE_VERSION = 1;
@@ -177,6 +178,26 @@ function normalizeCertification(certification) {
   };
 }
 
+function normalizeInitialAutoRun(value) {
+  if (!value?.claimId) return null;
+  return {
+    claimId: String(value.claimId),
+    runId: String(value.runId || ''),
+    planId: String(value.planId || ''),
+    certificationId: String(value.certificationId || ''),
+    proposalRevision: Number(value.proposalRevision) || 0,
+    scopeHash: value.scopeHash || null,
+    mode: value.mode || 'automatic_after_approval',
+    status: value.status || 'claimed',
+    claimedAt: value.claimedAt || null,
+    launchedAt: value.launchedAt || null,
+    completedAt: value.completedAt || null,
+    failedAt: value.failedAt || null,
+    resultStatus: value.resultStatus || null,
+    error: value.error || null,
+  };
+}
+
 function normalizeSession(session) {
   if (!session) return null;
   const draftCases = Array.isArray(session.draftCases) ? session.draftCases.map(normalizeDraftCase) : [];
@@ -203,6 +224,7 @@ function normalizeSession(session) {
       ? session.finalIncludedCaseIds.map(String)
       : draftCases.map(testCase => testCase.id),
     certification: normalizeCertification(session.certification),
+    initialAutoRun: normalizeInitialAutoRun(session.initialAutoRun),
     recoveryAttempts: normalizeRecoveryAttempts(session.recoveryAttempts),
     recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(session.recoveryDecisionEvaluations),
   };
@@ -857,6 +879,9 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     if (changes.preparationStatus) plan.preparationStatus = changes.preparationStatus;
     if (changes.name) plan.name = String(changes.name).trim();
     if (changes.certification !== undefined) plan.certification = clone(changes.certification);
+    if (changes.approvedExecutionScopeHash !== undefined) {
+      plan.approvedExecutionScopeHash = changes.approvedExecutionScopeHash || null;
+    }
     plan.updatedAt = now();
     writeDocument(appId, 'plans', plans);
     return withoutTargetUrl(plan);
@@ -908,6 +933,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(input.recoveryDecisionEvaluations),
       planId: null,
       runIds: [],
+      initialAutoRun: null,
       promotedDraftCaseIds: [],
       createdAt,
       updatedAt: createdAt,
@@ -1176,11 +1202,19 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
           preparationContextHash: prepared.preparationContextHash,
         };
       });
+      const approvedPlan = {
+        ...plan,
+        items: preparedItems,
+        status: 'ready',
+        preparationStatus: 'ready',
+        certification: intake.certification,
+      };
       const preparedPlan = updatePlan(appId, plan.id, {
         items: preparedItems,
         status: 'ready',
         preparationStatus: 'ready',
         certification: intake.certification,
+        approvedExecutionScopeHash: testDesignPlanScopeHash(approvedPlan),
       });
       session = getSession(appId, session.id);
       updateIntake(appId, intakeId, {
@@ -1521,6 +1555,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       'status', 'analysisStatus', 'clarificationQuestions', 'analysis', 'draftCases', 'planId', 'runIds',
       'promotedDraftCaseIds', 'artifactIds', 'conversation', 'caseRevision', 'pendingCaseInstruction', 'caseChangeHistory',
       'candidateCases', 'finalIncludedCaseIds', 'certification',
+      'initialAutoRun',
     ];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
     if (contextChanged && changes.analysis === undefined) {
@@ -1815,6 +1850,107 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return clone(run);
   }
 
+  function createRun(appId, input) {
+    if (!input?.id) throw new Error('Execution record requires an ID.');
+    const runs = readDocument(appId, 'runs');
+    if (runs.runs.some(run => run.id === input.id)) throw new Error('Execution record already exists.');
+    const run = { appId, ...clone(input), createdAt: input.createdAt || now() };
+    runs.runs.unshift(run);
+    writeDocument(appId, 'runs', runs);
+    return clone(run);
+  }
+
+  function updateRun(appId, runId, changes = {}) {
+    const runs = readDocument(appId, 'runs');
+    const run = runs.runs.find(item => item.id === runId);
+    if (!run) throw new Error('Execution record not found.');
+    const immutable = new Set(['id', 'appId', 'planId', 'featureSessionId', 'executionMode', 'autoRunClaimId']);
+    for (const [key, value] of Object.entries(changes)) {
+      if (!immutable.has(key) && value !== undefined) run[key] = clone(value);
+    }
+    writeDocument(appId, 'runs', runs);
+    return clone(run);
+  }
+
+  function claimInitialAutoRun(appId, sessionId, input = {}) {
+    const sessions = readDocument(appId, 'sessions');
+    const session = sessions.sessions.find(item => item.id === sessionId);
+    if (!session) return { claimed: false, reason: 'session_not_found', claim: null };
+    if (session.initialAutoRun?.claimId) {
+      return { claimed: false, reason: 'already_claimed', claim: clone(session.initialAutoRun) };
+    }
+    const plan = getPlan(appId, input.planId);
+    if (!plan || session.planId !== plan.id || plan.featureSessionId !== session.id) {
+      return { claimed: false, reason: 'plan_state_unknown', claim: null };
+    }
+    const currentScopeHash = testDesignPlanScopeHash(plan);
+    if (!input.scopeHash
+      || input.scopeHash !== currentScopeHash
+      || input.scopeHash !== plan.approvedExecutionScopeHash) {
+      return { claimed: false, reason: 'stale_scope', claim: null };
+    }
+    const certification = normalizeCertification(session.certification);
+    if (!certification
+      || certification.status !== 'completed'
+      || certification.id !== input.certificationId
+      || certification.proposalRevision !== Number(input.proposalRevision)) {
+      return { claimed: false, reason: 'approval_required', claim: null };
+    }
+    const claim = normalizeInitialAutoRun({
+      ...input,
+      status: 'claimed',
+      claimedAt: now(),
+    });
+    session.initialAutoRun = claim;
+    session.updatedAt = now();
+    writeDocument(appId, 'sessions', sessions);
+    return { claimed: true, reason: null, claim: clone(claim) };
+  }
+
+  function updateInitialAutoRun(appId, sessionId, claimId, changes = {}) {
+    const sessions = readDocument(appId, 'sessions');
+    const session = sessions.sessions.find(item => item.id === sessionId);
+    if (!session?.initialAutoRun || session.initialAutoRun.claimId !== claimId) {
+      throw new Error('Initial automatic execution claim is stale.');
+    }
+    session.initialAutoRun = normalizeInitialAutoRun({ ...session.initialAutoRun, ...changes });
+    session.updatedAt = now();
+    writeDocument(appId, 'sessions', sessions);
+    return clone(session.initialAutoRun);
+  }
+
+  function interruptActiveAutoRuns(appId) {
+    const sessions = readDocument(appId, 'sessions');
+    const runs = readDocument(appId, 'runs');
+    const interruptedAt = now();
+    let changedSessions = false;
+    let changedRuns = false;
+    let interrupted = 0;
+    for (const session of sessions.sessions) {
+      const claim = normalizeInitialAutoRun(session.initialAutoRun);
+      if (!claim || !['claimed', 'launching', 'running'].includes(claim.status)) continue;
+      session.initialAutoRun = normalizeInitialAutoRun({
+        ...claim,
+        status: 'interrupted',
+        failedAt: interruptedAt,
+        error: 'Automatic execution was interrupted by a server restart. Run again explicitly after reviewing the plan.',
+      });
+      session.updatedAt = interruptedAt;
+      const run = runs.runs.find(item => item.id === claim.runId);
+      if (run && ['starting', 'running'].includes(String(run.status || '').toLowerCase())) {
+        run.status = 'interrupted';
+        run.completedAt = interruptedAt;
+        run.error = session.initialAutoRun.error;
+        changedRuns = true;
+      }
+      interrupted += 1;
+      changedSessions = true;
+    }
+    if (changedSessions) writeDocument(appId, 'sessions', sessions);
+    if (changedRuns) writeDocument(appId, 'runs', runs);
+    return interrupted;
+  }
+
   function listRuns(appId, filters = {}) {
     const query = String(filters.query || '').trim().toLowerCase();
     const status = String(filters.status || '').trim().toLowerCase();
@@ -1885,6 +2021,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     appDir,
     beginIntakeCertification,
     createPlan,
+    createRun,
     createSessionPlan,
     deleteSession,
     createSession,
@@ -1900,8 +2037,10 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     getSession,
     getIntake,
     getTestCase,
+    claimInitialAutoRun,
     finalizeIntakeCertification,
     interruptActiveCertifications,
+    interruptActiveAutoRuns,
     listArtifacts,
     listRuns,
     listRecoveryAttempts,
@@ -1916,6 +2055,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     setDraftCases,
     supersedeIntake,
     updatePlan,
+    updateRun,
+    updateInitialAutoRun,
     updateSession,
     updateIntake,
     updateIntakeCertification,

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import crypto from 'crypto';
+import { EventEmitter } from 'events';
 dotenv.config();
 
 import { think, planFeature, generateAllScenarioSteps, fixSteps, recordOutcome, recordHeal, recordFailure } from '../agent.js';
@@ -72,6 +73,7 @@ import { createPlanHandlers } from '../websocket-handlers/plan-handler.js';
 import { createUiTestRepository } from '../ui-testing/repository.js';
 import { createFeatureSessionService } from '../ui-testing/feature-session-service.js';
 import { createIntakeCertificationService } from '../ui-testing/certification-service.js';
+import { createPostApprovalAutoRunService } from '../ui-testing/post-approval-auto-run.js';
 import { createIntakePreflightService } from '../ui-testing/preflight-service.js';
 import { createBrowserReconnaissanceService } from '../ui-testing/browser-reconnaissance.js';
 import { createTestEnvironmentAdapterRegistry } from '../applications/test-environment-adapters.js';
@@ -223,6 +225,15 @@ async function repairIntakePlan({
   };
 }
 
+const automaticExecutionChannels = new Map();
+
+const postApprovalAutoRunService = createPostApprovalAutoRunService({
+  repository: uiTestRepository,
+  launchExecution: launchApprovedTestDesignExecution,
+  isExecutionActive: applicationExecutionIsActive,
+  onTelemetry: event => console.log(`[auto-run] ${event.event}`, event),
+});
+
 const certificationService = createIntakeCertificationService({
   repository: uiTestRepository,
   preparePlans: prepareIntakePlans,
@@ -231,6 +242,12 @@ const certificationService = createIntakeCertificationService({
   getApplication: appId => getApp(appId),
   classifyFailure,
   onEvent: event => broadcastCertificationEvent(event),
+  onCompleted: ({ appId, session, plan }) => postApprovalAutoRunService.start({
+    appId,
+    sessionId: session.id,
+    planId: plan.id,
+    certificationId: session.certification?.id,
+  }).then(result => broadcastPostApprovalAutoRunResult(appId, session.id, plan.id, result)),
   executePlan: executeIntakePlan,
   repairPlan: repairIntakePlan,
 });
@@ -277,6 +294,7 @@ async function launchChromium(options) {
 for (const configuredApp of loadApps()) {
   uiTestRepository.migrateApplication(configuredApp, loadAllDocs(configuredApp.docsDir), findSimilarPlan);
   uiTestRepository.interruptActiveCertifications(configuredApp.id);
+  uiTestRepository.interruptActiveAutoRuns(configuredApp.id);
 }
 
 // ── Per-connection state ──────────────────────────────────────────────────────
@@ -284,6 +302,7 @@ const workspaceStore = createWorkspaceStore();
 const { getState, getWorkspace, getActiveContext } = workspaceStore;
 
 function sendWorkspaceState(ws, st, app = getCurrentApp(st)) {
+  hydrateWorkspaceExecution(app.id, getWorkspace(st, app.id));
   emitWorkspaceState(send, ws, st, app, getWorkspace);
 }
 
@@ -343,6 +362,70 @@ const app = createMainApp({ root: ROOT, uiTestRepository, featureSessionService,
 const server = createServer(app);
 const wss = new WebSocketServer({ server });
 
+function applicationClients(appId) {
+  return [...wss.clients].filter(client => {
+    try {
+      return getActiveContext(getState(client)).app.id === appId;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function persistedRunState(run) {
+  if (!run) return null;
+  return {
+    id: run.id,
+    appId: run.appId,
+    planId: run.planId || null,
+    planName: run.planName || 'UI test plan',
+    status: run.status,
+    completed: Number(run.summary?.total) || (run.results || []).length,
+    total: Number(run.summary?.total) || (run.planSnapshot?.items || []).length,
+    startedAt: run.startedAt || run.createdAt || null,
+    completedAt: run.completedAt || null,
+    durationMs: Number(run.durationMs) || 0,
+    summary: run.summary || null,
+    executionMode: run.executionMode || 'user_explicit',
+  };
+}
+
+function persistedRunReport(run) {
+  if (!run) return null;
+  return {
+    type: 'plan',
+    status: run.status,
+    runId: run.id,
+    uiPlanId: run.planId || null,
+    startedAt: run.startedAt || run.createdAt || null,
+    completedAt: run.completedAt || null,
+    durationMs: Number(run.durationMs) || 0,
+    healCount: Number(run.healingSummary?.total) || 0,
+    summary: run.summary || null,
+    scenarios: run.results || [],
+  };
+}
+
+function hydrateWorkspaceExecution(appId, workspace) {
+  const runs = uiTestRepository.listRuns(appId, { limit: 25 });
+  const active = runs.find(run => ['starting', 'running'].includes(String(run.status || '').toLowerCase()));
+  if (active) {
+    workspace.activeRun = persistedRunState(active);
+    return;
+  }
+  if (workspace.activeRun && ['starting', 'running'].includes(String(workspace.activeRun.status || '').toLowerCase())) {
+    const persisted = runs.find(run => run.id === workspace.activeRun.id);
+    if (persisted) workspace.activeRun = persistedRunState(persisted);
+  }
+  const latest = runs[0];
+  if (latest && !['starting', 'running'].includes(String(latest.status || '').toLowerCase())) {
+    workspace.lastRun = persistedRunReport(latest);
+    if (!workspace.activeRun || workspace.activeRun.id === latest.id) {
+      workspace.activeRun = persistedRunState(latest);
+    }
+  }
+}
+
 function designIntakeActivityLabel(data = {}) {
   const total = Number(data.totalCases) || 0;
   const completed = Number(data.completedCases) || 0;
@@ -400,13 +483,7 @@ function createAssistantStream(ws, metadata = {}) {
 }
 
 function broadcastCertificationEvent({ appId, intakeId, type, data }) {
-  const recipients = [...wss.clients].filter(client => {
-    try {
-      return getActiveContext(getState(client)).app.id === appId;
-    } catch {
-      return false;
-    }
-  });
+  const recipients = applicationClients(appId);
   const intake = uiTestRepository.getIntake(appId, intakeId);
   if (!intake) return;
   const withArtifacts = {
@@ -940,6 +1017,268 @@ async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'de
   return { result, healCount, healMeta };
 }
 
+function applicationExecutionIsActive(appId) {
+  if (executionLeases.isBusy(appId)) return true;
+  if (uiTestRepository.listRuns(appId, { limit: 100 })
+    .some(run => ['starting', 'running'].includes(String(run.status || '').toLowerCase()))) return true;
+  return applicationClients(appId).some(client => {
+    try {
+      const activeRun = getActiveContext(getState(client)).workspace.activeRun;
+      return ['starting', 'running'].includes(String(activeRun?.status || '').toLowerCase());
+    } catch {
+      return false;
+    }
+  });
+}
+
+function createAutomaticExecutionChannel(appId) {
+  const channel = new EventEmitter();
+  channel.readyState = 1;
+  channel.send = raw => {
+    for (const client of applicationClients(appId)) {
+      if (client.readyState === 1) client.send(raw);
+    }
+  };
+  return channel;
+}
+
+function persistedScenarioResults(allResults) {
+  return allResults.map(item => {
+    const failedStepResult = (item.result?.results || item.result?.steps || [])
+      .find(step => step.status === 'failed' || step.status === 'fail') || null;
+    const classification = item.result?._classification || item.healMeta?.classification || null;
+    const error = failedStepResult?.error || item.result?.error || item.healMeta?.error || null;
+    const failedStep = failedStepResult?.step || item.healMeta?.failedStep || null;
+    return {
+      testCaseId: item.scenario?.testCaseId || null,
+      draftCaseId: item.scenario?.draftCaseId || null,
+      scenarioId: item.scenario?.id,
+      scenarioName: item.scenario?.name || item.scenario?.id || 'Scenario',
+      featureId: item.scenario?.module || null,
+      featureName: item.scenario?.module || null,
+      layer: item.layer || 'UI',
+      status: item.result?.status,
+      healCount: item.healCount || 0,
+      error,
+      failure: failedStep || error ? {
+        stepIndex: failedStepResult?.index ?? item.healMeta?.failedIndex ?? null,
+        step: failedStep,
+        error,
+        classification,
+        confidence: classification?.confidence || null,
+      } : null,
+      healing: item.healMeta ? {
+        failedStep: item.healMeta.failedStep || null,
+        failedIndex: item.healMeta.failedIndex ?? null,
+        fixedStep: item.healMeta.fixedStep || null,
+        diff: item.healMeta.diff || null,
+        classification: item.healMeta.classification || null,
+        error: item.healMeta.error || null,
+      } : null,
+    };
+  });
+}
+
+async function launchApprovedTestDesignExecution({ appId, session, plan, runId, executionMode }) {
+  if (executionLeases.isBusy(appId)) throw new Error('Another execution already owns this application.');
+  const release = await executionLeases.acquire(appId, `auto-run:${runId}`);
+  const ws = createAutomaticExecutionChannel(appId);
+  automaticExecutionChannels.set(appId, ws);
+  const targetApp = getApp(appId);
+  const executionPlan = uiPlanToExecutionPlan(plan);
+  const startedAt = new Date().toISOString();
+  const activeRun = {
+    id: runId,
+    appId,
+    planId: plan.id,
+    planName: plan.name || executionPlan.feature,
+    status: 'running',
+    completed: 0,
+    total: plan.items.length,
+    startedAt,
+    executionMode,
+  };
+
+  try {
+    for (const client of applicationClients(appId)) {
+      const workspace = getActiveContext(getState(client)).workspace;
+      workspace.activeRun = { ...activeRun };
+      send(client, 'agent_state', 'running');
+      send(client, 'ui_run_state', workspace.activeRun);
+    }
+    send(ws, 'execution_start', {
+      module: executionPlan.feature,
+      scenario: 'layer-plan',
+      app: targetApp.name,
+      runId,
+      executionMode,
+    });
+    phase(ws, `── Plan: ${executionPlan.feature} ──`);
+    executionPlan.layers.forEach(layer => planProgress(ws, { layer: layer.type, status: 'pending' }));
+
+    const allResults = [];
+    let totalHealed = 0;
+    let completed = 0;
+    for (const layer of executionPlan.layers) {
+      planProgress(ws, { layer: layer.type, status: 'running' });
+      phase(ws, `── Layer: ${layer.type} (${layer.runner}) ──`);
+      let layerFailed = false;
+      let layerHealed = false;
+      for (const scenario of layer.scenarios || []) {
+        const scenarioWithRunner = { ...scenario, runner: layer.runner };
+        const item = plan.items.find(candidate =>
+          String(candidate.draftCaseId || candidate.testCaseId || candidate.scenarioId)
+            === String(scenarioWithRunner.draftCaseId || scenarioWithRunner.testCaseId || scenarioWithRunner.id)
+        );
+        send(ws, 'scenario_start', scenarioWithRunner);
+        planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: 'running' });
+        let browser = null;
+        try {
+          if (!item?.steps?.length) throw new Error(`Approved steps are missing for "${scenarioWithRunner.name}".`);
+          const preparedPlan = {
+            module: scenarioWithRunner.module,
+            scenario: scenarioWithRunner.id,
+            name: scenarioWithRunner.name,
+            definitionHash: item.definitionHash || null,
+            groundingVersion: item.groundingVersion || null,
+            preparationContextHash: item.preparationContextHash || null,
+            steps: item.steps,
+          };
+          browser = await launchChromium({ headless: false });
+          const { result, healCount, healMeta } = await executeScenario(
+            ws,
+            preparedPlan,
+            scenarioWithRunner,
+            targetApp.baseUrl,
+            browser,
+            appId,
+            { allowMemorySave: false, recoveryOwnerId: session.id },
+          );
+          allResults.push({ scenario: scenarioWithRunner, result, healCount, healMeta, layer: layer.type });
+          totalHealed += healCount;
+          if (result.status === 'failed' || result.status === 'fail') layerFailed = true;
+          if (healCount > 0) layerHealed = true;
+          planProgress(ws, {
+            layer: layer.type,
+            scenario: scenarioWithRunner,
+            status: healCount > 0 ? 'healed' : (result.status === 'success' ? 'passed' : result.status),
+          });
+        } catch (error) {
+          log(ws, `${scenarioWithRunner.name}: ${error.message}`, 'error');
+          allResults.push({
+            scenario: scenarioWithRunner,
+            result: { status: 'failed', results: [], error: error.message },
+            healCount: 0,
+            healMeta: null,
+            layer: layer.type,
+          });
+          layerFailed = true;
+          planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: 'failed' });
+        } finally {
+          if (browser) await browser.close();
+        }
+        completed += 1;
+        for (const client of applicationClients(appId)) {
+          const workspace = getActiveContext(getState(client)).workspace;
+          workspace.activeRun = { ...activeRun, completed };
+          send(client, 'ui_run_state', workspace.activeRun);
+        }
+      }
+      planProgress(ws, { layer: layer.type, status: layerFailed ? 'failed' : layerHealed ? 'healed' : 'passed' });
+    }
+
+    const passed = allResults.filter(item => ['success', 'pass', 'passed'].includes(item.result?.status)).length;
+    const failed = allResults.filter(item => ['failed', 'fail', 'error'].includes(item.result?.status)).length;
+    const skipped = allResults.filter(item => ['skipped', 'skip'].includes(item.result?.status)).length;
+    const completedAt = new Date().toISOString();
+    const durationMs = Math.max(0, new Date(completedAt).getTime() - new Date(startedAt).getTime());
+    const summary = {
+      total: allResults.length,
+      passed: Math.max(0, passed - totalHealed),
+      failed,
+      skipped,
+      healed: totalHealed,
+    };
+    const status = failed === 0 ? 'success' : 'failed';
+    const report = {
+      type: 'plan',
+      status,
+      runId,
+      uiPlanId: plan.id,
+      startedAt,
+      completedAt,
+      durationMs,
+      healCount: totalHealed,
+      scenarios: allResults,
+      summary,
+      executionMode,
+    };
+    send(ws, 'report', report);
+    for (const client of applicationClients(appId)) {
+      const workspace = getActiveContext(getState(client)).workspace;
+      workspace.lastRun = report;
+      workspace.activeRun = {
+        ...activeRun,
+        status,
+        completed,
+        completedAt,
+        durationMs,
+        summary,
+      };
+      send(client, 'ui_run_state', workspace.activeRun);
+      send(client, 'agent_state', 'idle');
+      send(client, 'modules', loadModulesForApp(targetApp));
+    }
+    return {
+      status,
+      targetUrl: targetApp.baseUrl,
+      summary,
+      results: persistedScenarioResults(allResults),
+      startedAt,
+      completedAt,
+      durationMs,
+      healingSummary: { total: totalHealed, reviewRequired: totalHealed > 0 },
+    };
+  } finally {
+    automaticExecutionChannels.delete(appId);
+    release();
+  }
+}
+
+function broadcastPostApprovalAutoRunResult(appId, sessionId, planId, result) {
+  const session = uiTestRepository.getSession(appId, sessionId);
+  const plan = uiTestRepository.getPlan(appId, planId);
+  const run = result?.run || (session?.initialAutoRun?.runId
+    ? uiTestRepository.getRun(appId, session.initialAutoRun.runId)
+    : null);
+  for (const client of applicationClients(appId)) {
+    const workspace = getActiveContext(getState(client)).workspace;
+    if (run) {
+      workspace.activeRun = persistedRunState(run);
+      if (!['starting', 'running'].includes(String(run.status || '').toLowerCase())) {
+        workspace.lastRun = persistedRunReport(run);
+      }
+      send(client, 'ui_run_state', workspace.activeRun);
+    }
+    if (session) {
+      send(client, 'feature_session_state', {
+        ...session,
+        artifacts: uiTestRepository.listArtifacts(appId, session.id),
+        preparedPlan: plan,
+        openStage: run ? 'run' : 'plan',
+      });
+    }
+    if (plan) send(client, 'ui_plan_state', { plan, executionPlan: uiPlanToExecutionPlan(plan) });
+    if (result?.reason === 'launch_failed') {
+      send(client, 'ui_testing_error', {
+        message: `The approved Test Design could not start automatically: ${result.error}`,
+        area: 'execution',
+      });
+      send(client, 'agent_state', 'idle');
+    }
+  }
+}
+
 // ── WebSocket ─────────────────────────────────────────────────────────────────
 wss.on('connection', ws => {
   const rootState = getState(ws);
@@ -957,6 +1296,10 @@ wss.on('connection', ws => {
     let { type, data } = msg;
     const rootState = getState(ws);
     let { app: currentApp, workspace: st } = getActiveContext(rootState);
+
+    if (type === 'heal_answer') {
+      automaticExecutionChannels.get(currentApp.id)?.emit('message', raw);
+    }
 
     if (type === 'assistant_message') {
       const text = String(data?.text || '').trim();

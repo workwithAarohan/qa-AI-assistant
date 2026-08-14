@@ -157,6 +157,24 @@ test('clean certification performs one authoritative final sweep before creating
   assert.ok(session.conversation.some(message => message.structured?.kind === 'certification_summary'));
 });
 
+test('completed certification invokes the post-approval hook once with the canonical ready plan', async t => {
+  const { root, repository, intake } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const completions = [];
+  const service = createService(repository, {
+    onCompleted: async value => completions.push(value),
+  });
+
+  service.start('testapp', intake.id, approval(intake));
+  await service.waitForIdle('testapp', intake.id);
+
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].session.certification.status, 'completed');
+  assert.equal(completions[0].plan.status, 'ready');
+  assert.equal(completions[0].plan.preparationStatus, 'ready');
+  assert.ok(completions[0].plan.approvedExecutionScopeHash);
+});
+
 test('final certification blocks application drift without repairing the approved plan', async t => {
   const { root, repository, intake } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -36,6 +36,7 @@ export function createIntakeCertificationService({
   getApplication = null,
   executionLeases = null,
   onEvent = () => {},
+  onCompleted = () => {},
   maxCycles = RECOVERY_BUDGETS.certification.cycles,
   maxRepairs = RECOVERY_BUDGETS.certification.automationRepairs,
 } = {}) {
@@ -460,6 +461,23 @@ export function createIntakeCertificationService({
     if (jobs.has(jobKey)) return jobs.get(jobKey);
     const job = Promise.resolve()
       .then(() => runJob(appId, intakeId, options))
+      .then(async result => {
+        const intake = repository.getIntake(appId, intakeId);
+        if (intake?.status === 'converted'
+          && intake.convertedSessionId
+          && intake.certification?.status === 'completed') {
+          const session = repository.getSession(appId, intake.convertedSessionId);
+          const plan = session?.planId ? repository.getPlan(appId, session.planId) : null;
+          if (session && plan) {
+            try {
+              await onCompleted({ appId, intake, session, plan });
+            } catch {
+              // Conversion remains authoritative if a post-completion integration fails.
+            }
+          }
+        }
+        return result;
+      })
       .finally(() => jobs.delete(jobKey));
     jobs.set(jobKey, job);
     return job;
