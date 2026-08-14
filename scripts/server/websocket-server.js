@@ -74,6 +74,10 @@ import { createUiTestRepository } from '../ui-testing/repository.js';
 import { createFeatureSessionService } from '../ui-testing/feature-session-service.js';
 import { createIntakeCertificationService } from '../ui-testing/certification-service.js';
 import { createPostApprovalAutoRunService } from '../ui-testing/post-approval-auto-run.js';
+import {
+  projectTestDesignActivity,
+  projectTestDesignActivityEvent,
+} from '../ui-testing/test-design-activity.js';
 import { createIntakePreflightService } from '../ui-testing/preflight-service.js';
 import { createBrowserReconnaissanceService } from '../ui-testing/browser-reconnaissance.js';
 import { createTestEnvironmentAdapterRegistry } from '../applications/test-environment-adapters.js';
@@ -454,6 +458,65 @@ function designIntakeActivityLabel(data = {}) {
   }[data.phase] || data.message || 'Thinking';
 }
 
+function testDesignSessionContext(appId, sessionId, runOverride = null) {
+  const session = uiTestRepository.getSession(appId, sessionId);
+  if (!session) return null;
+  const plan = session.planId ? uiTestRepository.getPlan(appId, session.planId) : null;
+  const runId = runOverride?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null;
+  const run = runOverride || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  return { session, plan, run };
+}
+
+function testDesignIntakePayload(appId, intake, event = null) {
+  if (!intake) return intake;
+  return {
+    ...intake,
+    activityTimeline: event
+      ? projectTestDesignActivityEvent({ intake, event })
+      : projectTestDesignActivity({ intake }),
+  };
+}
+
+function testDesignSessionPayload(appId, session, { plan = null, run = null } = {}) {
+  if (!session) return session;
+  const resolvedPlan = plan || (session.planId ? uiTestRepository.getPlan(appId, session.planId) : null);
+  const runId = run?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null;
+  const resolvedRun = run || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  return {
+    ...session,
+    activityTimeline: projectTestDesignActivity({ session, plan: resolvedPlan, run: resolvedRun }),
+  };
+}
+
+function emitTestDesignActivity(clients, timeline) {
+  if (!timeline?.entity?.id) return;
+  for (const client of clients) send(client, 'test_design_activity', timeline);
+}
+
+function sendDesignIntakeActivity(client, appId, intakeId, event) {
+  const intake = uiTestRepository.getIntake(appId, intakeId);
+  const label = designIntakeActivityLabel(event);
+  send(client, 'design_intake_activity', {
+    intakeId,
+    ...event,
+    label,
+    persistent: event.persistent === true,
+  });
+  if (intake) emitTestDesignActivity(
+    [client],
+    projectTestDesignActivityEvent({ intake, event: { ...event, label } }),
+  );
+}
+
+function broadcastSessionActivity(appId, sessionId, run = null) {
+  const context = testDesignSessionContext(appId, sessionId, run);
+  if (!context) return;
+  emitTestDesignActivity(
+    applicationClients(appId),
+    projectTestDesignActivity(context),
+  );
+}
+
 function createAssistantStream(ws, metadata = {}) {
   const streamId = crypto.randomUUID();
   send(ws, 'assistant_stream_start', {
@@ -487,7 +550,7 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
   const intake = uiTestRepository.getIntake(appId, intakeId);
   if (!intake) return;
   const withArtifacts = {
-    ...intake,
+    ...testDesignIntakePayload(appId, intake),
     artifacts: uiTestRepository.listArtifacts(appId, intake.id),
   };
   if (type === 'activity') {
@@ -498,6 +561,10 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
       label,
       persistent: data.persistent === true,
     }));
+    emitTestDesignActivity(
+      recipients,
+      projectTestDesignActivityEvent({ intake, event: { ...data, label } }),
+    );
     return;
   }
   if (type === 'result' && data.status === 'completed' && data.session) {
@@ -508,12 +575,12 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
         ...withArtifacts,
         convertedPlan,
         convertedSession: {
-          ...session,
+          ...testDesignSessionPayload(appId, session, { plan: convertedPlan }),
           artifacts: uiTestRepository.listArtifacts(appId, session.id),
         },
       });
       send(client, 'feature_session_state', {
-        ...session,
+        ...testDesignSessionPayload(appId, session, { plan: convertedPlan }),
         artifacts: uiTestRepository.listArtifacts(appId, session.id),
         preparedPlan: convertedPlan,
         openStage: 'plan',
@@ -526,6 +593,8 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
         planId: convertedPlan?.id || null,
       });
     });
+    const projectedSession = testDesignSessionPayload(appId, session, { plan: convertedPlan });
+    emitTestDesignActivity(recipients, projectedSession.activityTimeline);
     return;
   }
   recipients.forEach(client => {
@@ -1106,6 +1175,7 @@ async function launchApprovedTestDesignExecution({ appId, session, plan, runId, 
       send(client, 'agent_state', 'running');
       send(client, 'ui_run_state', workspace.activeRun);
     }
+    broadcastSessionActivity(appId, session.id, activeRun);
     send(ws, 'execution_start', {
       module: executionPlan.feature,
       scenario: 'layer-plan',
@@ -1183,6 +1253,7 @@ async function launchApprovedTestDesignExecution({ appId, session, plan, runId, 
           workspace.activeRun = { ...activeRun, completed };
           send(client, 'ui_run_state', workspace.activeRun);
         }
+        broadcastSessionActivity(appId, session.id, { ...activeRun, completed });
       }
       planProgress(ws, { layer: layer.type, status: layerFailed ? 'failed' : layerHealed ? 'healed' : 'passed' });
     }
@@ -1229,6 +1300,14 @@ async function launchApprovedTestDesignExecution({ appId, session, plan, runId, 
       send(client, 'agent_state', 'idle');
       send(client, 'modules', loadModulesForApp(targetApp));
     }
+    broadcastSessionActivity(appId, session.id, {
+      ...activeRun,
+      status,
+      completed,
+      completedAt,
+      durationMs,
+      summary,
+    });
     return {
       status,
       targetUrl: targetApp.baseUrl,
@@ -1262,7 +1341,7 @@ function broadcastPostApprovalAutoRunResult(appId, sessionId, planId, result) {
     }
     if (session) {
       send(client, 'feature_session_state', {
-        ...session,
+        ...testDesignSessionPayload(appId, session, { plan, run }),
         artifacts: uiTestRepository.listArtifacts(appId, session.id),
         preparedPlan: plan,
         openStage: run ? 'run' : 'plan',
@@ -1277,6 +1356,7 @@ function broadcastPostApprovalAutoRunResult(appId, sessionId, planId, result) {
       send(client, 'agent_state', 'idle');
     }
   }
+  if (session) broadcastSessionActivity(appId, session.id, run);
 }
 
 // ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -1468,8 +1548,7 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const currentIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: currentIntake?.status === 'reviewing_cases' ? 'refining_cases' : 'analyzing',
           label: currentIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Thinking',
           message: currentIntake?.status === 'reviewing_cases'
@@ -1520,8 +1599,7 @@ wss.on('connection', ws => {
     if (type === 'analyze_design_intake') {
       try {
         send(ws, 'agent_state', 'thinking');
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: 'reading_files',
           label: 'Reading uploaded files',
           message: 'Reading uploaded files',
@@ -1543,8 +1621,7 @@ wss.on('connection', ws => {
     if (type === 'resolve_design_intake_gap') {
       try {
         send(ws, 'agent_state', 'thinking');
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: 'checking_requirements',
           label: 'Checking requirement gaps',
           message: 'Applying the answer and checking whether more requirement decisions are needed.',
@@ -1583,8 +1660,7 @@ wss.on('connection', ws => {
     if (type === 'submit_design_intake_gap_answers') {
       try {
         send(ws, 'agent_state', 'thinking');
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: 'checking_requirements',
           label: 'Checking requirement answers',
           message: 'Validating the requirement decisions before generating test cases.',
@@ -1735,8 +1811,7 @@ wss.on('connection', ws => {
       try {
         const current = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
         const testCase = current?.proposedCases?.find(candidate => candidate.id === data?.caseId);
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           preflightId: data?.preflightId,
           caseId: data?.caseId,
           phase: 'retrying_preflight_case',

@@ -1,4 +1,9 @@
 import { esc, toast } from '../dom.js';
+import {
+  mergeTestDesignActivityTimeline,
+  renderTestDesignActivity,
+  testDesignActivityMarkup,
+} from './test-design-activity.js';
 
 function formatDate(value) {
   if (!value) return 'Never';
@@ -105,6 +110,23 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   };
 
   const base = () => `/api/apps/${encodeURIComponent(state.appId)}/ui-testing`;
+
+  function activeActivityTimeline() {
+    return state.designIntakeMode
+      ? state.designIntake?.activityTimeline || null
+      : state.activeSession?.activityTimeline || null;
+  }
+
+  function activityTimelineHostMarkup() {
+    return `<div class="test-design-activity-host" data-test-design-activity-host>${testDesignActivityMarkup(activeActivityTimeline())}</div>`;
+  }
+
+  function renderActivityTimeline() {
+    renderTestDesignActivity(
+      document.querySelector('[data-test-design-activity-host]'),
+      activeActivityTimeline(),
+    );
+  }
 
   async function refresh(appId = getApp()?.id, journeyState = {}) {
     if (!appId) return;
@@ -790,8 +812,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const session = state.activeSession;
     const host = document.getElementById('session-detail');
     if (state.designIntakeMode) {
-      host.className = 'session-detail-empty design-intake-placeholder';
-      host.innerHTML = '<div><span class="eyebrow">Conversation-first intake</span><strong>No Test Design has been created</strong><p>Describe the feature and attach supporting files in AEGIS. A form and list entry will appear only after you approve the intake summary.</p></div>';
+      host.className = 'session-detail design-intake-placeholder';
+      host.innerHTML = `<div class="design-intake-empty-copy"><span class="eyebrow">Conversation-first intake</span><strong>No Test Design has been created</strong><p>Describe the feature and attach supporting files in AEGIS. A form and list entry will appear only after you approve the intake summary.</p></div>${activityTimelineHostMarkup()}`;
       return;
     }
     if (!session) {
@@ -820,6 +842,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       <div><span class="eyebrow">${esc(humanStatus(session.status))} test design</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Describe the new behavior in chat or complete the design context below.')}</p></div>
       <div class="session-head-actions"><button class="icon-command" data-ui-action="discuss-session" aria-label="Discuss this test design" title="Discuss with AEGIS">${icon('message')}</button>${session.status === 'active' ? `<button class="icon-command" data-ui-action="complete-session" aria-label="Complete this test design" title="Mark complete">${icon('check')}</button>` : ''}${session.status !== 'archived' ? `<button class="icon-command" data-ui-action="archive-session" aria-label="Archive this test design" title="Archive design">${icon('archive')}</button>` : `<button class="icon-command danger" data-ui-action="delete-session" aria-label="Delete this test design" title="Delete design">${icon('trash')}</button>`}</div>
     </div>
+    ${activityTimelineHostMarkup()}
     <div class="session-stage-strip">${stages.map(([id, label], index) => `<button data-ui-action="session-stage" data-stage="${id}" class="${index < currentStageIndex && sessionStageEnabled(id) ? 'complete' : index === currentStageIndex ? 'active' : ''}" ${sessionStageEnabled(id) ? '' : 'disabled'}><i>${index + 1}</i>${label}</button>`).join('')}</div>
     ${stageContent}`;
     document.getElementById('session-add-files')?.addEventListener('change', event => uploadFiles(session.id, event.target.files));
@@ -1468,7 +1491,13 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       const previousAnalysisId = state.activeSession?.analysis?.id;
       const previousAnalysisStatus = state.activeSession?.analysis?.status;
       const previousProposalStatus = state.activeSession?.analysis?.proposalStatus;
-      state.activeSession = data;
+      const priorTimeline = state.activeSession?.id === data.id ? state.activeSession.activityTimeline : null;
+      state.activeSession = {
+        ...data,
+        activityTimeline: data.activityTimeline
+          ? mergeTestDesignActivityTimeline(priorTimeline, data.activityTimeline)
+          : priorTimeline,
+      };
       if (data.preparedPlan) state.sessionPlan = data.preparedPlan;
       const index = state.sessions.findIndex(session => session.id === data.id);
       if (index >= 0) state.sessions[index] = data;
@@ -1501,7 +1530,13 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return true;
     }
     if (type === 'design_intake_state') {
-      state.designIntake = data;
+      const priorTimeline = state.designIntake?.id === data.id ? state.designIntake.activityTimeline : null;
+      state.designIntake = {
+        ...data,
+        activityTimeline: data.activityTimeline
+          ? mergeTestDesignActivityTimeline(priorTimeline, data.activityTimeline)
+          : priorTimeline,
+      };
       const pendingDecision = state.pendingIntakeDecision;
       const shouldContinueDecision = pendingDecision
         && data.id === pendingDecision.intakeId
@@ -1541,6 +1576,22 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       renderSessions();
       renderSessionDetail();
       onDesignIntake(data, { passive: true });
+      return true;
+    }
+    if (type === 'test_design_activity') {
+      if (data.entity?.type === 'intake' && state.designIntake?.id === data.entity.id) {
+        state.designIntake = {
+          ...state.designIntake,
+          activityTimeline: mergeTestDesignActivityTimeline(state.designIntake.activityTimeline, data),
+        };
+        renderActivityTimeline();
+      } else if (data.entity?.type === 'session' && state.activeSession?.id === data.entity.id) {
+        state.activeSession = {
+          ...state.activeSession,
+          activityTimeline: mergeTestDesignActivityTimeline(state.activeSession.activityTimeline, data),
+        };
+        renderActivityTimeline();
+      }
       return true;
     }
     if (type === 'design_intake_activity') {
