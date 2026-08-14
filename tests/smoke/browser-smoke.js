@@ -571,6 +571,19 @@ try {
     throw new Error('Approved intake did not open the canonical Test Design with a prepared plan');
   }
   if (!await page.locator('.design-intake-created').count()) throw new Error('The completed approval action is not permanently labeled');
+  const canonicalDesignHierarchy = await page.evaluate(() => {
+    const detail = document.querySelector('.session-detail');
+    const activity = detail?.querySelector('.test-design-activity-host');
+    const summary = detail?.querySelector('.test-design-state-host');
+    const stages = detail?.querySelector('.session-stage-strip.compact');
+    if (!detail || !activity || !summary || !stages) return false;
+    const children = [...detail.children];
+    return children.indexOf(activity) < children.indexOf(summary)
+      && children.indexOf(summary) < children.indexOf(stages);
+  });
+  if (!canonicalDesignHierarchy) throw new Error('Test Design does not prioritize activity, current state, then compact stage navigation');
+  if (await page.locator('.test-design-state-actions .btn.primary').count() > 1) throw new Error('Test Design exposes competing primary actions');
+  if (!await page.locator('.session-stage-strip.compact [aria-current="step"]').count()) throw new Error('Test Design compact stages do not expose the current stage');
   await page.locator('.session-stage-strip [data-stage="context"]').click();
   await page.waitForSelector('#session-context-form');
   await page.waitForFunction(() => [...document.querySelectorAll('.artifact-row strong')].some(element => element.textContent === 'smoke-requirements.txt'));
@@ -644,11 +657,15 @@ try {
   await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="cases"]')?.classList.contains('active'));
   if (!await page.locator('[data-session-content="cases"]').isVisible()) throw new Error('Feature Session Cases step has no dedicated content');
   if (await page.locator('.draft-case').count() !== 2) throw new Error('Approved proposals were not materialized as editable cases');
+  if (await page.locator('.draft-case details[open]').count()) throw new Error('Test Design cases do not open in compact review-first mode');
+  if (!await page.locator('.case-priority-summary').count()) throw new Error('Test Design Cases does not summarize priority distribution');
+  if (await page.locator('.test-design-state-actions .btn.primary').count() !== 1) throw new Error('Cases does not expose one clear primary action');
   if (await page.locator('#session-context-form').count()) throw new Error('Feature Session repeats Context UI inside the Cases step');
   await page.locator('[data-ui-action="create-session-plan"]').click();
   await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="plan"]')?.classList.contains('active'));
   if (!await page.locator('#sessions-panel').isVisible() || await page.locator('#planning-workspace').isVisible()) throw new Error('Feature Session plan escaped into the reusable UI Testing journey');
   if (await page.locator('.session-plan-row').count() !== 2) throw new Error('Feature Session Plan step did not render its selected cases');
+  if (!await page.locator('[data-session-content="plan"] h3', { hasText: 'What will run' }).count()) throw new Error('Test Design Plan does not explain the exact runnable scope');
   await page.evaluate(async id => { await fetch(`/api/apps/testapp/ui-testing/sessions/${id}`, { method: 'DELETE' }); localStorage.removeItem('aegis.ui-session.testapp'); }, smokeSessionId);
   smokeSessionId = null;
 

@@ -4,6 +4,11 @@ import {
   renderTestDesignActivity,
   testDesignActivityMarkup,
 } from './test-design-activity.js';
+import {
+  compactStageNavigationMarkup,
+  deriveTestDesignWorkspaceView,
+  testDesignStateSummaryMarkup,
+} from './test-design-workspace.js';
 
 function formatDate(value) {
   if (!value) return 'Never';
@@ -121,11 +126,28 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     return `<div class="test-design-activity-host" data-test-design-activity-host>${testDesignActivityMarkup(activeActivityTimeline())}</div>`;
   }
 
+  function activeDesignWorkspaceView() {
+    return deriveTestDesignWorkspaceView({
+      intake: state.designIntakeMode ? state.designIntake : null,
+      session: state.designIntakeMode ? null : state.activeSession,
+      plan: state.sessionPlan,
+      run: state.sessionRun,
+      timeline: activeActivityTimeline(),
+      stage: state.activeSessionStage,
+    });
+  }
+
+  function stateSummaryHostMarkup() {
+    return `<div class="test-design-state-host" data-test-design-state-host>${testDesignStateSummaryMarkup(activeDesignWorkspaceView(), esc)}</div>`;
+  }
+
   function renderActivityTimeline() {
     renderTestDesignActivity(
       document.querySelector('[data-test-design-activity-host]'),
       activeActivityTimeline(),
     );
+    const stateHost = document.querySelector('[data-test-design-state-host]');
+    if (stateHost) stateHost.innerHTML = testDesignStateSummaryMarkup(activeDesignWorkspaceView(), esc);
   }
 
   async function refresh(appId = getApp()?.id, journeyState = {}) {
@@ -661,13 +683,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
 
   function draftCaseMarkup(testCase) {
     return `<article class="draft-case ${state.changedDraftCaseIds.has(testCase.id) ? 'case-changed' : ''}" data-draft-id="${esc(testCase.id)}">
-      <div class="draft-case-head">
-        <label class="case-check"><input type="checkbox" data-draft-select="${esc(testCase.id)}" ${testCase.selected !== false ? 'checked' : ''}><span></span></label>
-        <input class="draft-title" data-draft-field="title" value="${esc(testCase.title)}" aria-label="Test case title">
-        <select data-draft-field="priority" aria-label="Priority">${['low','medium','high','critical'].map(value => `<option value="${value}" ${testCase.priority === value ? 'selected' : ''}>${humanStatus(value)}</option>`).join('')}</select>
-      </div>
-      <textarea data-draft-field="objective" rows="2" aria-label="Objective">${esc(testCase.objective)}</textarea>
-      <div class="draft-meta"><strong>Expected results</strong><textarea data-draft-field="expectedResults" rows="2" aria-label="Expected results">${esc((testCase.expectedResults || []).join('\n'))}</textarea></div>
+      <details>
+        <summary><label class="case-check"><input type="checkbox" data-draft-select="${esc(testCase.id)}" ${testCase.selected !== false ? 'checked' : ''}><span></span></label><span><strong>${esc(testCase.title)}</strong><small>${esc(testCase.objective || 'No description')}</small></span><b class="priority ${esc(testCase.priority)}">${esc(humanStatus(testCase.priority))}</b><em>Edit</em></summary>
+        <div class="draft-case-editor">
+          <label>Title<input class="draft-title" data-draft-field="title" value="${esc(testCase.title)}"></label>
+          <label>Priority<select data-draft-field="priority">${['low','medium','high','critical'].map(value => `<option value="${value}" ${testCase.priority === value ? 'selected' : ''}>${humanStatus(value)}</option>`).join('')}</select></label>
+          <label class="wide">Description<textarea data-draft-field="objective" rows="2">${esc(testCase.objective)}</textarea></label>
+          <label class="wide">Expected results<textarea data-draft-field="expectedResults" rows="2">${esc((testCase.expectedResults || []).join('\n'))}</textarea></label>
+        </div>
+      </details>
     </article>`;
   }
 
@@ -731,7 +755,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   function sessionContextMarkup(session, { artifacts, questions, contextReady, existingFeatureId, newFeatureName, featureOptions }) {
     const analysisBusy = ['analyzing', 'generating_cases'].includes(session.analysis?.status);
     return `<div class="session-stage-content" data-session-content="context">
-      <div class="session-stage-heading"><div><span>Step 1</span><h3>Define the testing context</h3><p>Describe the feature and attach evidence before asking the assistant to propose cases.</p></div><span class="context-readiness ${contextReady ? 'ready' : ''}">${contextReady ? 'Context available' : 'Needs context'}</span></div>
+      <div class="session-stage-heading"><div><span>Context</span><h3>What AEGIS knows</h3><p>${contextReady ? 'Feature goal, target, and private source material.' : 'A meaningful title and observable goal are still required.'}</p></div><span class="context-readiness ${contextReady ? 'ready' : ''}">${contextReady ? 'Available' : 'Needs context'}</span></div>
       <div class="session-environment-lock"><span class="environment-lock-icon">⌾</span><div><strong>${esc(getApp()?.name || 'Application')} environment</strong><p>Execution is locked to the selected application. Generated tests cannot navigate to another origin.</p></div><code>${esc(getApp()?.baseUrl || 'Configured application URL')}</code></div>
       <form id="session-context-form" class="session-context-editor">
         <div class="session-context-fields">
@@ -740,7 +764,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           <label class="session-goal-field">Testing goal<textarea name="goal" rows="3" maxlength="2000" placeholder="Describe the behavior and observable outcome QA should validate.">${esc(session.goal || '')}</textarea></label>
           <label data-new-feature-field>New feature name<input name="featureName" maxlength="80" value="${attr(newFeatureName)}" placeholder="Permissions"></label>
         </div>
-      <div class="session-context-footer"><span>Changes and files stay private to this test design.</span><button class="btn primary" type="submit">Save context</button></div>
+      <div class="session-context-footer"><span>Changes and files stay private to this Test Design.</span><button class="btn ghost" type="submit">Save context</button></div>
       </form>
       <section class="session-section session-upload-dropzone">
         <div class="session-section-head"><div><h3>Source material</h3><p>Requirements and test cases used only inside this session.</p></div><label class="btn ghost upload-button">${artifacts.length ? 'Upload more' : 'Upload files'}<input id="session-add-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json"></label></div>
@@ -748,7 +772,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       </section>
       ${analysisMarkup(session)}
       ${questions.length && session.analysis?.status === 'not_started' ? `<div class="clarification-box"><strong>More information needed</strong>${questions.map(question => `<p>${esc(question)}</p>`).join('')}</div>` : ''}
-      <div class="session-stage-actions"><span>Analysis requires a meaningful title and goal, and uses only this design's conversation and sources.</span><button class="btn primary" data-ui-action="analyze-session" ${analysisBusy || !contextReady ? 'disabled' : ''}>${analysisBusy ? 'Analyzing...' : session.analysis?.status === 'failed' ? 'Retry analysis' : session.analysis?.status === 'ready' ? 'Analyze again' : 'Analyze context'}</button></div>
+      <div class="session-stage-actions"><span>${analysisBusy ? 'AEGIS is analyzing the saved context.' : 'Analysis uses only this design’s conversation and private sources.'}</span><button class="btn ${session.analysis?.status === 'failed' ? 'primary' : 'ghost'}" data-ui-action="analyze-session" ${analysisBusy || !contextReady ? 'disabled' : ''}>${analysisBusy ? 'Analyzing...' : session.analysis?.status === 'failed' ? 'Retry analysis' : session.analysis?.status === 'ready' ? 'Analyze again' : 'Analyze context'}</button></div>
     </div>`;
   }
 
@@ -757,38 +781,39 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       .map(priority => [priority, session.draftCases.filter(testCase => testCase.priority === priority)])
       .filter(([, cases]) => cases.length);
     return `<div class="session-stage-content" data-session-content="cases">
-      <div class="session-stage-heading"><div><span>Step 2</span><h3>Edit approved test cases</h3><p>Modify scope and expected outcomes in this form or ask AEGIS in chat. Nothing is permanent yet.</p></div><span class="session-stage-count">${session.draftCases.length} editable</span></div>
+      <div class="session-stage-heading"><div><span>Cases</span><h3>Proposed coverage</h3><p>Scan the selected scope. Expand a case only when its details need editing.</p></div><span class="session-stage-count">${session.draftCases.filter(testCase => testCase.selected !== false).length} selected</span></div>
+      <div class="case-priority-summary" aria-label="Priority distribution">${groups.map(([priority, cases]) => `<span class="${priority}"><strong>${cases.length}</strong>${humanStatus(priority)}</span>`).join('')}</div>
       <div id="draft-case-list">${groups.map(([priority, cases]) => `<section class="draft-risk-group" data-risk="${priority}"><header><strong>${humanStatus(priority)}</strong><span>${cases.length} case${cases.length === 1 ? '' : 's'}</span></header>${cases.map(draftCaseMarkup).join('')}</section>`).join('')}</div>
-      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="context">Back to context</button><span>Only selected cases will enter the session plan.</span><button class="btn ghost" data-ui-action="save-draft-cases">Save edits</button><button class="btn primary" data-ui-action="create-session-plan">Create test plan</button></div>
+      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="context">View context</button><span>Only checked cases enter the private execution plan.</span></div>
     </div>`;
   }
 
   function sessionPlanMarkup(plan) {
-    if (!plan) return '<div class="inline-empty">The session plan is unavailable. Return to Cases and create it again.</div>';
+    if (!plan) return '<div class="inline-empty"><strong>No plan is available</strong><span>Return to Cases and create the private execution plan again.</span></div>';
     const ready = plan.preparationStatus === 'ready';
     const preparing = plan.preparationStatus === 'preparing';
     return `<div class="session-stage-content" data-session-content="plan">
-      <div class="session-stage-heading"><div><span>Step 3</span><h3>${esc(plan.name)}</h3><p>Review the exact session-only scope and prepare supported browser actions before execution.</p></div><span class="readiness ${ready ? 'ready' : 'needs_preparation'}">${esc(humanStatus(plan.preparationStatus))}</span></div>
+      <div class="session-stage-heading"><div><span>Plan</span><h3>What will run</h3><p>${plan.items.length} ordered tests · ${plan.items.reduce((total, item) => total + (item.steps?.length || 0), 0)} browser steps</p></div><span class="readiness ${ready ? 'ready' : 'needs_preparation'}">${ready ? 'Ready' : esc(humanStatus(plan.preparationStatus))}</span></div>
       <div class="session-plan-list">${plan.items.map((item, index) => `<article class="session-plan-row">
-        <span class="session-plan-order">${index + 1}</span><div><strong>${esc(item.title)}</strong><p>${esc(item.objective)}</p></div><span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps` : 'Needs preparation'}</span>
+        <span class="session-plan-order">${index + 1}</span><div><strong>${esc(item.title)}</strong><p>${item.autoAdded ? 'Dependency added · ' : ''}${esc(item.objective)}</p></div><span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps · Ready` : 'Needs preparation'}</span>
         ${item.steps?.length ? `<button class="icon-command" data-ui-action="preview-session-plan-case" data-id="${esc(item.draftCaseId || item.scenarioId)}" aria-label="Preview steps for ${attr(item.title)}" title="Preview steps">${icon('preview')}</button>` : '<span></span>'}
       </article>`).join('')}</div>
-      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="cases">Modify cases</button><span>${ready ? 'The ordered steps are ready for QA execution.' : 'Preparation validates every generated action before Run is enabled.'}</span><button class="btn primary" data-ui-action="session-plan-primary" ${preparing ? 'disabled' : ''}>${preparing ? 'Preparing...' : ready ? 'Run plan' : 'Prepare plan'}</button></div>
+      <div class="session-stage-actions"><span>${ready ? 'The initial approved execution starts automatically; Run again remains available after completion.' : preparing ? 'AEGIS is validating the plan.' : 'Preparation validates every generated action before execution.'}</span></div>
     </div>`;
   }
 
   function sessionRunMarkup(session, run) {
-    if (!run) return `<div class="session-stage-content"><div class="session-stage-heading"><div><span>Step 4</span><h3>Run the prepared plan</h3><p>No execution has started for this session.</p></div></div><div class="inline-empty">Return to Plan when the browser steps are ready.</div><div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="plan">View plan</button></div></div>`;
+    if (!run) return `<div class="session-stage-content"><div class="session-stage-heading"><div><span>Run</span><h3>Execution has not started</h3><p>Certification starts the approved run automatically.</p></div></div><div class="inline-empty"><strong>No execution evidence yet</strong><span>The approved plan will appear here when execution begins.</span></div><div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="plan">View plan</button></div></div>`;
     const running = run.status === 'running' || run.status === 'starting';
     const summary = run.summary || {};
     const total = run.total || summary.total || run.results?.length || state.sessionPlan?.items?.length || 0;
     const completed = run.completed ?? (running ? 0 : total);
     const passed = ['success', 'pass', 'passed'].includes(String(run.status).toLowerCase());
     return `<div class="session-stage-content" data-session-content="run">
-      <div class="session-stage-heading"><div><span>Step 4</span><h3>${running ? 'Executing session plan' : passed ? 'Session run passed' : 'Session run needs review'}</h3><p>${running ? `${completed} of ${total} test cases complete. The visible browser continues running.` : `${summary.passed || 0} passed · ${summary.failed || 0} failed · ${summary.healed || 0} healed`}</p></div><span class="state-pill ${running ? 'running' : passed ? 'verified' : 'review_required'}">${running ? 'Running' : passed ? 'Passed' : 'Failed'}</span></div>
+      <div class="session-stage-heading"><div><span>Run</span><h3>${running ? 'Execution in progress' : passed ? 'Execution passed' : 'Execution needs review'}</h3><p>${running ? `${completed} of ${total} tests complete.` : `${summary.passed || 0} passed · ${summary.failed || 0} failed · ${summary.healed || 0} healed`}</p></div><span class="state-pill ${running ? 'running' : passed ? 'verified' : 'review_required'}">${running ? 'Running' : passed ? 'Passed' : 'Failed'}</span></div>
       ${running ? `<div class="session-run-progress"><span style="width:${total ? Math.round((completed / total) * 100) : 0}%"></span></div>` : ''}
       <div class="session-run-results">${run.results?.length ? run.results.map(result => `<article><span class="history-status ${runStatus(result.status)}"></span><div><strong>${esc(result.scenarioName || humanStatus(result.scenarioId))}</strong><p>${result.error ? esc(result.error) : result.healCount ? `Passed after ${result.healCount} heal` : 'Execution completed'}</p></div><span class="history-outcome ${runStatus(result.status)}">${runStatus(result.status) === 'success' ? 'Passed' : 'Failed'}</span></article>`).join('') : `<div class="inline-empty">${running ? 'Scenario results will appear here after execution.' : 'Detailed results are unavailable for this run.'}</div>`}</div>
-      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="plan">View plan</button><button class="btn ghost" data-ui-action="open-live-execution">Open live execution</button><span>${running ? 'You can leave this section; execution continues in Executions.' : 'Review the outcome before choosing permanent coverage.'}</span>${!running ? '<button class="btn primary" data-ui-action="session-stage" data-stage="promote">Review promotion</button>' : ''}</div>
+      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="plan">View immutable plan</button>${!running ? '<button class="btn ghost" data-ui-action="session-stage" data-stage="promote">Optional promotion</button>' : ''}<span>${running ? 'Execution continues if you leave this workspace.' : 'Promotion is separate and optional.'}</span></div>
     </div>`;
   }
 
@@ -797,14 +822,14 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const resultMap = new Map((run?.results || []).map(result => [result.draftCaseId || result.scenarioId, result]));
     const remaining = session.draftCases.filter(testCase => !promoted.has(testCase.id));
     return `<div class="session-stage-content" data-session-content="promote">
-      <div class="session-stage-heading"><div><span>Step 5</span><h3>Choose reusable coverage</h3><p>Promotion is explicit. Selected cases enter Test Library as Draft and remain linked to this design.</p></div><span class="session-stage-count">${promoted.size} promoted</span></div>
+      <div class="session-stage-heading"><div><span>Optional reuse</span><h3>Promote to Test Library</h3><p>Private cases become reusable Draft assets only when you select and promote them.</p></div><span class="session-stage-count">${remaining.length} private</span></div>
       <div class="session-promotion-list">${session.draftCases.map(testCase => {
         const result = resultMap.get(testCase.id);
         const isPromoted = promoted.has(testCase.id);
         const status = result ? runStatus(result.status) : 'unknown';
         return `<label class="session-promotion-row ${isPromoted ? 'promoted' : ''}"><span class="case-check"><input type="checkbox" data-promote-select="${esc(testCase.id)}" ${isPromoted ? 'checked disabled' : ''}><span aria-hidden="true"></span></span><span><strong>${esc(testCase.title)}</strong><small>${isPromoted ? 'Promoted as Draft' : result ? (status === 'success' ? 'Latest run passed' : 'Latest run failed') : 'No matching result'}</small></span><span class="state-pill ${isPromoted ? 'draft' : status === 'success' ? 'verified' : 'review_required'}">${isPromoted ? 'Draft' : result ? humanStatus(status) : 'Not run'}</span></label>`;
       }).join('')}</div>
-      <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="run">Back to results</button><span>${remaining.length ? 'Promoted cases are copied; unselected proposals remain private to this session.' : 'Every proposed case has been promoted.'}</span>${remaining.length ? '<button class="btn primary" data-ui-action="promote-drafts">Promote selected</button>' : ''}</div>
+      <div class="session-stage-actions"><span>${remaining.length ? 'Unchecked cases remain private to this Test Design.' : 'Every proposed case is now represented in Test Library.'}</span></div>
     </div>`;
   }
 
@@ -813,7 +838,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const host = document.getElementById('session-detail');
     if (state.designIntakeMode) {
       host.className = 'session-detail design-intake-placeholder';
-      host.innerHTML = `<div class="design-intake-empty-copy"><span class="eyebrow">Conversation-first intake</span><strong>No Test Design has been created</strong><p>Describe the feature and attach supporting files in AEGIS. A form and list entry will appear only after you approve the intake summary.</p></div>${activityTimelineHostMarkup()}`;
+      host.innerHTML = `${activityTimelineHostMarkup()}${stateSummaryHostMarkup()}<div class="design-intake-empty-copy"><span class="eyebrow">Private design intake</span><strong>Working with AEGIS</strong><p>Your understanding, requirement decisions, and proposed cases remain private until validation and approval create the Test Design.</p></div>`;
       return;
     }
     if (!session) {
@@ -830,7 +855,6 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const contextReady = meaningfulTitle && session.goal?.trim().length >= 12;
     const stages = [['context','Context'],['cases','Cases'],['plan','Plan'],['run','Run'],['promote','Promote']];
     if (!sessionStageEnabled(state.activeSessionStage)) state.activeSessionStage = inferredSessionStage(session);
-    const currentStageIndex = stages.findIndex(([id]) => id === state.activeSessionStage);
     const stageContent = state.activeSessionStage === 'context'
       ? sessionContextMarkup(session, { artifacts, questions, contextReady, existingFeatureId, newFeatureName, featureOptions })
       : state.activeSessionStage === 'cases' ? sessionCasesMarkup(session)
@@ -839,11 +863,12 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
             : sessionPromoteMarkup(session, state.sessionRun);
     host.className = 'session-detail';
     host.innerHTML = `<div class="session-detail-head">
-      <div><span class="eyebrow">${esc(humanStatus(session.status))} test design</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Describe the new behavior in chat or complete the design context below.')}</p></div>
+      <div><span class="eyebrow">${esc(humanStatus(session.status))}</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Feature context is not yet available.')}</p></div>
       <div class="session-head-actions"><button class="icon-command" data-ui-action="discuss-session" aria-label="Discuss this test design" title="Discuss with AEGIS">${icon('message')}</button>${session.status === 'active' ? `<button class="icon-command" data-ui-action="complete-session" aria-label="Complete this test design" title="Mark complete">${icon('check')}</button>` : ''}${session.status !== 'archived' ? `<button class="icon-command" data-ui-action="archive-session" aria-label="Archive this test design" title="Archive design">${icon('archive')}</button>` : `<button class="icon-command danger" data-ui-action="delete-session" aria-label="Delete this test design" title="Delete design">${icon('trash')}</button>`}</div>
     </div>
     ${activityTimelineHostMarkup()}
-    <div class="session-stage-strip">${stages.map(([id, label], index) => `<button data-ui-action="session-stage" data-stage="${id}" class="${index < currentStageIndex && sessionStageEnabled(id) ? 'complete' : index === currentStageIndex ? 'active' : ''}" ${sessionStageEnabled(id) ? '' : 'disabled'}><i>${index + 1}</i>${label}</button>`).join('')}</div>
+    ${stateSummaryHostMarkup()}
+    ${compactStageNavigationMarkup(stages, state.activeSessionStage, sessionStageEnabled, esc)}
     ${stageContent}`;
     document.getElementById('session-add-files')?.addEventListener('change', event => uploadFiles(session.id, event.target.files));
     const featureSelect = host.querySelector('[name="featureId"]');
@@ -1350,6 +1375,12 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       else state.selectedCases.delete(event.target.dataset.uiSelectCase);
       renderSelectionBar();
       onStateChange();
+    }
+    if (event.target.matches('[data-draft-select]') && state.activeSession) {
+      const draft = state.activeSession.draftCases?.find(testCase => testCase.id === event.target.dataset.draftSelect);
+      if (draft) draft.selected = event.target.checked;
+      const summaryHost = document.querySelector('[data-test-design-state-host]');
+      if (summaryHost) summaryHost.innerHTML = testDesignStateSummaryMarkup(activeDesignWorkspaceView(), esc);
     }
     if (event.target.matches('[data-intake-proposal-selected]')) {
       const workflow = event.target.closest('[data-design-intake-workflow]');

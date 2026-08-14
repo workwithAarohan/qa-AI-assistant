@@ -122,7 +122,7 @@ export function testDesignActivityMarkup(timeline, { openIds = new Set() } = {})
   return `<section class="test-design-activity" aria-labelledby="test-design-activity-title">
     <header><div><span>Agent activity</span><h3 id="test-design-activity-title">Test Design progress</h3></div><small>${topLevel.filter(activity => activity.status === 'completed').length} of ${topLevel.length} complete</small></header>
     ${commentary ? `<div class="test-design-commentary ${escapeHtml(current?.status || '')}" role="status" aria-live="polite" aria-atomic="true">
-      <span>${escapeHtml(current?.status === 'waiting' ? 'Waiting for you' : current?.status === 'failed' ? 'Needs attention' : 'Current activity')}</span>
+      <span>${escapeHtml(current?.status === 'waiting' ? 'Waiting for you' : current?.status === 'failed' ? 'Needs attention' : `Current · ${current?.title || 'Activity'}`)}</span>
       <p>${escapeHtml(commentary.message)}</p>
     </div>` : ''}
     <ol class="test-design-activity-list">${topLevel.map(activity => activityMarkup(
