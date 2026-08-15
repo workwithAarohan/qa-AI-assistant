@@ -401,7 +401,7 @@ test('targeted preflight retry preserves passed cases and reruns only the failed
   service.start('testapp', fixture.intake.id, {
     analysisId: fixture.intake.analysis.id,
     proposalRevision: fixture.intake.proposalRevision,
-  });
+  }, { skipAutomaticTargetedRecovery: true });
   await service.waitForIdle('testapp', fixture.intake.id);
   const needsReview = fixture.repository.getIntake('testapp', fixture.intake.id);
   const preservedResult = needsReview.preflight.caseResults.find(result => result.caseId === fixture.testCase.id);

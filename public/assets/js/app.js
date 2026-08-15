@@ -1217,7 +1217,10 @@ async function sendChat() {
     addChatMsg('Attach files after starting or discussing a Test Design so they remain isolated from general application knowledge.', 'agent', 'error');
     return;
   }
-  showAssistantActivity(pendingChatFiles.length ? 'Reading uploaded files' : 'Thinking');
+  const designActivityLabel = designIntakeId
+    ? (activeDesignIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Understanding requirements')
+    : 'Thinking';
+  showAssistantActivity(pendingChatFiles.length ? 'Reading uploaded files' : designActivityLabel);
   updateChatPlaceholder('thinking');
   if (featureSessionId || designIntakeId) {
     try {
@@ -1235,7 +1238,7 @@ async function sendChat() {
   addChatMsg(val, 'user', null, { messageId, files });
   pendingChatFiles = [];
   renderPendingChatFiles();
-  showAssistantActivity(files.length ? 'Reading uploaded files' : 'Thinking');
+  showAssistantActivity(files.length ? 'Reading uploaded files' : designActivityLabel);
   ws.send(JSON.stringify({
     type: 'assistant_message',
     data: {
@@ -2618,7 +2621,7 @@ function intakeCommentaryPhase(message) {
   if (message.kind !== 'certification') return null;
   return kind === 'preflight' || /prepar|sandbox|selector|certif|verification/i.test(message.text || '')
     ? 'Preparation'
-    : 'Thinking';
+    : 'Analysis';
 }
 
 function appendDesignIntakeCommentary(message, intake, phase) {
@@ -2646,7 +2649,7 @@ function collapseDesignIntakeCommentary(intake) {
   const commentary = [...messages.querySelectorAll(
     `.intake-commentary-message[data-assistant-context-key="intake:${CSS.escape(intake.id)}"]`,
   )];
-  for (const phase of ['Thinking', 'Preparation']) {
+  for (const phase of ['Analysis', 'Preparation']) {
     const rows = commentary.filter(row => row.dataset.intakeCommentaryPhase === phase);
     if (!rows.length) continue;
     const section = document.createElement('details');
@@ -2947,15 +2950,15 @@ function renderDesignIntakeWorkflow(intake) {
   }).join('');
   const activePreflightIssue = preflightIssues[0] || null;
   const preflightIssueCards = (activePreflightIssue ? [activePreflightIssue] : []).map(issue => {
-    const autoFix = issue.availableActions?.includes('auto_fix');
     const manualDecision = ['functional_defect', 'unknown'].includes(issue.type);
+    const environmentDecision = issue.type === 'environment_error';
     return `<article class="intake-preflight-issue" data-preflight-case-issue="${esc(issue.caseId)}">
       <header><span>${esc(issue.type.replace(/_/g, ' '))}</span><strong>${esc(issue.caseTitle || issue.caseId)}</strong></header>
       <p>${esc(issue.error || 'This test case needs QA review.')}</p>
       <details><summary>Review evidence</summary><p>Failed step: ${esc(stepLabel(issue.failedStep))}</p><pre>${esc(JSON.stringify(issue.evidence || {}, null, 2))}</pre></details>
       <footer>
-        ${autoFix ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Auto-fix available</button>` : ''}
-        ${!manualDecision && !autoFix ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Retry this case</button>` : ''}
+        ${environmentDecision ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Retry after environment fix</button>` : ''}
+        ${!manualDecision && !environmentDecision ? '<span class="preflight-review-required">Automatic recovery finished. Review the evidence before deciding how to proceed.</span>' : ''}
         ${manualDecision ? `<details class="intake-manual-decision"><summary>Review manually</summary><div>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="keep">Keep and retry later</button>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>

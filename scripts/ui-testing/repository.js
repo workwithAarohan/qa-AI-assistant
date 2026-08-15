@@ -486,7 +486,7 @@ function projectCandidateCaseRecords(intake, {
     if (compilationStatus === 'passed') status = 'compiled';
     if (preflightStatus === 'running' || preflightStatus === 'pending') status = 'preflighting';
     if (preflightStatus === 'passed') status = 'preflight_passed';
-    if (preflightStatus === 'failed') status = issue?.availableActions?.includes('auto_fix')
+    if (preflightStatus === 'failed') status = issue?.recoveryAuthority === 'automatic'
       ? 'repair_pending'
       : 'issue_review';
     if (decision?.type === 'keep') status = 'kept';
@@ -584,7 +584,7 @@ export function projectCandidateCaseState(records, { run = null } = {}) {
       issues: candidateCases.filter(record => !!record.preflight.issue).length,
       repairPending: candidateCases.filter(record => record.status === 'repair_pending'
         || (record.preflight.issue?.status !== 'resolved'
-          && record.preflight.issue?.availableActions?.includes('auto_fix'))).length,
+          && record.preflight.issue?.recoveryAuthority === 'automatic')).length,
       repaired: candidateCases.filter(record => !!record.preflight.correction || record.preflight.result?.repaired === true).length,
       knownDefect: candidateCases.filter(record => record.decision?.type === 'known_defect').length,
       excluded: candidateCases.filter(record => record.decision?.type === 'exclude').length,

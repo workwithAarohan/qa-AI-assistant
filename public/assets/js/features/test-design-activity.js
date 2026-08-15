@@ -81,6 +81,14 @@ function evidenceMarkup(activity) {
   </details>`;
 }
 
+function commentaryEvidenceMarkup(commentary) {
+  const facts = commentary?.evidence?.packet?.facts;
+  if (!Array.isArray(facts) || !facts.length) return '';
+  return `<details class="test-design-commentary-evidence"><summary>Commentary evidence</summary><ul>${facts
+    .map(fact => `<li><strong>${escapeHtml(String(fact.id || '').replace(/_/g, ' '))}</strong><span>${escapeHtml(fact.text)}</span></li>`)
+    .join('')}</ul></details>`;
+}
+
 function childMarkup(activity) {
   return `<li class="test-design-activity-child ${escapeHtml(activity.status)}">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${statusIcon(activity.status)}</svg>
@@ -124,6 +132,7 @@ export function testDesignActivityMarkup(timeline, { openIds = new Set() } = {})
     ${commentary ? `<div class="test-design-commentary ${escapeHtml(current?.status || '')}" role="status" aria-live="polite" aria-atomic="true">
       <span>${escapeHtml(current?.status === 'waiting' ? 'Waiting for you' : current?.status === 'failed' ? 'Needs attention' : `Current · ${current?.title || 'Activity'}`)}</span>
       <p>${escapeHtml(commentary.message)}</p>
+      ${commentaryEvidenceMarkup(commentary)}
     </div>` : ''}
     <ol class="test-design-activity-list">${topLevel.map(activity => activityMarkup(
       activity,

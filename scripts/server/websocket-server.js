@@ -78,6 +78,7 @@ import {
   projectTestDesignActivity,
   projectTestDesignActivityEvent,
 } from '../ui-testing/test-design-activity.js';
+import { createTestDesignCommentaryService } from '../ui-testing/test-design-commentary.js';
 import { createIntakePreflightService } from '../ui-testing/preflight-service.js';
 import { createBrowserReconnaissanceService } from '../ui-testing/browser-reconnaissance.js';
 import { createTestEnvironmentAdapterRegistry } from '../applications/test-environment-adapters.js';
@@ -101,6 +102,7 @@ const ROOT = path.join(__dirname, '../..');
 const uiTestRepository = createUiTestRepository({ root: ROOT });
 const executionLeases = createExecutionLeaseManager();
 const testEnvironmentAdapters = createTestEnvironmentAdapterRegistry();
+const testDesignCommentaryService = createTestDesignCommentaryService({ generate: llm });
 const reconnaissanceService = createBrowserReconnaissanceService({
   adapterRegistry: testEnvironmentAdapters,
   getApplication: appId => getApp(appId),
@@ -455,7 +457,7 @@ function designIntakeActivityLabel(data = {}) {
     converting: 'Creating Test Design',
     completed: 'Test Design ready',
     preflight_passed: 'Test cases ready for approval',
-  }[data.phase] || data.message || 'Thinking';
+  }[data.phase] || data.message || 'Updating Test Design';
 }
 
 function testDesignSessionContext(appId, sessionId, runOverride = null) {
@@ -491,6 +493,43 @@ function testDesignSessionPayload(appId, session, { plan = null, run = null } = 
 function emitTestDesignActivity(clients, timeline) {
   if (!timeline?.entity?.id) return;
   for (const client of clients) send(client, 'test_design_activity', timeline);
+}
+
+async function publishSemanticTestDesignCommentary(appId, intakeId, event, recipients) {
+  const intake = uiTestRepository.getIntake(appId, intakeId);
+  const commentary = await testDesignCommentaryService.describe({ intake, event });
+  if (!commentary) return;
+  const enrichedEvent = {
+    ...event,
+    semanticMoment: commentary.semanticMoment,
+    commentary: {
+      kind: commentary.semanticMoment,
+      message: commentary.message,
+      evidence: commentary.evidence,
+      llmUsed: commentary.llmUsed,
+      surfaceInChat: commentary.surfaceInChat,
+    },
+  };
+  const latest = uiTestRepository.getIntake(appId, intakeId);
+  if (!latest) return;
+  emitTestDesignActivity(recipients, projectTestDesignActivityEvent({ intake: latest, event: enrichedEvent }));
+  if (!commentary.surfaceInChat) return;
+  const messageId = [
+    'test-design-commentary',
+    intakeId,
+    commentary.semanticMoment,
+    event.caseId || 'intake',
+    event.recoveryDecision || event.phase || 'event',
+  ].join(':');
+  recipients.forEach(client => send(client, 'chat_reply', {
+    text: commentary.message,
+    intent: 'INTAKE_ACTIVITY',
+    designIntakeId: intakeId,
+    messageId,
+    technicalDetails: commentary.evidence?.packet
+      ? JSON.stringify(commentary.evidence.packet, null, 2)
+      : null,
+  }));
 }
 
 function sendDesignIntakeActivity(client, appId, intakeId, event) {
@@ -565,6 +604,14 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
       recipients,
       projectTestDesignActivityEvent({ intake, event: { ...data, label } }),
     );
+    if (!data.suppressSemanticCommentary) {
+      void publishSemanticTestDesignCommentary(
+        appId,
+        intakeId,
+        { ...data, label },
+        recipients,
+      ).catch(error => console.warn(`[test-design-commentary] ${error.message}`));
+    }
     return;
   }
   if (type === 'result' && data.status === 'completed' && data.session) {
@@ -1550,7 +1597,7 @@ wss.on('connection', ws => {
         const currentIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
         sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: currentIntake?.status === 'reviewing_cases' ? 'refining_cases' : 'analyzing',
-          label: currentIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Thinking',
+          label: currentIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Understanding requirements',
           message: currentIntake?.status === 'reviewing_cases'
             ? 'Applying the requested test-case change.'
             : 'Reading the supplied context and checking requirement gaps.',

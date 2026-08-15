@@ -518,7 +518,7 @@ test('targeted preflight recovery reruns only the failed case and its passed pee
   preflight.start(APP_ID, proposed.id, {
     analysisId: proposed.analysis.id,
     proposalRevision: proposed.proposalRevision,
-  });
+  }, { skipAutomaticTargetedRecovery: true });
   await preflight.waitForIdle(APP_ID, proposed.id);
   const blocked = repository.getIntake(APP_ID, proposed.id);
   assert.equal(blocked.status, 'preflight_blocked');

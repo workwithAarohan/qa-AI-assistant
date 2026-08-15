@@ -293,3 +293,55 @@ test('candidate selection and proposal editing preserve original proposal identi
   restored.candidateCases[0].originalProposal.title = 'Mutated outside repository';
   assert.equal(repository.getIntake(APP_ID, intake.id).candidateCases[0].originalProposal.title, original.title);
 });
+
+test('candidate read state uses recovery authority instead of legacy Auto Fix actions', t => {
+  const repository = fixture(t);
+  const testCase = candidate(1);
+  const intake = repository.createIntake(APP_ID);
+  repository.updateIntake(APP_ID, intake.id, {
+    status: 'preflight_blocked',
+    analysis: analysis([testCase]),
+    proposedCases: [testCase],
+    contracts: [testCase],
+    selectedCaseIds: [testCase.id],
+    proposalRevision: 1,
+    preflight: {
+      id: 'preflight-legacy',
+      status: 'needs_review',
+      completedCases: 0,
+      totalCases: 1,
+      preparedPlans: [],
+      caseResults: [{ caseId: testCase.id, status: 'failed' }],
+      caseIssues: [{
+        id: 'issue-legacy',
+        caseId: testCase.id,
+        caseTitle: testCase.title,
+        type: 'preparation_error',
+        status: 'unresolved',
+        availableActions: ['auto_fix', 'review_manually'],
+        recoveryAuthority: 'human_review',
+      }],
+      selectorCorrections: [],
+      excludedDefects: [],
+      blockedIssue: { caseId: testCase.id },
+    },
+  });
+
+  const projection = projectIntakeCandidateState(repository.getIntake(APP_ID, intake.id));
+  assert.equal(projection.candidateCases[0].status, 'issue_review');
+  assert.equal(projection.counts.repairPending, 0);
+
+  repository.updateIntake(APP_ID, intake.id, {
+    preflight: {
+      ...repository.getIntake(APP_ID, intake.id).preflight,
+      caseIssues: [{
+        ...repository.getIntake(APP_ID, intake.id).preflight.caseIssues[0],
+        availableActions: ['review_manually'],
+        recoveryAuthority: 'automatic',
+      }],
+    },
+  });
+  const automatic = projectIntakeCandidateState(repository.getIntake(APP_ID, intake.id));
+  assert.equal(automatic.candidateCases[0].status, 'repair_pending');
+  assert.equal(automatic.counts.repairPending, 1);
+});

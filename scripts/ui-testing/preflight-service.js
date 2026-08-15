@@ -1035,9 +1035,9 @@ export function createIntakePreflightService({
       failedIndex: -1,
       error: String(error?.message || error || 'Browser steps could not be compiled.'),
       evidence: null,
-      availableActions: correctionAvailable
-        ? ['auto_fix', 'review_manually']
-        : ['review_manually'],
+      availableActions: ['review_manually'],
+      recoveryAuthority: correctionAvailable ? 'automatic' : 'human_review',
+      recoveryMechanism: correctionAvailable ? 'targeted_auto_fix' : null,
       decision: null,
     };
   }
@@ -1304,6 +1304,7 @@ export function createIntakePreflightService({
         }, {
           phase: 'preflight_needs_review',
           message: `${unresolvedIssues.length} test case${unresolvedIssues.length === 1 ? '' : 's'} need QA review. Passed cases were preserved.`,
+          suppressSemanticCommentary: !!runtime.recoveryAttempt,
         });
         repository.addIntakeMilestone(appId, intakeId, 'Sandbox validation preserved passed cases and identified targeted issues for QA review.', {
           kind: 'preflight',
@@ -1377,6 +1378,7 @@ export function createIntakePreflightService({
     if (jobs.has(key)) return jobs.get(key);
     const job = Promise.resolve()
       .then(() => run(appId, intakeId, runtime))
+      .then(state => runAutomaticTargetedRecovery(appId, intakeId, state, runtime))
       .finally(() => jobs.delete(key));
     jobs.set(key, job);
     return job;
@@ -1535,6 +1537,7 @@ export function createIntakePreflightService({
     const intake = repository.getIntake(appId, intakeId);
     const recoveryStopped = ['STOP_REDUNDANT', 'STOP_EXHAUSTED', 'ESCALATE', 'NO_ACTION']
       .includes(String(coordinated.decision || ''));
+    const recoveryNeedsReview = recoveryStopped || (evaluation && evaluation.recovered !== true);
     const caseIssues = (intake.preflight?.caseIssues || []).map(issue =>
       String(issue.caseId) === String(caseId) && issue.status !== 'resolved'
         ? {
@@ -1542,6 +1545,7 @@ export function createIntakePreflightService({
             availableActions: recoveryStopped
               ? (issue.availableActions || []).filter(action => action !== 'auto_fix')
               : issue.availableActions,
+            recoveryAuthority: recoveryNeedsReview ? 'human_review' : issue.recoveryAuthority,
             recoveryPolicy: coordinated.policy || null,
             recoveryEvaluation: evaluation || issue.recoveryEvaluation || null,
             recoveryDecisionEvaluationId: decisionEvaluationId || null,
@@ -1606,7 +1610,8 @@ export function createIntakePreflightService({
           preflightId: initialIntake.preflight.id,
         },
         context: {
-          userRequested: true,
+          automatic: runtime.automatic === true,
+          userRequested: runtime.automatic !== true,
           runTargetedAutoFix: runExistingMechanism,
         },
       });
@@ -1695,6 +1700,93 @@ export function createIntakePreflightService({
       storedDecisionEvaluation?.evaluationId || null,
     );
     return repository.getIntake(appId, intakeId);
+  }
+
+  async function runAutomaticTargetedRecovery(appId, intakeId, state, runtime = {}) {
+    if (runtime.recoveryAttempt || runtime.skipAutomaticTargetedRecovery === true) return state;
+    let current = state;
+    const eligibleCaseIds = (state?.preflight?.caseIssues || [])
+      .filter(issue => issue.status !== 'resolved'
+        && issue.recoveryAuthority === 'automatic'
+        && issue.recoveryMechanism === 'targeted_auto_fix')
+      .map(issue => String(issue.caseId));
+    for (const caseId of eligibleCaseIds) {
+      const issue = current?.preflight?.caseIssues?.find(candidate =>
+        String(candidate.caseId) === caseId && candidate.status !== 'resolved'
+      );
+      if (!issue || issue.recoveryAuthority !== 'automatic') continue;
+      emit(appId, intakeId, 'activity', {
+        preflightId: current.preflight.id,
+        phase: 'repairing_preflight',
+        message: `Checking a bounded automation correction for ${issue.caseTitle || caseId}.`,
+        semanticMoment: 'recovery_started',
+        caseId,
+        caseTitle: issue.caseTitle || caseId,
+        error: issue.error || null,
+        classification: issue.classification || { type: issue.type },
+        recoveryMechanism: 'targeted_auto_fix',
+        attemptCount: Number(issue.attempts || 0),
+        completedCases: current.preflight.completedCases,
+        totalCases: current.preflight.totalCases,
+        at: now(),
+      });
+      current = await coordinateTargetedAutoFix(appId, intakeId, {
+        analysisId: current.analysis.id,
+        proposalRevision: current.proposalRevision,
+        preflightId: current.preflight.id,
+        caseId,
+      }, issue, { ...runtime, automatic: true });
+      const remaining = current.preflight?.caseIssues?.find(candidate =>
+        String(candidate.caseId) === caseId && candidate.status !== 'resolved'
+      );
+      const latestTelemetry = current.preflight?.recoveryTelemetry?.findLast(item =>
+        String(item.caseId) === caseId && item.mechanism === 'targeted_auto_fix'
+      );
+      emit(appId, intakeId, 'activity', {
+        preflightId: current.preflight?.id,
+        phase: 'recovery_completed',
+        message: remaining
+          ? `${remaining.caseTitle || caseId} still needs QA review after bounded automatic recovery.`
+          : `${issue.caseTitle || caseId} passed after the automatic correction was validated.`,
+        semanticMoment: 'recovery_result',
+        commentaryMode: remaining ? 'deterministic' : 'semantic',
+        caseId,
+        caseTitle: remaining?.caseTitle || issue.caseTitle || caseId,
+        error: remaining?.error || null,
+        classification: remaining?.classification || issue.classification || { type: issue.type },
+        recoveryDecision: latestTelemetry?.policyDecision || null,
+        recoveryMechanism: 'targeted_auto_fix',
+        recoveryResult: latestTelemetry?.evaluationResult || (remaining ? 'AUTOMATION_UNRESOLVED' : 'RECOVERED_AND_VALIDATED'),
+        attemptCount: latestTelemetry?.attemptCount ?? Number(remaining?.attempts || 1),
+        recoveryPolicy: remaining?.recoveryPolicy || null,
+        recoveryEvaluation: remaining?.recoveryEvaluation || null,
+        completedCases: current.preflight?.completedCases,
+        totalCases: current.preflight?.totalCases,
+        at: now(),
+      });
+      if (remaining) {
+        emit(appId, intakeId, 'activity', {
+          preflightId: current.preflight?.id,
+          phase: 'preflight_needs_review',
+          message: `${remaining.caseTitle || caseId} needs QA review because bounded automatic recovery did not resolve the issue.`,
+          semanticMoment: 'escalation',
+          caseId,
+          caseTitle: remaining.caseTitle || issue.caseTitle || caseId,
+          error: remaining.error || null,
+          classification: remaining.classification || issue.classification || { type: issue.type },
+          recoveryDecision: latestTelemetry?.policyDecision || null,
+          recoveryMechanism: 'targeted_auto_fix',
+          recoveryResult: latestTelemetry?.evaluationResult || 'AUTOMATION_UNRESOLVED',
+          attemptCount: latestTelemetry?.attemptCount ?? Number(remaining.attempts || 1),
+          recoveryPolicy: remaining.recoveryPolicy || null,
+          recoveryEvaluation: remaining.recoveryEvaluation || null,
+          completedCases: current.preflight?.completedCases,
+          totalCases: current.preflight?.totalCases,
+          at: now(),
+        });
+      }
+    }
+    return current;
   }
 
   function retryCase(appId, intakeId, input = {}, runtime = {}) {

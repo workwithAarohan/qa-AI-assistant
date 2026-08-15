@@ -141,13 +141,58 @@ function serviceFor(repository, overrides = {}) {
   return { service, events };
 }
 
-async function run(service, intake) {
+async function run(service, intake, runtime = { skipAutomaticTargetedRecovery: true }) {
   service.start(APP_ID, intake.id, {
     analysisId: intake.analysis.id,
     proposalRevision: intake.proposalRevision,
-  });
+  }, runtime);
   return service.waitForIdle(APP_ID, intake.id);
 }
+
+test('eligible preparation recovery dispatches automatically without exposing a manual Auto Fix', async t => {
+  const { repository, intake, testCase } = fixture(t);
+  let preparationCalls = 0;
+  const { service } = serviceFor(repository, {
+    preparePlans: async () => {
+      preparationCalls += 1;
+      if (preparationCalls === 1) throw new Error('Selector #selector-a was not found');
+      return [preparedPlan(testCase)];
+    },
+  });
+
+  await run(service, intake, {});
+
+  const completed = repository.getIntake(APP_ID, intake.id);
+  const targeted = repository.listRecoveryAttempts(APP_ID, intake.id)
+    .filter(attempt => attempt.mechanism === 'targeted_auto_fix');
+  assert.equal(completed.preflight.status, 'passed');
+  assert.equal(preparationCalls, 2);
+  assert.equal(targeted.length, 1);
+  assert.equal(completed.preflight.caseIssues.length, 0);
+  assert.equal(completed.preflight.recoveryTelemetry.at(-1).policyDecision, 'REPAIR');
+});
+
+test('failed automatic preparation recovery stops at review without a stale Auto Fix action', async t => {
+  const { repository, intake } = fixture(t);
+  let preparationCalls = 0;
+  const { service } = serviceFor(repository, {
+    preparePlans: async () => {
+      preparationCalls += 1;
+      throw new Error('Selector #selector-a was not found');
+    },
+  });
+
+  await run(service, intake, {});
+
+  const blocked = repository.getIntake(APP_ID, intake.id);
+  const issue = blocked.preflight.caseIssues[0];
+  assert.equal(blocked.preflight.status, 'needs_review');
+  assert.equal(preparationCalls, 2);
+  assert.deepEqual(issue.availableActions, ['review_manually']);
+  assert.equal(issue.recoveryAuthority, 'human_review');
+  assert.equal(repository.listRecoveryAttempts(APP_ID, intake.id)
+    .filter(attempt => attempt.mechanism === 'targeted_auto_fix').length, 1);
+});
 
 test('selector recovery is coordinated once while the existing repair loop owns its attempts', async t => {
   const { repository, intake } = fixture(t);

@@ -147,7 +147,7 @@ export function createPreflightExecutionRecoveryCapabilities() {
       phases: ['preflight'],
       decisions: [RECOVERY_POLICY_OUTCOME.REPAIR],
       recordsAttempts: true,
-      canHandle: input => input.context?.userRequested === true
+      canHandle: input => (input.context?.automatic === true || input.context?.userRequested === true)
         && typeof input.context?.runTargetedAutoFix === 'function',
       execute: input => input.context.runTargetedAutoFix(),
     }),

@@ -183,7 +183,25 @@ try {
     const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
     if (!response.ok) return false;
     const intake = await response.json();
-    return !['analyzing', 'generating_cases'].includes(intake.status) && !intake.transientActivity;
+    const userMessage = intake.conversation?.find(message => message.role === 'user'
+      && message.text?.startsWith('Browser smoke feature:'));
+    const agentResponded = !!userMessage && intake.conversation?.some(message => message.role === 'agent'
+      && Date.parse(message.at || 0) >= Date.parse(userMessage.at || 0));
+    const settled = agentResponded
+      && !!intake.analysis?.id
+      && !['analyzing', 'generating_cases'].includes(intake.status)
+      && !['analyzing', 'generating_cases'].includes(intake.analysis.status)
+      && !intake.transientActivity;
+    if (!settled) {
+      window.__aegisSmokeIntakeStable = null;
+      return false;
+    }
+    const signature = `${intake.status}:${intake.analysis.id}:${intake.updatedAt || ''}`;
+    if (window.__aegisSmokeIntakeStable?.signature !== signature) {
+      window.__aegisSmokeIntakeStable = { signature, since: Date.now() };
+      return false;
+    }
+    return Date.now() - window.__aegisSmokeIntakeStable.since >= 1500;
   }, smokeIntakeId);
   smokeRepository.updateIntake('testapp', smokeIntakeId, {
     status: 'awaiting_answers',

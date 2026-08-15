@@ -656,6 +656,7 @@ const EVENT_ACTIVITY_TYPES = Object.freeze({
   preflight_passed: 'preflight_validation',
   repairing_preflight: 'recovery',
   retrying_preflight_case: 'recovery',
+  recovery_completed: 'recovery',
   running: 'certification',
   repairing: 'recovery',
   final_sweep: 'certification',
@@ -671,9 +672,10 @@ export function projectTestDesignActivityEvent({ intake = null, session = null, 
   const type = EVENT_ACTIVITY_TYPES[event.phase];
   const activity = timeline.activities.find(candidate => candidate.type === type);
   if (!activity) return timeline;
-  const terminal = ['completed', 'prepared', 'preflight_passed'].includes(event.phase);
+  const terminal = ['completed', 'prepared', 'preflight_passed', 'recovery_completed'].includes(event.phase);
   const waiting = ['preflight_blocked', 'preflight_needs_review', 'awaiting_repair_review'].includes(event.phase);
   const failed = event.phase === 'blocked';
+  const commentaryMessage = event.commentary?.message || event.message || event.label || activity.commentary.message;
   activity.status = failed ? 'failed' : waiting ? 'waiting' : terminal ? 'completed' : 'running';
   activity.summary = event.message || event.label || activity.summary;
   activity.updatedAt = event.at || timeline.updatedAt || null;
@@ -683,11 +685,16 @@ export function projectTestDesignActivityEvent({ intake = null, session = null, 
     : activity.progress;
   activity.requiresUser = waiting || failed;
   activity.collapsedByDefault = terminal;
+  activity.semanticMoment = event.semanticMoment || null;
+  if (event.evidence) activity.evidence = { ...(activity.evidence || {}), ...clone(event.evidence) };
   activity.commentary = {
     ...activity.commentary,
-    kind: commentaryKind(activity.status),
-    message: event.message || event.label || activity.commentary.message,
+    kind: event.commentary?.kind || event.semanticMoment || commentaryKind(activity.status),
+    message: commentaryMessage,
     timestamp: activity.updatedAt,
+    evidence: event.commentary?.evidence || activity.commentary.evidence || null,
+    llmUsed: event.commentary?.llmUsed === true,
+    surfaceInChat: event.commentary?.surfaceInChat === true,
   };
   timeline.currentActivityId = currentActivityId(timeline.activities);
   timeline.commentary = timeline.activities.map(candidate => candidate.commentary);
