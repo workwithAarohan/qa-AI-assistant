@@ -9,6 +9,7 @@ import {
   TEST_DESIGN_WAITING_FOR,
   projectTestDesignLifecycle,
 } from './test-design-lifecycle.js';
+import { normalizeSemanticCoverage } from './semantic-coverage.js';
 
 export const TEST_DESIGN_BLOCKERS = Object.freeze({
   MISSING_CONTEXT: 'missing_context',
@@ -173,6 +174,19 @@ export function projectTestDesignReadModel({
   }
 
   const certification = intake?.certification || session?.certification || plan?.certification || null;
+  const analysis = owner?.analysis || {};
+  const semanticCases = hasCandidateHistory
+    ? candidateProjection.candidateCases.map(record => record.currentProposal)
+    : Array.isArray(analysis.proposedCases) ? analysis.proposedCases : owner?.draftCases || [];
+  const semanticCoverage = normalizeSemanticCoverage(analysis.semanticCoverage, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases: semanticCases,
+    allowedEvidenceIds: [
+      ...(analysis.facts || []).map(fact => fact.id),
+      ...(analysis.conflicts || []).map(conflict => conflict.id),
+      ...(intake?.reconnaissance?.browserEvidence || []).map(evidence => evidence.id),
+    ],
+  });
   return {
     schemaVersion: 1,
     entity: clone(lifecycle.entity),
@@ -199,6 +213,7 @@ export function projectTestDesignReadModel({
       runnableScope: hasCandidateHistory ? 'candidate_cases' : readyPlan ? 'ready_plan' : 'unavailable',
       countsComplete: hasCandidateHistory,
     },
+    semanticCoverage,
     ambiguities,
   };
 }

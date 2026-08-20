@@ -7,8 +7,20 @@ import {
   sourceSummaryForPrompt,
 } from './artifact-analysis.js';
 import { createCaseModificationService, looksLikeCaseModification } from './case-modification-service.js';
+import {
+  emptyRequirementIntelligence,
+  normalizeRequirementIntelligence,
+  requirementIntelligenceForPrompt,
+  requirementIntelligenceHasContent,
+} from './requirement-intelligence.js';
+import {
+  emptySemanticCoverage,
+  normalizeCaseCoverage,
+  normalizeSemanticCoverage,
+} from './semantic-coverage.js';
 
 const MAX_CONTEXT_CHARS = 80_000;
+const MAX_MODEL_JSON_CHARS = 200_000;
 const PRIORITIES = ['critical', 'high', 'medium', 'low'];
 const GAP_CLASSIFICATIONS = new Set([
   'expected_outcome',
@@ -56,6 +68,7 @@ function isolateSourceUrls(text) {
 function extractJson(text) {
   const cleaned = String(text || '').replace(/```json|```/g, '').trim();
   if (!cleaned) throw new Error('The model returned an empty response.');
+  if (cleaned.length > MAX_MODEL_JSON_CHARS) throw new Error('The model response exceeded the structured-output limit.');
   const match = cleaned.match(/\{[\s\S]*\}/);
   if (!match) throw new Error('The model did not return structured JSON.');
   return JSON.parse(match[0]);
@@ -661,6 +674,8 @@ function compactStructuredAnalysis(analysis, includeCases = false, cases = []) {
     facts: analysis.facts || [],
     conflicts: analysis.conflicts || [],
     gaps: analysis.gaps,
+    requirementIntelligence: analysis.requirementIntelligence || emptyRequirementIntelligence(),
+    semanticCoverage: analysis.semanticCoverage || emptySemanticCoverage(),
     riskCounts: analysis.riskCounts,
     proposalStatus: analysis.proposalStatus,
     cases: includeCases ? cases.map(testCase => ({
@@ -823,6 +838,7 @@ export function createFeatureSessionService({
         sourceSummaries: analysis.sourceSummaries,
         evidenceCount: analysis.facts.length,
         conflictCount: analysis.conflicts.length,
+        requirementIntelligence: analysis.requirementIntelligence || emptyRequirementIntelligence(),
         browserContextAvailable: currentIntake?.reconnaissance?.status === 'ready',
         browserContextNote: documentsOnly ? 'Browser context unavailable — using documents only' : null,
       },
@@ -920,6 +936,13 @@ export function createFeatureSessionService({
       : [];
     const browserContextAvailable = kind !== 'intake'
       || session.reconnaissance?.status === 'ready';
+    const requirementIntelligence = analysis.requirementIntelligence || emptyRequirementIntelligence();
+    const hasRequirementIntelligence = requirementIntelligenceHasContent(requirementIntelligence);
+    const coverageEvidenceIds = [...new Set([
+      ...sourceEvidenceIds,
+      ...browserEvidenceIds,
+      ...(analysis.conflicts || []).map(conflict => conflict.id),
+    ])];
     const sourceEvidenceExample = sourceEvidenceIds[0] || null;
     const browserEvidenceExample = browserEvidenceIds[0] || null;
     const requirementGroups = functionalRequirementGroups(analysis);
@@ -956,6 +979,9 @@ ${browserEvidenceIds.map(id => `- ${id}`).join('\n') || '- None for canonical se
 Selected requirement resolutions:
 ${selectedResolutions.join('\n') || 'None were required.'}
 
+Requirement intelligence from the existing analysis call:
+${requirementIntelligenceForPrompt(requirementIntelligence)}
+
 Do not cover these unresolved advisory topics:
 ${advisoryExclusions.join('\n') || 'None.'}
 
@@ -977,8 +1003,19 @@ Rules:
 - Use the documented target route and bind only relevant supplied test data.
 - Assign risk as critical, high, medium, or low.
 - Keep at most 12 high-value cases.
-- When numbered functional requirement groups are listed, return at least one distinct case for every group and at least ${requirementGroups.length || 1} cases in total.
-- Every numbered requirement group must be represented by one of its listed evidence IDs. Do not satisfy coverage with document metadata, initial-state, constraint, or CSV evidence alone.
+- Use requirement intelligence to reason about actors, rule interactions, state transitions, negative paths, data variations, and coverage priorities.
+- Preserve unresolved ambiguity and uncertainty. Do not turn an uncertain interpretation into an asserted expected result.
+- Treat numbered requirement groups and intelligence items as coverage signals, not a mechanical one-case-per-item checklist.
+- Decide which combinations deserve separate cases, which are redundant, and which can be combined while retaining meaningful coverage.
+- Produce the smallest strong set of cases that provides meaningful behavioral coverage rather than maximizing case count.
+- For each meaningful case-to-intelligence relationship, return a short coverage rationale and one supported coverage type.
+- One case may cover several intelligence items. Intelligence may be partially covered or intentionally have no dedicated case.
+- Return a semantic coverage judgment for intelligence that is covered, partially covered, not covered, intentionally not covered, ambiguous, conflicting, or lacks sufficient evidence.
+- Preserve each intelligence item's interpretation and confidence through its ID. Do not promote inferred or unresolved intelligence into a confirmed requirement.
+- Identify substantial case redundancy only when the cases add little distinct behavioral value. Do not remove cases mechanically.
+${hasRequirementIntelligence
+    ? '- The requirement intelligence is available. Explain coverage through the selected cases and their evidence rather than mechanically expanding every intelligence item.'
+    : `- Requirement intelligence is unavailable. Preserve compatibility by representing every numbered requirement group and returning at least ${requirementGroups.length || 1} cases.`}
 - Do not return schema placeholder IDs. The server owns final case IDs.
 - Do not return overlapping cases that verify the same behavior.
 
@@ -994,22 +1031,53 @@ Return only JSON:
     "priority": "critical|high|medium|low",
     "evidenceIds": ${JSON.stringify(sourceEvidenceExample ? [sourceEvidenceExample] : [])},
     "browserEvidenceIds": ${JSON.stringify(browserContextAvailable && browserEvidenceExample ? [browserEvidenceExample] : [])},
-    "stateEffects": ["Creates one pending invitation"]
-  }]
+    "stateEffects": ["Creates one pending invitation"],
+    "coverage": [{
+      "intelligenceIds": ["valid intelligence ID from the requirement intelligence above"],
+      "coverageType": "direct|interaction|negative_path|state_transition|data_variation|constraint|validation|risk",
+      "rationale": "Short explanation of why this case covers these intelligence signals",
+      "evidenceIds": ${JSON.stringify(sourceEvidenceExample ? [sourceEvidenceExample] : [])}
+    }]
+  }],
+  "semanticCoverage": {
+    "items": [{
+      "intelligenceId": "valid intelligence ID from the requirement intelligence above",
+      "coverageStatus": "covered|partially_covered|not_covered|intentionally_not_covered|ambiguous|conflicting|insufficient_evidence",
+      "caseIds": ["descriptive_case_id"],
+      "rationale": "Short semantic coverage judgment",
+      "evidenceIds": ${JSON.stringify(sourceEvidenceExample ? [sourceEvidenceExample] : [])}
+    }],
+    "redundancy": [{
+      "caseIds": ["first_case_id", "second_case_id"],
+      "rationale": "Short explanation of the substantial overlap"
+    }]
+  }
 }`;
 
     let cases;
+    let semanticCoverage = emptySemanticCoverage();
     try {
-      cases = await generatedJson(generate, prompt, parsed => {
+      const generated = await generatedJson(generate, prompt, parsed => {
         const normalized = normalizeCases(
           parsed.testCases,
           new Set((analysis.facts || []).map(fact => fact.id)),
         );
         if (!normalized.length) throw new Error('No complete grounded test cases were returned.');
+        const coverageDiagnostics = [];
+        const caseIdAliases = new Map();
         const enriched = normalized.map(testCase => {
           const source = parsed.testCases.find(candidate =>
             safeId(candidate.title, '') === testCase.id
           ) || {};
+          const normalizedCoverage = normalizeCaseCoverage(source.coverage, {
+            requirementIntelligence,
+            allowedEvidenceIds: coverageEvidenceIds,
+            caseId: testCase.id,
+          });
+          coverageDiagnostics.push(...normalizedCoverage.diagnostics);
+          for (const alias of [source.id, source.title, safeId(source.id, ''), safeId(source.title, '')]) {
+            if (alias) caseIdAliases.set(String(alias), testCase.id);
+          }
           return {
             ...testCase,
             route: source.route || null,
@@ -1019,13 +1087,33 @@ Return only JSON:
             stateEffects: Array.isArray(source.stateEffects)
               ? source.stateEffects.map(String).filter(Boolean)
               : [],
+            coverage: normalizedCoverage.coverage,
           };
         });
-        return validateFunctionalRequirementCoverage(enriched, requirementGroups);
+        const validatedCases = hasRequirementIntelligence
+          ? enriched
+          : validateFunctionalRequirementCoverage(enriched, requirementGroups);
+        return {
+          cases: validatedCases,
+          semanticCoverage: normalizeSemanticCoverage(parsed.semanticCoverage, {
+            requirementIntelligence,
+            cases: validatedCases,
+            allowedEvidenceIds: coverageEvidenceIds,
+            caseIdAliases,
+            relationshipDiagnostics: coverageDiagnostics,
+          }),
+        };
       });
+      cases = generated.cases;
+      semanticCoverage = generated.semanticCoverage;
     } catch (error) {
       if (!requirementGroups.length) throw error;
       cases = deterministicRequirementCases(requirementGroups, analysis);
+      semanticCoverage = normalizeSemanticCoverage(null, {
+        requirementIntelligence,
+        cases,
+        allowedEvidenceIds: coverageEvidenceIds,
+      });
     }
     if (kind === 'intake') cases = buildContracts(cases, analysis, session.reconnaissance || {});
     const readyAnalysis = {
@@ -1034,6 +1122,7 @@ Return only JSON:
       analyzedAt: new Date().toISOString(),
       riskCounts: riskCounts(cases),
       proposedCases: cases,
+      semanticCoverage,
       proposalStatus: 'pending',
       approvedAt: null,
       error: null,
@@ -1185,7 +1274,12 @@ Return only JSON:
       facts,
       conflicts,
       gaps: [],
+      requirementIntelligence: emptyRequirementIntelligence(),
+      semanticCoverage: emptySemanticCoverage(),
       riskCounts: riskCounts([]),
+      proposedCases: [],
+      proposalStatus: null,
+      approvedAt: null,
       error: null,
     };
     storeAnalysis(appId, owner.id, baseAnalysis, kind === 'intake'
@@ -1253,7 +1347,7 @@ Return only JSON:
       emitIntakeActivity(appId, owner.id, 'checking_requirements', 'Checking requirement gaps');
     }
     const evidenceExample = facts[0]?.id || null;
-    const prompt = `You are a senior QA requirement analyst. Identify only ambiguities or missing decisions that could make UI test expectations unreliable.
+    const prompt = `You are a senior QA requirement analyst. Interpret the supplied requirement evidence and identify only ambiguities or missing decisions that could make UI test expectations unreliable.
 
 Feature goal: ${owner.goal}
 Feature: ${owner.featureTarget?.id || owner.featureTarget?.name || 'New feature'}
@@ -1275,6 +1369,11 @@ ${reconnaissance
 Rules:
 - Do not generate test cases.
 - Do not invent expected behavior.
+- Build a structured requirement understanding from the supplied evidence. Interpret natural language, relationships between rules, meaningful negative paths, important data variations, priorities, ambiguity, uncertainty, and conflicts.
+- Distinguish explicit evidence from inferred interpretation and unresolved uncertainty.
+- Every requirement-intelligence item must reference one or more evidence IDs listed in this prompt.
+- Use "explicit" only for conclusions directly stated or observed, "inferred" for evidence-supported interpretation, and "unresolved" when the evidence does not establish one reliable meaning.
+- Do not mechanically create one intelligence item per source fact. Combine related evidence when that better represents the requirement meaning.
 - Describe the complete user-facing feature behavior in one conversational sentence of at most 45 words. Do not mention AEGIS, analysis, sessions, or test design.
 - A blocking gap prevents reliable expected results.
 - An advisory gap may be excluded while confirmed behavior is tested.
@@ -1291,6 +1390,23 @@ Rules:
 Return only JSON:
 {
   "featureSummary": "A concise, source-grounded description of what the feature lets the user do",
+  "requirementIntelligence": {
+    "actors": [{ "id": "actor_id", "statement": "User or actor and their role", "interpretation": "explicit|inferred|unresolved", "confidence": "high|medium|low", "evidenceIds": ${JSON.stringify(evidenceExample ? [evidenceExample] : [])} }],
+    "behaviors": [{ "id": "behavior_id", "statement": "User-facing behavior", "interpretation": "explicit|inferred|unresolved", "confidence": "high|medium|low", "evidenceIds": ${JSON.stringify(evidenceExample ? [evidenceExample] : [])} }],
+    "businessRules": [],
+    "constraints": [],
+    "preconditions": [],
+    "stateTransitions": [],
+    "positivePaths": [],
+    "negativePaths": [],
+    "validationExpectations": [],
+    "dataDimensions": [],
+    "coveragePriorities": [{ "id": "priority_id", "statement": "Coverage area", "priority": "critical|high|medium|low", "rationale": "Evidence-supported reason", "interpretation": "inferred", "confidence": "high|medium|low", "evidenceIds": ${JSON.stringify(evidenceExample ? [evidenceExample] : [])} }],
+    "dependencies": [],
+    "ambiguities": [],
+    "uncertainties": [],
+    "conflictingRequirements": []
+  },
   "gaps": [{
     "id": "stable_gap_id",
     "question": "One direct question about the missing decision",
@@ -1308,20 +1424,30 @@ Return only JSON:
 }`;
 
     try {
+      const sourceEvidenceIds = facts.map(fact => fact.id);
+      const browserEvidenceIds = (reconnaissance?.browserEvidence || []).map(evidence => evidence.id);
+      const conflictEvidenceIds = conflicts.map(conflict => conflict.id);
+      const availableGapEvidenceIds = new Set([...sourceEvidenceIds, ...browserEvidenceIds, ...conflictEvidenceIds]);
       const generatedAnalysis = await generatedJson(generate, prompt, parsed => ({
         gaps: normalizeGaps(
           parsed,
-          new Set(facts.map(fact => fact.id)),
-          new Set(conflicts.map(conflict => conflict.id)),
+          availableGapEvidenceIds,
+          new Set(conflictEvidenceIds),
           kind === 'intake' ? Infinity : 8,
         ),
         featureSummary: normalizeFeatureSummary(parsed.featureSummary),
+        requirementIntelligence: normalizeRequirementIntelligence(parsed.requirementIntelligence, {
+          sourceEvidenceIds,
+          browserEvidenceIds,
+          conflictEvidenceIds,
+        }),
       }));
       const gaps = generatedAnalysis.gaps;
       const awaiting = gaps.some(gap => gap.blocking);
       const analysis = {
         ...baseAnalysis,
         featureSummary: generatedAnalysis.featureSummary || featureUnderstanding(owner, baseAnalysis),
+        requirementIntelligence: generatedAnalysis.requirementIntelligence,
         status: awaiting ? 'awaiting_gap_resolution' : 'generating_cases',
         gaps,
         analyzedAt: new Date().toISOString(),

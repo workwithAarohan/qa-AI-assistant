@@ -18,6 +18,15 @@ import {
 import { projectRecoveryObservability } from './recovery-observability.js';
 import { RECOVERY_BUDGETS } from './recovery-policy.js';
 import { testDesignPlanScopeHash } from './execution-scope.js';
+import {
+  emptyRequirementIntelligence,
+  normalizeRequirementIntelligence,
+} from './requirement-intelligence.js';
+import {
+  emptySemanticCoverage,
+  normalizeCaseCoverage,
+  normalizeSemanticCoverage,
+} from './semantic-coverage.js';
 
 const SCHEMA_VERSION = 1;
 const CANDIDATE_CASE_STATE_VERSION = 1;
@@ -91,6 +100,8 @@ function emptyAnalysis() {
     facts: [],
     conflicts: [],
     gaps: [],
+    requirementIntelligence: emptyRequirementIntelligence(),
+    semanticCoverage: emptySemanticCoverage(),
     riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
     proposedCases: [],
     proposalStatus: null,
@@ -198,14 +209,66 @@ function normalizeInitialAutoRun(value) {
   };
 }
 
+function semanticEvidenceIds(analysis, reconnaissance = null) {
+  return [...new Set([
+    ...(analysis?.facts || []).map(fact => String(fact.id)),
+    ...(analysis?.conflicts || []).map(conflict => String(conflict.id)),
+    ...(reconnaissance?.browserEvidence || []).map(evidence => String(evidence.id)),
+  ])];
+}
+
+function normalizeCaseForAnalysis(input, index, analysis, reconnaissance = null) {
+  const testCase = normalizeDraftCase(input, index);
+  const normalizedCoverage = normalizeCaseCoverage(input?.coverage, {
+    requirementIntelligence: analysis?.requirementIntelligence,
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+    caseId: testCase.id,
+  });
+  return {
+    testCase: { ...testCase, coverage: normalizedCoverage.coverage },
+    diagnostics: normalizedCoverage.diagnostics,
+  };
+}
+
+function normalizeCasesForAnalysis(values, analysis, reconnaissance = null) {
+  const diagnostics = [];
+  const cases = (Array.isArray(values) ? values : []).map((value, index) => {
+    const normalized = normalizeCaseForAnalysis(value, index, analysis, reconnaissance);
+    diagnostics.push(...normalized.diagnostics);
+    return normalized.testCase;
+  });
+  return { cases, diagnostics };
+}
+
+function revalidateCandidateCoverage(records, analysis, reconnaissance = null) {
+  return normalizeCandidateCaseRecords(records).map((record, index) => ({
+    ...record,
+    originalProposal: normalizeCaseForAnalysis(record.originalProposal, index, analysis, reconnaissance).testCase,
+    currentProposal: normalizeCaseForAnalysis(record.currentProposal, index, analysis, reconnaissance).testCase,
+  }));
+}
+
 function normalizeSession(session) {
   if (!session) return null;
-  const draftCases = Array.isArray(session.draftCases) ? session.draftCases.map(normalizeDraftCase) : [];
   const storedAnalysis = session.analysis || {};
   const analysis = { ...emptyAnalysis(), ...storedAnalysis };
-  analysis.proposedCases = Array.isArray(storedAnalysis.proposedCases)
-    ? storedAnalysis.proposedCases.map(normalizeDraftCase)
-    : analysis.status === 'ready' ? draftCases : [];
+  analysis.requirementIntelligence = normalizeRequirementIntelligence(storedAnalysis.requirementIntelligence, {
+    sourceEvidenceIds: (analysis.facts || []).map(fact => fact.id),
+    conflictEvidenceIds: (analysis.conflicts || []).map(conflict => conflict.id),
+  });
+  const rawDraftCases = Array.isArray(session.draftCases) ? session.draftCases : [];
+  const rawProposedCases = Array.isArray(storedAnalysis.proposedCases)
+    ? storedAnalysis.proposedCases
+    : analysis.status === 'ready' ? rawDraftCases : [];
+  const normalizedProposed = normalizeCasesForAnalysis(rawProposedCases, analysis);
+  const draftCases = normalizeCasesForAnalysis(rawDraftCases, analysis).cases;
+  analysis.proposedCases = normalizedProposed.cases;
+  analysis.semanticCoverage = normalizeSemanticCoverage(storedAnalysis.semanticCoverage, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases: analysis.proposedCases,
+    allowedEvidenceIds: semanticEvidenceIds(analysis),
+    relationshipDiagnostics: normalizedProposed.diagnostics,
+  });
   analysis.proposalStatus = storedAnalysis.proposalStatus
     || (analysis.status === 'ready' && draftCases.length ? 'approved' : null);
   return {
@@ -219,7 +282,7 @@ function normalizeSession(session) {
     caseRevision: Number(session.caseRevision) || 0,
     pendingCaseInstruction: session.pendingCaseInstruction || null,
     caseChangeHistory: Array.isArray(session.caseChangeHistory) ? session.caseChangeHistory.slice(-10) : [],
-    candidateCases: normalizeCandidateCaseRecords(session.candidateCases),
+    candidateCases: revalidateCandidateCoverage(session.candidateCases, analysis),
     finalIncludedCaseIds: Array.isArray(session.finalIncludedCaseIds)
       ? session.finalIncludedCaseIds.map(String)
       : draftCases.map(testCase => testCase.id),
@@ -233,19 +296,34 @@ function normalizeSession(session) {
 function normalizeIntake(intake) {
   if (!intake) return null;
   const storedAnalysis = intake.analysis || {};
+  const reconnaissance = normalizeReconnaissance(intake.reconnaissance);
   const staleAnalysis = !!storedAnalysis.id
     && Number(storedAnalysis.schemaVersion || 1) < ANALYSIS_SCHEMA_VERSION
     && !TERMINAL_INTAKE_STATUSES.has(intake.status);
   const analysis = { ...emptyAnalysis(), ...storedAnalysis };
+  analysis.requirementIntelligence = normalizeRequirementIntelligence(storedAnalysis.requirementIntelligence, {
+    sourceEvidenceIds: (analysis.facts || []).map(fact => fact.id),
+    browserEvidenceIds: reconnaissance.browserEvidence.map(evidence => evidence.id),
+    conflictEvidenceIds: (analysis.conflicts || []).map(conflict => conflict.id),
+  });
   if (staleAnalysis) {
     analysis.status = 'stale';
     analysis.error = 'Source analysis is outdated. Analyze the retained files and conversation again.';
     analysis.gaps = [];
     analysis.proposedCases = [];
   }
-  analysis.proposedCases = Array.isArray(storedAnalysis.proposedCases)
-    && !staleAnalysis ? storedAnalysis.proposedCases.map(normalizeDraftCase)
-    : [];
+  const normalizedProposed = normalizeCasesForAnalysis(
+    Array.isArray(storedAnalysis.proposedCases) && !staleAnalysis ? storedAnalysis.proposedCases : [],
+    analysis,
+    reconnaissance,
+  );
+  analysis.proposedCases = normalizedProposed.cases;
+  analysis.semanticCoverage = normalizeSemanticCoverage(staleAnalysis ? null : storedAnalysis.semanticCoverage, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases: analysis.proposedCases,
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+    relationshipDiagnostics: normalizedProposed.diagnostics,
+  });
   const normalized = {
     ...intake,
     status: staleAnalysis
@@ -258,7 +336,7 @@ function normalizeIntake(intake) {
     conversation: Array.isArray(intake.conversation) ? intake.conversation : [],
     analysis,
     proposedCases: !staleAnalysis && Array.isArray(intake.proposedCases)
-      ? intake.proposedCases.map(normalizeDraftCase)
+      ? normalizeCasesForAnalysis(intake.proposedCases, analysis, reconnaissance).cases
       : analysis.proposedCases,
     proposalRevision: Number(intake.proposalRevision) || 0,
     selectedCaseIds: staleAnalysis
@@ -270,11 +348,9 @@ function normalizeIntake(intake) {
     draftGapAnswers: staleAnalysis || !intake.draftGapAnswers || typeof intake.draftGapAnswers !== 'object'
       ? {}
       : clone(intake.draftGapAnswers),
-    reconnaissance: staleAnalysis
-      ? emptyReconnaissance()
-      : normalizeReconnaissance(intake.reconnaissance),
+    reconnaissance: staleAnalysis ? emptyReconnaissance() : reconnaissance,
     contracts: !staleAnalysis && Array.isArray(intake.contracts)
-      ? intake.contracts.map(normalizeDraftCase)
+      ? normalizeCasesForAnalysis(intake.contracts, analysis, reconnaissance).cases
       : [],
     preflight: staleAnalysis ? null : normalizePreflight(intake.preflight),
     certification: staleAnalysis ? null : normalizeCertification(intake.certification),
@@ -286,10 +362,10 @@ function normalizeIntake(intake) {
   };
   normalized.candidateCases = staleAnalysis
     ? []
-    : projectCandidateCaseRecords(normalized, {
+    : revalidateCandidateCoverage(projectCandidateCaseRecords(normalized, {
         previousRecords: intake.candidateCases,
         recordHistory: false,
-      });
+      }), analysis, reconnaissance);
   return normalized;
 }
 
@@ -316,6 +392,7 @@ function defaultDocument(kind) {
 
 function normalizeDraftCase(input, index = 0) {
   const title = String(input.title || input.name || `Scenario ${index + 1}`).trim();
+  const coverage = normalizeCaseCoverage(input.coverage, { validateReferences: false }).coverage;
   return {
     id: safeId(input.id || title, `scenario_${index + 1}`),
     title,
@@ -342,6 +419,7 @@ function normalizeDraftCase(input, index = 0) {
         })),
     testDataRows: Array.isArray(input.testDataRows) ? clone(input.testDataRows) : [],
     stateEffects: Array.isArray(input.stateEffects) ? input.stateEffects.map(String).filter(Boolean) : [],
+    coverage,
     feasibility: ['ready', 'blocked', 'needs_context'].includes(input.feasibility)
       ? input.feasibility
       : 'needs_context',
