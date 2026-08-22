@@ -18,6 +18,10 @@ import {
   normalizeCaseCoverage,
   normalizeSemanticCoverage,
 } from './semantic-coverage.js';
+import {
+  createTestDesignReviewService,
+  emptyTestDesignReview,
+} from './test-design-review.js';
 
 const MAX_CONTEXT_CHARS = 80_000;
 const MAX_MODEL_JSON_CHARS = 200_000;
@@ -676,6 +680,7 @@ function compactStructuredAnalysis(analysis, includeCases = false, cases = []) {
     gaps: analysis.gaps,
     requirementIntelligence: analysis.requirementIntelligence || emptyRequirementIntelligence(),
     semanticCoverage: analysis.semanticCoverage || emptySemanticCoverage(),
+    testDesignReview: analysis.testDesignReview || emptyTestDesignReview(),
     riskCounts: analysis.riskCounts,
     proposalStatus: analysis.proposalStatus,
     cases: includeCases ? cases.map(testCase => ({
@@ -753,6 +758,7 @@ function sessionContext(repository, appId, session) {
 export function createFeatureSessionService({
   repository,
   generate = llm,
+  reviewGenerate = null,
   generateStream = null,
   prepareIntakePlans = null,
   certificationService = null,
@@ -761,6 +767,7 @@ export function createFeatureSessionService({
   onActivity = () => {},
 } = {}) {
   const caseModificationService = createCaseModificationService({ repository, generate });
+  const testDesignReviewService = createTestDesignReviewService({ generate: reviewGenerate });
 
   function emitIntakeActivity(appId, intakeId, phase, label, details = {}) {
     onActivity({
@@ -1116,6 +1123,35 @@ Return only JSON:
       });
     }
     if (kind === 'intake') cases = buildContracts(cases, analysis, session.reconnaissance || {});
+    const reviewEvidence = [
+      ...(analysis.facts || []),
+      ...(analysis.conflicts || []),
+      ...(kind === 'intake' ? session.reconnaissance?.browserEvidence || [] : []),
+    ].map(item => ({ id: item.id, text: item.text, kind: item.kind || item.type || 'evidence' }));
+    if (kind === 'intake') {
+      emitIntakeActivity(appId, session.id, 'reviewing_test_design', 'Reviewing proposed test coverage', {
+        suppressSemanticCommentary: true,
+      });
+    }
+    const reviewResult = await testDesignReviewService.review({
+      featureSummary: analysis.featureSummary || session.goal,
+      requirementIntelligence,
+      semanticCoverage,
+      cases,
+      gaps: analysis.gaps || [],
+      evidence: reviewEvidence,
+      existingReview: analysis.testDesignReview,
+    });
+    const testDesignReview = reviewResult.review;
+    if (kind === 'intake') {
+      emitIntakeActivity(
+        appId,
+        session.id,
+        testDesignReview.status === 'completed' ? 'test_design_review_completed' : 'test_design_review_unavailable',
+        testDesignReview.status === 'completed' ? 'Test design review completed' : 'Test design review unavailable',
+        { suppressSemanticCommentary: true },
+      );
+    }
     const readyAnalysis = {
       ...analysis,
       status: 'ready',
@@ -1123,6 +1159,7 @@ Return only JSON:
       riskCounts: riskCounts(cases),
       proposedCases: cases,
       semanticCoverage,
+      testDesignReview,
       proposalStatus: 'pending',
       approvedAt: null,
       error: null,
@@ -1276,6 +1313,7 @@ Return only JSON:
       gaps: [],
       requirementIntelligence: emptyRequirementIntelligence(),
       semanticCoverage: emptySemanticCoverage(),
+      testDesignReview: emptyTestDesignReview(),
       riskCounts: riskCounts([]),
       proposedCases: [],
       proposalStatus: null,

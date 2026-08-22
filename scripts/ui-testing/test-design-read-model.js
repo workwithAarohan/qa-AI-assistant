@@ -10,6 +10,10 @@ import {
   projectTestDesignLifecycle,
 } from './test-design-lifecycle.js';
 import { normalizeSemanticCoverage } from './semantic-coverage.js';
+import {
+  projectTestDesignReview,
+  testDesignReviewScopeHash,
+} from './test-design-review.js';
 
 export const TEST_DESIGN_BLOCKERS = Object.freeze({
   MISSING_CONTEXT: 'missing_context',
@@ -187,6 +191,24 @@ export function projectTestDesignReadModel({
       ...(intake?.reconnaissance?.browserEvidence || []).map(evidence => evidence.id),
     ],
   });
+  const reviewEvidence = [
+    ...(analysis.facts || []),
+    ...(analysis.conflicts || []),
+    ...(intake?.reconnaissance?.browserEvidence || []),
+  ].map(item => ({ id: String(item.id), text: String(item.text || ''), kind: item.kind || item.type || 'evidence' }));
+  const testDesignReview = projectTestDesignReview(analysis.testDesignReview, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases: semanticCases,
+    allowedEvidenceIds: reviewEvidence.map(item => item.id),
+    scopeHash: testDesignReviewScopeHash({
+      featureSummary: analysis.featureSummary || '',
+      requirementIntelligence: analysis.requirementIntelligence,
+      semanticCoverage,
+      cases: semanticCases,
+      gaps: analysis.gaps || [],
+      evidence: reviewEvidence,
+    }),
+  });
   return {
     schemaVersion: 1,
     entity: clone(lifecycle.entity),
@@ -214,6 +236,7 @@ export function projectTestDesignReadModel({
       countsComplete: hasCandidateHistory,
     },
     semanticCoverage,
+    testDesignReview,
     ambiguities,
   };
 }

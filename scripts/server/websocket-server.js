@@ -16,7 +16,7 @@ import { loadAllDocs } from '../context.js';
 import { captureBrowserContext } from '../browser-context.js';
 import { classifyFailure, DECISION_META } from '../failure-classifier.js';
 import { guardCheck, IDENTITY_ANCHOR } from '../guard.js';
-import { generate as llm, generateStream as llmStream } from '../llm.js';
+import { generate as llm, generateOllama as llmOllama, generateStream as llmStream } from '../llm.js';
 import { runScenario as runWithRunner } from '../runners/runner-orchestrator.js';
 import { decideConversation } from '../conversation-decision.js';
 import {
@@ -272,6 +272,8 @@ const preflightService = createIntakePreflightService({
 
 const featureSessionService = createFeatureSessionService({
   repository: uiTestRepository,
+  generate: llmOllama,
+  reviewGenerate: llmOllama,
   generateStream: llmStream,
   certificationService,
   reconnaissanceService,
@@ -443,6 +445,9 @@ function designIntakeActivityLabel(data = {}) {
     inspecting_application: 'Inspecting the application',
     checking_requirements: 'Checking requirement gaps',
     generating_cases: 'Generating test cases',
+    reviewing_test_design: 'Reviewing proposed test coverage',
+    test_design_review_completed: 'Test design review completed',
+    test_design_review_unavailable: 'Test design review unavailable',
     preparing: progress('Preparing test', 'Compiling browser steps'),
     preparing_preflight: progress('Preparing test', 'Compiling browser steps'),
     prepared: 'Browser steps prepared',

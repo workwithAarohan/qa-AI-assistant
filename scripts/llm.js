@@ -71,7 +71,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // ── Ollama caller ──────────────────────────────────────────────────────────────
 // Uses Ollama's OpenAI-compatible /v1/chat/completions endpoint.
 // Returns { response: { text: () => string } } — identical to Gemini's shape.
-async function callOllama(prompt) {
+async function callOllama(prompt, { timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS) || 60_000 } = {}) {
   const res = await fetch(OLLAMA_URL, {
     method:  'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -81,6 +81,7 @@ async function callOllama(prompt) {
       temperature: 0.1,   // low temp — we always want deterministic JSON back
       stream:      false,
     }),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!res.ok) {
@@ -221,6 +222,23 @@ export async function generate(prompt, opts = {}) {
   return tryOllama(prompt, maxTries, base);
 }
 
+// Local-only entrypoint for workflows that must never contact a cloud model.
+export async function generateOllama(prompt, opts = {}) {
+  const maxTries = opts.maxAttempts ?? 1;
+  const base = opts.baseDelayMs ?? 500;
+  for (let attempt = 1; attempt <= maxTries; attempt += 1) {
+    try {
+      const result = await callOllama(prompt, { timeoutMs: opts.timeoutMs });
+      console.log(`[LLM] ✓ Response via Ollama ${OLLAMA_MODEL}`);
+      return result;
+    } catch (error) {
+      if (isOllamaUnavailable(error) || attempt === maxTries) throw error;
+      await sleep(Math.pow(2, attempt - 1) * base);
+    }
+  }
+  throw new Error('Ollama did not return a response.');
+}
+
 export async function generateStream(prompt, opts = {}) {
   const onDelta = typeof opts.onDelta === 'function' ? opts.onDelta : () => {};
   const onReset = typeof opts.onReset === 'function' ? opts.onReset : () => {};
@@ -249,4 +267,4 @@ export async function generateStream(prompt, opts = {}) {
   }
 }
 
-export default { generate, generateStream };
+export default { generate, generateOllama, generateStream };

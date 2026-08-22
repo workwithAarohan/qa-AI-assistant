@@ -271,6 +271,37 @@ function generationActivity(scope, owner, cases) {
   });
 }
 
+function testDesignReviewActivity(scope, owner) {
+  const review = owner?.analysis?.testDesignReview || null;
+  const running = owner?.status === 'generating_cases' && review?.status !== 'completed';
+  const status = review?.status === 'completed'
+    ? 'completed'
+    : ['failed', 'unavailable', 'stale'].includes(review?.status) && review?.scopeHash
+      ? 'skipped'
+      : running ? 'running' : 'pending';
+  const summary = status === 'completed'
+    ? `Reviewed ${review.findings?.length || 0} advisory coverage finding${review.findings?.length === 1 ? '' : 's'}.`
+    : status === 'skipped'
+      ? 'The advisory local-model review is unavailable; the generated proposal remains valid.'
+      : status === 'running'
+        ? 'Reviewing the behavioral strength, gaps, and overlap in the proposed coverage.'
+        : 'Design Review begins after test-case generation.';
+  return makeActivity(scope, {
+    type: 'test_design_review',
+    status,
+    title: 'Design Review',
+    summary,
+    commentary: summary,
+    completedAt: status === 'completed' ? review.reviewedAt || owner?.updatedAt : null,
+    updatedAt: review?.reviewedAt || owner?.updatedAt,
+    evidence: {
+      reviewStatus: review?.status || 'unavailable',
+      findingCount: review?.findings?.length || 0,
+      scopeHash: review?.scopeHash || null,
+    },
+  });
+}
+
 function proposalReviewActivity(scope, owner, cases) {
   const approved = owner?.analysis?.proposalStatus === 'approved'
     || !!owner?.preflight || !!owner?.certification || owner?.status === 'converted';
@@ -614,6 +645,7 @@ export function projectTestDesignActivity({ intake = null, session = null, plan 
     gapActivity(scope, owner),
     strategyActivity(scope, owner, cases),
     generationActivity(scope, owner, cases),
+    testDesignReviewActivity(scope, owner),
     proposalReviewActivity(scope, owner, cases),
     casePreparationActivity(scope, owner, selected),
     preflightActivity(scope, owner, selected),
@@ -644,6 +676,9 @@ const EVENT_ACTIVITY_TYPES = Object.freeze({
   inspecting_application: 'browser_context',
   checking_requirements: 'gap_analysis',
   generating_cases: 'test_generation',
+  reviewing_test_design: 'test_design_review',
+  test_design_review_completed: 'test_design_review',
+  test_design_review_unavailable: 'test_design_review',
   refining_cases: 'proposal_review',
   queued: 'case_preparation',
   preparing: 'case_preparation',
@@ -672,11 +707,12 @@ export function projectTestDesignActivityEvent({ intake = null, session = null, 
   const type = EVENT_ACTIVITY_TYPES[event.phase];
   const activity = timeline.activities.find(candidate => candidate.type === type);
   if (!activity) return timeline;
-  const terminal = ['completed', 'prepared', 'preflight_passed', 'recovery_completed'].includes(event.phase);
+  const terminal = ['completed', 'prepared', 'preflight_passed', 'recovery_completed', 'test_design_review_completed', 'test_design_review_unavailable'].includes(event.phase);
   const waiting = ['preflight_blocked', 'preflight_needs_review', 'awaiting_repair_review'].includes(event.phase);
   const failed = event.phase === 'blocked';
+  const skipped = event.phase === 'test_design_review_unavailable';
   const commentaryMessage = event.commentary?.message || event.message || event.label || activity.commentary.message;
-  activity.status = failed ? 'failed' : waiting ? 'waiting' : terminal ? 'completed' : 'running';
+  activity.status = failed ? 'failed' : waiting ? 'waiting' : skipped ? 'skipped' : terminal ? 'completed' : 'running';
   activity.summary = event.message || event.label || activity.summary;
   activity.updatedAt = event.at || timeline.updatedAt || null;
   activity.completedAt = terminal ? activity.updatedAt : null;

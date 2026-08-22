@@ -2844,6 +2844,33 @@ function renderDesignIntakeQuestion(intake) {
   }
 }
 
+function designReviewMarkup(review) {
+  if (!review || !review.scopeHash) return '';
+  if (review.status !== 'completed') {
+    const message = review.status === 'stale'
+      ? 'The proposal changed after this advisory review. The cases remain editable and the previous findings are no longer current.'
+      : 'The local advisory review is unavailable. The grounded proposal remains available for QA review.';
+    return `<section class="design-review unavailable" aria-label="AI Test Design Review"><header><div><span>Design Review</span><h4>Advisory review unavailable</h4></div><small>${esc(review.status)}</small></header><p>${esc(message)}</p></section>`;
+  }
+  const findings = Array.isArray(review.findings) ? review.findings : [];
+  const sections = [
+    ['Strong coverage', findings.filter(item => item.type === 'strength')],
+    ['Needs attention', findings.filter(item => ['gap', 'weak_coverage', 'risk', 'review_priority'].includes(item.type))],
+    ['Possible overlap', findings.filter(item => item.type === 'redundancy')],
+    ['Ambiguity or conflict', findings.filter(item => ['ambiguity', 'conflict'].includes(item.type))],
+  ].filter(([, items]) => items.length);
+  const findingMarkup = finding => `<article class="design-review-finding ${esc(finding.priority)}">
+    <div><strong>${esc(finding.title)}</strong><span>${esc(finding.priority)} · ${esc(finding.confidence)} confidence</span></div>
+    <p>${esc(finding.explanation)}</p>
+    ${finding.rationale || finding.caseIds?.length || finding.intelligenceIds?.length ? `<details><summary>Why this was surfaced</summary>${finding.rationale ? `<p>${esc(finding.rationale)}</p>` : ''}<div class="design-review-refs">${(finding.caseIds || []).map(id => `<span>Case · ${esc(id)}</span>`).join('')}${(finding.intelligenceIds || []).map(id => `<span>Requirement · ${esc(id)}</span>`).join('')}</div></details>` : ''}
+  </article>`;
+  return `<section class="design-review" aria-label="AI Test Design Review">
+    <header><div><span>AI Test Design Review</span><h4>Behavioral coverage review</h4></div><small>Advisory</small></header>
+    ${review.summary ? `<p>${esc(review.summary)}</p>` : ''}
+    ${sections.length ? `<div class="design-review-sections">${sections.map(([title, items]) => `<section><h5>${esc(title)} <span>${items.length}</span></h5>${items.map(findingMarkup).join('')}</section>`).join('')}</div>` : '<p>No material coverage concerns were returned by the local review.</p>'}
+  </section>`;
+}
+
 function renderDesignIntakeWorkflow(intake) {
   const messages = document.getElementById('chat-msgs');
   removeAssistantActivity();
@@ -3002,6 +3029,7 @@ function renderDesignIntakeWorkflow(intake) {
     : ['waiting_for_confirmation', 'reviewing_cases'].includes(status)
       ? `<header><span>Test proposal</span><strong>${cases.length} cases proposed</strong><p>${status === 'reviewing_cases' ? 'Update these fields directly or describe the change in chat. Nothing will run until you approve the selection.' : 'Edit the proposed coverage directly, exclude cases with their checkboxes, or use Modify for conversational changes.'}</p></header>
         <section class="intake-proposal-counts">${['critical', 'high', 'medium', 'low'].map(risk => `<div><span>${risk[0].toUpperCase() + risk.slice(1)}</span><strong>${cases.filter(testCase => testCase.priority === risk).length}</strong></div>`).join('')}</section>
+        ${designReviewMarkup(analysis.testDesignReview)}
         <section class="intake-case-review" data-intake-case-review>
           <div class="intake-case-review-scroll" data-intake-case-review-scroll>
             ${proposalCaseGroups()}

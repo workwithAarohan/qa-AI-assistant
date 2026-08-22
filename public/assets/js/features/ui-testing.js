@@ -695,6 +695,28 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     </article>`;
   }
 
+  function testDesignReviewMarkup(review) {
+    if (!review || !review.scopeHash) return '';
+    if (review.status !== 'completed') {
+      const message = review.status === 'stale'
+        ? 'This advisory review is stale because the proposed coverage changed.'
+        : 'The local advisory review is unavailable. This does not affect the Test Design workflow.';
+      return `<section class="design-review unavailable" aria-label="Test Design advisory review"><header><div><span>Design Review</span><h4>Advisory review unavailable</h4></div><small>${esc(humanStatus(review.status || 'unavailable'))}</small></header><p>${esc(message)}</p></section>`;
+    }
+    const findings = Array.isArray(review.findings) ? review.findings : [];
+    const groups = [
+      ['What is strong', findings.filter(item => item.type === 'strength')],
+      ['Needs attention', findings.filter(item => ['gap', 'weak_coverage', 'risk', 'review_priority'].includes(item.type))],
+      ['Possible overlap', findings.filter(item => item.type === 'redundancy')],
+      ['Ambiguity or conflict', findings.filter(item => ['ambiguity', 'conflict'].includes(item.type))],
+    ].filter(([, items]) => items.length);
+    return `<section class="design-review" aria-label="Test Design advisory review">
+      <header><div><span>Design Review</span><h4>Advisory QA review</h4></div><small>Ollama</small></header>
+      ${review.summary ? `<p>${esc(review.summary)}</p>` : ''}
+      <div class="design-review-sections">${groups.map(([label, items]) => `<section><h5>${esc(label)} <span>${items.length}</span></h5>${items.map(item => `<article class="design-review-finding ${esc(item.priority)}"><div><strong>${esc(item.title)}</strong><span>${esc(humanStatus(item.priority))}</span></div><p>${esc(item.explanation)}</p>${item.rationale ? `<details><summary>Why this was surfaced</summary><p>${esc(item.rationale)}</p></details>` : ''}</article>`).join('')}</section>`).join('')}</div>
+    </section>`;
+  }
+
   function artifactListMarkup(artifacts) {
     return artifacts.length ? artifacts.map(artifact => `<div class="artifact-row" data-artifact-id="${esc(artifact.id)}"><span class="artifact-type">${esc(artifact.extension.slice(1).toUpperCase())}</span><strong>${esc(artifact.name)}</strong><span>${Math.ceil(artifact.size / 1024)} KB</span><span class="extraction ${esc(artifact.extractionStatus)}">${esc(humanStatus(artifact.extractionStatus))}</span><button class="icon-command danger artifact-remove" type="button" data-ui-action="delete-session-artifact" data-id="${esc(artifact.id)}" aria-label="Delete ${attr(artifact.name)}" title="Delete file">${icon('trash')}</button></div>`).join('') : '<div class="inline-empty">Drop requirements here, attach them in chat, or upload files.</div>';
   }
@@ -782,6 +804,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       .filter(([, cases]) => cases.length);
     return `<div class="session-stage-content" data-session-content="cases">
       <div class="session-stage-heading"><div><span>Cases</span><h3>Proposed coverage</h3><p>Scan the selected scope. Expand a case only when its details need editing.</p></div><span class="session-stage-count">${session.draftCases.filter(testCase => testCase.selected !== false).length} selected</span></div>
+      ${testDesignReviewMarkup(session.analysis?.testDesignReview)}
       <div class="case-priority-summary" aria-label="Priority distribution">${groups.map(([priority, cases]) => `<span class="${priority}"><strong>${cases.length}</strong>${humanStatus(priority)}</span>`).join('')}</div>
       <div id="draft-case-list">${groups.map(([priority, cases]) => `<section class="draft-risk-group" data-risk="${priority}"><header><strong>${humanStatus(priority)}</strong><span>${cases.length} case${cases.length === 1 ? '' : 's'}</span></header>${cases.map(draftCaseMarkup).join('')}</section>`).join('')}</div>
       <div class="session-stage-actions"><button class="btn ghost" data-ui-action="session-stage" data-stage="context">View context</button><span>Only checked cases enter the private execution plan.</span></div>

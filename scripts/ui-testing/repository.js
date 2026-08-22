@@ -27,6 +27,11 @@ import {
   normalizeCaseCoverage,
   normalizeSemanticCoverage,
 } from './semantic-coverage.js';
+import {
+  emptyTestDesignReview,
+  normalizeTestDesignReview,
+  testDesignReviewScopeHash,
+} from './test-design-review.js';
 
 const SCHEMA_VERSION = 1;
 const CANDIDATE_CASE_STATE_VERSION = 1;
@@ -102,6 +107,7 @@ function emptyAnalysis() {
     gaps: [],
     requirementIntelligence: emptyRequirementIntelligence(),
     semanticCoverage: emptySemanticCoverage(),
+    testDesignReview: emptyTestDesignReview(),
     riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
     proposedCases: [],
     proposalStatus: null,
@@ -217,6 +223,32 @@ function semanticEvidenceIds(analysis, reconnaissance = null) {
   ])];
 }
 
+function testDesignReviewEvidence(analysis, reconnaissance = null) {
+  return [
+    ...(analysis?.facts || []),
+    ...(analysis?.conflicts || []),
+    ...(reconnaissance?.browserEvidence || []),
+  ].map(item => ({ id: String(item.id), text: String(item.text || ''), kind: item.kind || item.type || 'evidence' }));
+}
+
+function normalizeStoredTestDesignReview(storedReview, analysis, cases, reconnaissance = null) {
+  const evidence = testDesignReviewEvidence(analysis, reconnaissance);
+  const scopeHash = testDesignReviewScopeHash({
+    featureSummary: analysis.featureSummary || '',
+    requirementIntelligence: analysis.requirementIntelligence,
+    semanticCoverage: analysis.semanticCoverage,
+    cases,
+    gaps: analysis.gaps || [],
+    evidence,
+  });
+  return normalizeTestDesignReview(storedReview, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases,
+    allowedEvidenceIds: evidence.map(item => item.id),
+    scopeHash,
+  });
+}
+
 function normalizeCaseForAnalysis(input, index, analysis, reconnaissance = null) {
   const testCase = normalizeDraftCase(input, index);
   const normalizedCoverage = normalizeCaseCoverage(input?.coverage, {
@@ -269,6 +301,11 @@ function normalizeSession(session) {
     allowedEvidenceIds: semanticEvidenceIds(analysis),
     relationshipDiagnostics: normalizedProposed.diagnostics,
   });
+  analysis.testDesignReview = normalizeStoredTestDesignReview(
+    storedAnalysis.testDesignReview,
+    analysis,
+    analysis.proposedCases,
+  );
   analysis.proposalStatus = storedAnalysis.proposalStatus
     || (analysis.status === 'ready' && draftCases.length ? 'approved' : null);
   return {
@@ -324,6 +361,12 @@ function normalizeIntake(intake) {
     allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
     relationshipDiagnostics: normalizedProposed.diagnostics,
   });
+  analysis.testDesignReview = normalizeStoredTestDesignReview(
+    staleAnalysis ? null : storedAnalysis.testDesignReview,
+    analysis,
+    analysis.proposedCases,
+    reconnaissance,
+  );
   const normalized = {
     ...intake,
     status: staleAnalysis
