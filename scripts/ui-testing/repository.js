@@ -155,6 +155,21 @@ function normalizePreflight(preflight) {
     completedCases: Number(preflight.completedCases) || 0,
     totalCases: Number(preflight.totalCases) || 0,
     currentCaseId: preflight.currentCaseId || null,
+    preparationProgress: preflight.preparationProgress && typeof preflight.preparationProgress === 'object'
+      ? {
+          completedCases: Number(preflight.preparationProgress.completedCases) || 0,
+          completedPreparations: Number(preflight.preparationProgress.completedPreparations) || 0,
+          totalCases: Number(preflight.preparationProgress.totalCases) || 0,
+          currentCaseId: preflight.preparationProgress.currentCaseId || null,
+        }
+      : null,
+    executionProgress: preflight.executionProgress && typeof preflight.executionProgress === 'object'
+      ? {
+          completedCases: Number(preflight.executionProgress.completedCases) || 0,
+          totalCases: Number(preflight.executionProgress.totalCases) || 0,
+          currentCaseId: preflight.executionProgress.currentCaseId || null,
+        }
+      : null,
     caseResults: Array.isArray(preflight.caseResults) ? preflight.caseResults : [],
     preparedPlans: Array.isArray(preflight.preparedPlans) ? preflight.preparedPlans : [],
     selectorCorrections: Array.isArray(preflight.selectorCorrections) ? preflight.selectorCorrections : [],

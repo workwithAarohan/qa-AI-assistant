@@ -9,6 +9,7 @@ import {
   deriveTestDesignWorkspaceView,
   testDesignStateSummaryMarkup,
 } from './test-design-workspace.js';
+import { isUntouchedDesignIntake } from './assistant-conversations.js';
 
 function formatDate(value) {
   if (!value) return 'Never';
@@ -87,6 +88,7 @@ function executionPlanFromStored(plan) {
 }
 
 export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onDesignIntake = () => {}, onExplain = () => {}, onDiscuss = () => {}, onAssistantReady = () => {}, onStateChange = () => {} }) {
+  let intakeCreationPromise = null;
   const state = {
     appId: null,
     library: { features: [], testCases: [] },
@@ -112,6 +114,9 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     caseHighlightTimer: null,
     intakeApprovalPending: false,
     pendingIntakeDecision: null,
+    activityFocusId: null,
+    activityListNode: null,
+    activityManualScrollAt: 0,
   };
 
   const base = () => `/api/apps/${encodeURIComponent(state.appId)}/ui-testing`;
@@ -142,12 +147,43 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   function renderActivityTimeline() {
-    renderTestDesignActivity(
-      document.querySelector('[data-test-design-activity-host]'),
-      activeActivityTimeline(),
-    );
+    const host = document.querySelector('[data-test-design-activity-host]');
+    renderTestDesignActivity(host, activeActivityTimeline());
+    focusCurrentActivity();
     const stateHost = document.querySelector('[data-test-design-state-host]');
     if (stateHost) stateHost.innerHTML = testDesignStateSummaryMarkup(activeDesignWorkspaceView(), esc);
+  }
+
+  function focusCurrentActivity() {
+    const current = document.querySelector('[data-test-design-activity-host] [aria-current="step"]');
+    const activityId = current?.dataset.testDesignActivityId || null;
+    if (!current) return;
+    const list = current.closest('.test-design-activity-list');
+    const previousList = state.activityListNode;
+    const listWasReplaced = !!list && list !== previousList;
+    if (activityId === state.activityFocusId) {
+      if (listWasReplaced) {
+        list.scrollTop = previousList?.scrollTop || 0;
+        state.activityListNode = list;
+      }
+      return;
+    }
+    const manuallyNavigated = Date.now() - state.activityManualScrollAt < 8000;
+    state.activityFocusId = activityId;
+    if (!list) return;
+    if (manuallyNavigated && listWasReplaced) list.scrollTop = previousList?.scrollTop || 0;
+    state.activityListNode = list;
+    if (manuallyNavigated) return;
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      if (!list.isConnected || !current.isConnected) return;
+      const listRect = list.getBoundingClientRect();
+      const currentRect = current.getBoundingClientRect();
+      const targetTop = list.scrollTop
+        + currentRect.top
+        - listRect.top
+        - (list.clientHeight - current.clientHeight) / 2;
+      list.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    }));
   }
 
   async function refresh(appId = getApp()?.id, journeyState = {}) {
@@ -161,6 +197,9 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       state.previewedCaseId = null;
       state.activeSession = null;
       state.designIntake = null;
+      state.activityFocusId = null;
+      state.activityListNode = null;
+      state.activityManualScrollAt = 0;
       state.designIntakeMode = false;
       state.pendingIntakeDecision = null;
       state.activeSessionStage = 'context';
@@ -359,6 +398,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return;
     }
     const completed = plan.status === 'completed';
+    const autoRun = state.activeSession?.planId === plan.id ? state.activeSession.initialAutoRun : null;
+    const autoRunActive = ['claimed', 'launching', 'running'].includes(String(autoRun?.status || '').toLowerCase());
     const editableLibraryPlan = !completed && plan.source === 'library_selection';
     const explicitItemCount = plan.items.filter(item => item.testCaseId && !item.autoAdded).length;
     document.getElementById('planning-workspace').classList.add('ui-plan-active');
@@ -385,8 +426,10 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       </div>`; }).join('')}
     </div>`;
     primary.style.display = '';
-    primary.disabled = plan.preparationStatus === 'preparing';
-    primary.textContent = completed ? 'Run again' : plan.preparationStatus === 'ready' ? 'Run plan' : plan.preparationStatus === 'preparing' ? 'Preparing...' : 'Prepare plan';
+    primary.disabled = plan.preparationStatus === 'preparing' || autoRunActive;
+    primary.textContent = autoRunActive
+      ? 'Running automatically...'
+      : completed ? 'Run again' : plan.preparationStatus === 'ready' ? 'Run plan' : plan.preparationStatus === 'preparing' ? 'Preparing...' : 'Prepare plan';
     modify.hidden = !editableLibraryPlan;
   }
 
@@ -659,7 +702,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   async function loadSessionPlanAndRun(session) {
     state.sessionPlan = session.planId ? await request(`${base()}/plans/${encodeURIComponent(session.planId)}`).catch(() => null) : null;
     state.sessionRun = null;
-    for (const runId of [...(session.runIds || [])].reverse()) {
+    const runIds = [...new Set([...(session.runIds || []), session.initialAutoRun?.runId].filter(Boolean))].reverse();
+    for (const runId of runIds) {
       const run = await request(`${base()}/runs/${encodeURIComponent(runId)}`).catch(() => null);
       if (run?.planId === state.sessionPlan?.id) {
         state.sessionRun = run;
@@ -675,10 +719,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     state.activeSession = session;
     await loadSessionPlanAndRun(session);
     const savedStage = localStorage.getItem(sessionStageStorageKey(session.id));
-    state.activeSessionStage = sessionStageEnabled(savedStage, session) ? savedStage : inferredSessionStage(session);
+    const automaticRunExists = !!session.initialAutoRun?.runId
+      || state.sessionRun?.executionMode === 'automatic_after_approval';
+    state.activeSessionStage = automaticRunExists && sessionStageEnabled('run', session)
+      ? 'run'
+      : sessionStageEnabled(savedStage, session) ? savedStage : inferredSessionStage(session);
     localStorage.setItem(`aegis.ui-session.${state.appId}`, session.id);
     renderSessions();
     renderSessionDetail();
+    return session;
   }
 
   function draftCaseMarkup(testCase) {
@@ -811,17 +860,21 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     </div>`;
   }
 
-  function sessionPlanMarkup(plan) {
+  function sessionPlanMarkup(plan, session = state.activeSession) {
     if (!plan) return '<div class="inline-empty"><strong>No plan is available</strong><span>Return to Cases and create the private execution plan again.</span></div>';
     const ready = plan.preparationStatus === 'ready';
     const preparing = plan.preparationStatus === 'preparing';
+    const autoRunStatus = session?.planId === plan.id ? session.initialAutoRun?.status : null;
+    const autoRunActive = ['claimed', 'launching', 'running'].includes(String(autoRunStatus || '').toLowerCase());
+    const autoRunCompleted = autoRunStatus === 'completed';
+    const autoRunFailed = ['launch_failed', 'interrupted'].includes(String(autoRunStatus || '').toLowerCase());
     return `<div class="session-stage-content" data-session-content="plan">
       <div class="session-stage-heading"><div><span>Plan</span><h3>What will run</h3><p>${plan.items.length} ordered tests · ${plan.items.reduce((total, item) => total + (item.steps?.length || 0), 0)} browser steps</p></div><span class="readiness ${ready ? 'ready' : 'needs_preparation'}">${ready ? 'Ready' : esc(humanStatus(plan.preparationStatus))}</span></div>
       <div class="session-plan-list">${plan.items.map((item, index) => `<article class="session-plan-row">
         <span class="session-plan-order">${index + 1}</span><div><strong>${esc(item.title)}</strong><p>${item.autoAdded ? 'Dependency added · ' : ''}${esc(item.objective)}</p></div><span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps · Ready` : 'Needs preparation'}</span>
         ${item.steps?.length ? `<button class="icon-command" data-ui-action="preview-session-plan-case" data-id="${esc(item.draftCaseId || item.scenarioId)}" aria-label="Preview steps for ${attr(item.title)}" title="Preview steps">${icon('preview')}</button>` : '<span></span>'}
       </article>`).join('')}</div>
-      <div class="session-stage-actions"><span>${ready ? 'The initial approved execution starts automatically; Run again remains available after completion.' : preparing ? 'AEGIS is validating the plan.' : 'Preparation validates every generated action before execution.'}</span></div>
+      <div class="session-stage-actions"><span>${autoRunActive ? 'AEGIS is automatically running the approved tests in the application. Live progress and results are available in Run.' : autoRunCompleted ? 'The automatic application run is complete. Review its results in Run; promotion remains optional.' : autoRunFailed ? 'The automatic application run did not complete. Review the execution issue before running again.' : ready ? 'After approval, AEGIS automatically runs these tests in the application and reports the results in Run.' : preparing ? 'AEGIS is validating the plan.' : 'Preparation validates every generated action before execution.'}</span></div>
     </div>`;
   }
 
@@ -859,9 +912,16 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   function renderSessionDetail() {
     const session = state.activeSession;
     const host = document.getElementById('session-detail');
+    const workspaceScroll = document.getElementById('workspace-scroll');
+    const preservedScrollTop = workspaceScroll?.scrollTop || 0;
+    const restoreWorkspaceScroll = () => window.requestAnimationFrame(() => {
+      if (workspaceScroll?.isConnected) workspaceScroll.scrollTop = preservedScrollTop;
+    });
     if (state.designIntakeMode) {
       host.className = 'session-detail design-intake-placeholder';
       host.innerHTML = `${activityTimelineHostMarkup()}${stateSummaryHostMarkup()}<div class="design-intake-empty-copy"><span class="eyebrow">Private design intake</span><strong>Working with AEGIS</strong><p>Your understanding, requirement decisions, and proposed cases remain private until validation and approval create the Test Design.</p></div>`;
+      focusCurrentActivity();
+      restoreWorkspaceScroll();
       return;
     }
     if (!session) {
@@ -881,7 +941,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const stageContent = state.activeSessionStage === 'context'
       ? sessionContextMarkup(session, { artifacts, questions, contextReady, existingFeatureId, newFeatureName, featureOptions })
       : state.activeSessionStage === 'cases' ? sessionCasesMarkup(session)
-        : state.activeSessionStage === 'plan' ? sessionPlanMarkup(state.sessionPlan)
+        : state.activeSessionStage === 'plan' ? sessionPlanMarkup(state.sessionPlan, session)
           : state.activeSessionStage === 'run' ? sessionRunMarkup(session, state.sessionRun)
             : sessionPromoteMarkup(session, state.sessionRun);
     host.className = 'session-detail';
@@ -901,6 +961,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       featureSelect.addEventListener('change', updateNewFeatureVisibility);
       updateNewFeatureVisibility();
     }
+    focusCurrentActivity();
+    restoreWorkspaceScroll();
   }
 
   async function saveSessionContext(form) {
@@ -991,6 +1053,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   async function createDesignIntake() {
+    if (isUntouchedDesignIntake(state.designIntake)) return state.designIntake;
+    if (intakeCreationPromise) return intakeCreationPromise;
     if (state.designIntake && [
       'preflighting',
       'preparing_plan',
@@ -1000,25 +1064,39 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     ].includes(state.designIntake.status)) {
       throw new Error('Complete or review the active Test Design certification before starting another design.');
     }
-    const storageKey = `aegis.design-intake.${state.appId}`;
-    const supersedeIntakeId = state.designIntake?.id || sessionStorage.getItem(storageKey) || null;
-    const intake = await request(`${base()}/intakes`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ supersedeIntakeId }),
-    });
-    sessionStorage.setItem(storageKey, intake.id);
-    state.activeSession = null;
-    state.sessionPlan = null;
-    state.sessionRun = null;
-    state.designIntake = intake;
-    state.designIntakeMode = true;
-    state.intakeApprovalPending = false;
-    state.pendingIntakeDecision = null;
-    onNavigate('sessions');
-    renderSessions();
-    renderSessionDetail();
-    return intake;
+    const current = state.designIntake;
+    const currentIsActive = current?.id && !['converted', 'superseded'].includes(current.status);
+    if (currentIsActive && !window.confirm('A Test Design conversation is already in progress. Start another design and close the current intake?')) {
+      return current;
+    }
+    intakeCreationPromise = (async () => {
+      const storageKey = `aegis.design-intake.${state.appId}`;
+      const supersedeIntakeId = currentIsActive
+        ? current.id
+        : sessionStorage.getItem(storageKey) || null;
+      const intake = await request(`${base()}/intakes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ supersedeIntakeId }),
+      });
+      sessionStorage.setItem(storageKey, intake.id);
+      state.activeSession = null;
+      state.sessionPlan = null;
+      state.sessionRun = null;
+      state.designIntake = intake;
+      state.designIntakeMode = true;
+      state.intakeApprovalPending = false;
+      state.pendingIntakeDecision = null;
+      onNavigate('sessions');
+      renderSessions();
+      renderSessionDetail();
+      return intake;
+    })();
+    try {
+      return await intakeCreationPromise;
+    } finally {
+      intakeCreationPromise = null;
+    }
   }
 
   async function uploadIntakeFiles(intakeId, files) {
@@ -1388,6 +1466,12 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     } catch (error) { toast(error.message); }
   }
 
+  document.addEventListener('wheel', event => {
+    if (event.target.closest?.('.test-design-activity-list')) state.activityManualScrollAt = Date.now();
+  }, { passive: true });
+  document.addEventListener('touchstart', event => {
+    if (event.target.closest?.('.test-design-activity-list')) state.activityManualScrollAt = Date.now();
+  }, { passive: true });
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-ui-action]');
     if (button) handleAction(button);
@@ -1563,6 +1647,11 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         state.activeSessionStage = data.openStage === 'plan' && state.sessionPlan ? 'plan' : 'cases';
         localStorage.setItem(sessionStageStorageKey(data.id), state.activeSessionStage);
       }
+      if (data.run?.planId === data.planId) {
+        state.sessionRun = data.run;
+        state.activeSessionStage = 'run';
+        localStorage.setItem(sessionStageStorageKey(data.id), 'run');
+      }
       if (data.planId && state.sessionPlan?.id !== data.planId) {
         request(`${base()}/plans/${encodeURIComponent(data.planId)}`).then(plan => {
           state.sessionPlan = plan;
@@ -1639,6 +1728,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           activityTimeline: mergeTestDesignActivityTimeline(state.designIntake.activityTimeline, data),
         };
         renderActivityTimeline();
+        onDesignIntake(state.designIntake, { passive: true });
       } else if (data.entity?.type === 'session' && state.activeSession?.id === data.entity.id) {
         state.activeSession = {
           ...state.activeSession,

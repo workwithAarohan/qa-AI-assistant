@@ -332,20 +332,32 @@ function casePreparationActivity(scope, owner, selected) {
   const records = owner?.candidateCases || [];
   const selectedIds = new Set(selected.map(testCase => String(testCase.id)));
   const relevant = records.filter(record => selectedIds.has(String(record.id)));
-  const compiled = relevant.filter(record => record.compilation?.status === 'passed').length;
-  const compilationFailures = relevant.filter(record => record.compilation?.status === 'failed');
-  const running = preflight && ['queued', 'preparing'].includes(preflight.status)
-    || owner?.status === 'preflighting' && preflight?.activity?.phase === 'preparing_preflight';
+  const preparedIds = new Set((preflight?.preparedPlans || [])
+    .map(plan => String(plan.draftCaseId || plan.scenario || ''))
+    .filter(Boolean));
+  const compiled = preflight
+    ? preparedIds.size
+    : relevant.filter(record => record.compilation?.status === 'passed').length;
+  const compilationFailures = preflight
+    ? (preflight.caseIssues || []).filter(issue => issue.status !== 'resolved'
+      && ['preparation_error', 'selector_issue', 'automation_unresolved'].includes(issue.type))
+    : relevant.filter(record => record.compilation?.status === 'failed');
+  const preparationProgress = preflight?.preparationProgress;
+  const running = !!preflight && (
+    ['queued', 'preparing'].includes(preflight.status)
+    || Number(preparationProgress?.completedPreparations || 0) < Number(preparationProgress?.totalCases || 0)
+  ) || owner?.status === 'preflighting' && preflight?.activity?.phase === 'preparing_preflight';
   const completed = !running && (
-    (!!preflight && (compiled > 0 || ['running', 'passed', 'needs_review', 'blocked'].includes(preflight.status)))
+    (!!preflight && Number(preparationProgress?.completedPreparations || 0) >= Number(preparationProgress?.totalCases || 0)
+      && ['running', 'passed', 'needs_review', 'blocked'].includes(preflight.status))
     || (!!owner?.certification && relevant.length > 0 && compiled === relevant.length)
   );
   const failed = compilationFailures.length > 0 && !running;
   const status = failed ? 'failed' : completed ? 'completed' : running ? 'running' : 'pending';
-  const total = preflight?.totalCases || selected.length;
+  const total = preflight?.preparationProgress?.totalCases || preflight?.totalCases || selected.length;
   const summary = failed
     ? `${compilationFailures.length} case${compilationFailures.length === 1 ? '' : 's'} could not be compiled into valid browser steps.`
-    : completed ? `${compiled || total} selected case${(compiled || total) === 1 ? '' : 's'} compiled for sandbox validation.`
+    : completed ? `${compiled} of ${total} selected case${total === 1 ? '' : 's'} compiled for sandbox validation.`
       : running ? `Compiling ${total} selected case${total === 1 ? '' : 's'} into validated browser steps.`
         : 'Case preparation starts after proposal approval.';
   return makeActivity(scope, {
@@ -359,7 +371,10 @@ function casePreparationActivity(scope, owner, selected) {
     startedAt: preflight?.startedAt,
     completedAt: completed ? preflight?.updatedAt || owner?.updatedAt : null,
     updatedAt: preflight?.activity?.at || preflight?.updatedAt || owner?.updatedAt,
-    progress: { current: compiled || preflight?.completedCases || 0, total },
+    progress: {
+      current: preflight?.preparationProgress?.completedCases ?? compiled,
+      total,
+    },
     evidence: {
       selectedCount: selected.length,
       compiledCount: compiled,
@@ -373,7 +388,10 @@ function preflightActivity(scope, owner, selected) {
   const unresolved = (preflight?.caseIssues || []).filter(issue => issue.status !== 'resolved');
   let status = 'pending';
   if (preflight) {
-    if (['queued', 'preparing', 'running'].includes(preflight.status) || owner?.status === 'preflighting') status = 'running';
+    const executionProgress = preflight.executionProgress || {};
+    const executionStarted = !!executionProgress.currentCaseId || Number(executionProgress.completedCases || 0) > 0;
+    if (preflight.status === 'running' && executionStarted) status = 'running';
+    if (owner?.status === 'preflighting' && executionStarted) status = 'running';
     if (['passed', 'validation_complete'].includes(preflight.status) || owner?.status === 'validation_complete') status = 'completed';
     if (['needs_review', 'blocked'].includes(preflight.status) || owner?.status === 'preflight_blocked') status = 'waiting';
     if (preflight.blockedIssue?.type === 'environment_error' && !preflight.blockedIssue?.caseId) status = 'failed';
@@ -382,12 +400,14 @@ function preflightActivity(scope, owner, selected) {
     const included = owner.candidateCases.filter(record => record.finalScope?.included);
     if (included.length && included.every(record => record.preflight?.status === 'passed')) status = 'completed';
   }
-  const passed = (preflight?.caseResults || []).filter(result => result.status === 'passed').length;
-  const total = preflight?.totalCases || selected.length;
+  const passed = new Set((preflight?.caseResults || [])
+    .filter(result => result.status === 'passed')
+    .map(result => String(result.caseId))).size;
+  const total = preflight?.executionProgress?.totalCases || preflight?.totalCases || selected.length;
   const summary = status === 'running'
     ? `Running reset-sandbox validation for ${total} case${total === 1 ? '' : 's'}.`
     : status === 'completed'
-      ? `${passed || total} case${(passed || total) === 1 ? '' : 's'} passed preflight validation.`
+      ? `${passed} case${passed === 1 ? '' : 's'} passed preflight validation.`
       : status === 'waiting'
         ? `${unresolved.length || 1} preflight issue${(unresolved.length || 1) === 1 ? '' : 's'} need QA review.`
         : status === 'failed' ? 'The test environment could not complete preflight validation.'
@@ -405,7 +425,10 @@ function preflightActivity(scope, owner, selected) {
     startedAt: preflight?.startedAt,
     completedAt: status === 'completed' ? preflight?.completedAt || preflight?.updatedAt : null,
     updatedAt: preflight?.activity?.at || preflight?.updatedAt,
-    progress: { current: preflight?.completedCases || passed, total },
+    progress: {
+      current: preflight?.executionProgress?.completedCases ?? preflight?.completedCases ?? passed,
+      total,
+    },
     evidence: {
       passedCount: passed,
       issueCount: unresolved.length,

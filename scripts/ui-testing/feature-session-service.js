@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { generate as llm } from '../llm.js';
 import { readArtifactText } from './artifact-service.js';
+import { gatherApplicationKnowledge } from './knowledge-context.js';
 import {
   ANALYSIS_SCHEMA_VERSION,
   buildSourceAnalysis,
@@ -198,6 +199,9 @@ function sourceReadingSummary(analysis) {
   if (requirementCount) clauses.push(`${requirementCount} acceptance ${requirementCount === 1 ? 'criterion' : 'criteria'} from your requirements`);
   if (rowCount) {
     clauses.push(`${rowCount} test-data ${rowCount === 1 ? 'row' : 'rows'}${columns.length ? ` across ${columns.length} columns` : ''}${patterns.length ? ` covering ${naturalList(patterns)}` : ''}`);
+  }
+  if (analysis.knowledgeSources?.length) {
+    clauses.push(`${analysis.knowledgeSources.length} relevant section${analysis.knowledgeSources.length === 1 ? '' : 's'} from the application knowledge base`);
   }
   if (!clauses.length) return 'I read the behavior and expected outcomes you provided in the conversation.';
   return sentence(`I read ${naturalList(clauses)}`);
@@ -535,7 +539,20 @@ function normalizeGapOptions(options, gapIndex) {
     };
   }).filter(option => option.label && option.resolution);
   const unique = new Map(normalized.map(option => [option.id, option]));
-  if (unique.size < 2) throw new Error(`Gap ${gapIndex + 1} must provide at least two concrete resolution options.`);
+  if (unique.size < 2) {
+    return [
+      {
+        id: `gap_${gapIndex + 1}_documented_only`,
+        label: 'Use documented behavior only',
+        resolution: 'Test only behavior explicitly stated in the cited sources and leave the uncertain detail unasserted.',
+      },
+      {
+        id: `gap_${gapIndex + 1}_exclude_behavior`,
+        label: 'Exclude this uncertain behavior',
+        resolution: 'Do not include this unresolved behavior in the current test coverage.',
+      },
+    ];
+  }
   return [...unique.values()];
 }
 
@@ -752,7 +769,9 @@ function sessionContext(repository, appId, session) {
     .slice(-20)
     .map(message => `${message.role === 'user' ? 'QA' : 'Assistant'}: ${message.text}`)
     .join('\n');
-  return `${sources.join('\n\n')}\n\n## Session conversation\n${conversation}`.slice(0, MAX_CONTEXT_CHARS);
+  const knowledge = (session.analysis?.knowledgeSources || [])
+    .map(source => `## Application knowledge: ${source.name} / ${source.heading}\n${source.excerpt}`);
+  return `${sources.join('\n\n')}\n\n${knowledge.join('\n\n')}\n\n## Session conversation\n${conversation}`.slice(0, MAX_CONTEXT_CHARS);
 }
 
 export function createFeatureSessionService({
@@ -764,6 +783,7 @@ export function createFeatureSessionService({
   certificationService = null,
   reconnaissanceService = null,
   preflightService = null,
+  getApplication = null,
   onActivity = () => {},
 } = {}) {
   const caseModificationService = createCaseModificationService({ repository, generate });
@@ -819,7 +839,10 @@ export function createFeatureSessionService({
     const read = sourceReadingSummary(analysis);
     const needs = clarificationSummary(analysis);
     const browserNote = documentsOnly ? 'Browser context is unavailable, so I used the documents only.' : '';
-    const text = [understood, [read, browserNote].filter(Boolean).join(' '), needs].filter(Boolean).join('\n\n');
+    const knowledgeNote = analysis.knowledgeWarning
+      ? 'I could not load the application knowledge base, so I continued with the supplied sources and browser evidence.'
+      : '';
+    const text = [understood, [read, browserNote, knowledgeNote].filter(Boolean).join(' '), needs].filter(Boolean).join('\n\n');
     return repository.addIntakeConversation(appId, owner.id, 'agent', {
       kind: 'source_summary',
       text,
@@ -843,6 +866,8 @@ export function createFeatureSessionService({
         coverageIntent: buildCoverageIntent(analysis),
         summaryBullets: buildUnderstandingSummary(owner, analysis),
         sourceSummaries: analysis.sourceSummaries,
+        knowledgeSources: analysis.knowledgeSources || [],
+        knowledgeWarning: analysis.knowledgeWarning || null,
         evidenceCount: analysis.facts.length,
         conflictCount: analysis.conflicts.length,
         requirementIntelligence: analysis.requirementIntelligence || emptyRequirementIntelligence(),
@@ -964,6 +989,9 @@ Feature: ${session.featureTarget?.id || session.featureTarget?.name || 'New feat
 Structured source summary:
 ${analysis.sourceSummaries.map(sourceSummaryForPrompt).join('\n\n')}
 
+Relevant application knowledge (supporting context; do not override explicit requirements or QA answers):
+${(analysis.knowledgeSources || []).map(source => `- ${source.name} / ${source.heading} [${source.id}]: ${source.excerpt}`).join('\n') || 'No relevant application knowledge was found.'}
+
 Observed application evidence:
 ${kind === 'intake'
     ? (session.reconnaissance?.browserEvidence || []).map(evidence => `- ${evidence.id}: ${evidence.text}`).join('\n') || 'No browser evidence is available.'
@@ -1000,6 +1028,7 @@ ${context || 'Use only the session title and goal.'}
 
 Rules:
 - Do not invent business rules, credentials, messages, selectors, URLs, or acceptance criteria.
+- Treat application knowledge as supporting context. If it differs from an explicit requirement or QA answer, preserve the conflict for review instead of silently choosing one.
 - Keep every case inside the active application environment.
 - Return test definitions, not browser steps.
 - Every case must have observable expected results.
@@ -1285,22 +1314,41 @@ Return only JSON:
     }
 
     if (kind === 'intake') {
-      const artifactCount = repository.listArtifacts(appId, owner.id).length;
-      emitIntakeActivity(
-        appId,
-        owner.id,
-        artifactCount ? 'reading_files' : 'understanding_requirements',
-        artifactCount ? 'Reading uploaded files' : 'Understanding requirements',
-      );
+      emitIntakeActivity(appId, owner.id, 'reading_files', 'Gathering files and application knowledge');
     }
-
+    const knowledgePromise = Promise.resolve().then(() =>
+      gatherApplicationKnowledge(getApplication?.(appId), owner)
+    ).catch(error => ({
+      sources: [],
+      facts: [],
+      contentHash: '',
+      warning: `Application knowledge could not be loaded: ${error.message}`,
+    }));
+    const sourceAnalysis = buildSourceAnalysis(repository, appId, owner);
+    let reconnaissancePromise = null;
+    if (kind === 'intake' && reconnaissanceService) {
+      emitIntakeActivity(appId, owner.id, 'inspecting_application', 'Inspecting the application');
+      reconnaissancePromise = Promise.resolve().then(() => reconnaissanceService.inspect(appId, {
+        schemaVersion: sourceAnalysis.schemaVersion,
+        sourceSummaries: sourceAnalysis.sourceSummaries,
+        facts: sourceAnalysis.facts,
+        conflicts: sourceAnalysis.conflicts,
+        inputHash: sourceAnalysis.inputHash,
+      })).then(reconnaissance => ({ reconnaissance }))
+        .catch(error => ({ error }));
+    }
+    const knowledgeResult = await knowledgePromise;
     const {
       schemaVersion,
       sourceSummaries,
-      facts,
       conflicts,
-      inputHash,
-    } = buildSourceAnalysis(repository, appId, owner);
+    } = sourceAnalysis;
+    const knowledgeSources = knowledgeResult.sources || [];
+    const facts = [...sourceAnalysis.facts, ...(knowledgeResult.facts || [])];
+    const inputHash = crypto.createHash('sha256').update(JSON.stringify({
+      sourceHash: sourceAnalysis.inputHash,
+      knowledgeHash: knowledgeResult.contentHash || '',
+    })).digest('hex');
     const baseAnalysis = {
       schemaVersion,
       id: crypto.randomUUID(),
@@ -1308,6 +1356,8 @@ Return only JSON:
       inputHash,
       analyzedAt: null,
       sourceSummaries,
+      knowledgeSources,
+      knowledgeWarning: knowledgeResult.warning || null,
       facts,
       conflicts,
       gaps: [],
@@ -1344,19 +1394,12 @@ Return only JSON:
 
     let reconnaissance = null;
     if (kind === 'intake' && reconnaissanceService) {
-      emitIntakeActivity(appId, owner.id, 'inspecting_application', 'Inspecting the application');
-      try {
-        reconnaissance = await reconnaissanceService.inspect(appId, {
-          schemaVersion,
-          sourceSummaries,
-          facts,
-          conflicts,
-          inputHash,
-        });
-      } catch (error) {
+      const outcome = await reconnaissancePromise;
+      if (outcome.error) {
         appendSourceSummaryMessage(appId, owner, baseAnalysis);
-        return appendAnalysisFailureMessage(appId, owner.id, baseAnalysis, error);
+        return appendAnalysisFailureMessage(appId, owner.id, baseAnalysis, outcome.error);
       }
+      reconnaissance = outcome.reconnaissance;
       if (reconnaissance.status === 'blocked') {
         const failed = {
           ...baseAnalysis,
@@ -1393,6 +1436,9 @@ Feature: ${owner.featureTarget?.id || owner.featureTarget?.name || 'New feature'
 Structured sources:
 ${sourceSummaries.map(sourceSummaryForPrompt).join('\n\n')}
 
+Relevant application knowledge (supporting context; uploaded requirements and explicit QA answers determine expected behavior):
+${knowledgeSources.map(source => `- ${source.name} / ${source.heading} [${source.id}]: ${source.excerpt}`).join('\n') || 'No relevant application knowledge was found.'}
+
 Confirmed evidence IDs:
 ${facts.map(fact => `- ${fact.id}: ${fact.text}`).join('\n') || 'No explicit facts were extracted.'}
 
@@ -1422,6 +1468,7 @@ Rules:
 - Option labels must describe the actual resolution, not yes/no and not "tell us more".
 - Each gap must reference one or more valid evidence IDs.
 - Do not claim conflict, contradiction, or inconsistency unless a deterministic conflict ID is supplied above.
+- Treat application knowledge as supporting context. If it differs from an explicit uploaded requirement, preserve the disagreement as unresolved and do not use it to invent an expected result.
 - Keep question to 24 words, impact to 32 words, details to 120 words, option labels to 12 words, and option resolutions to 32 words.
 - Return no gaps when the supplied behavior is sufficiently explicit.
 
@@ -1769,7 +1816,7 @@ Return only JSON:
 
   function updateIntakeCases(appId, intakeId, input = {}) {
     const intake = repository.assertIntakeMutable(appId, intakeId);
-    if (!['waiting_for_confirmation', 'reviewing_cases', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
+    if (!['waiting_for_confirmation', 'reviewing_cases', 'preflight_blocked', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
       throw new Error('Proposed cases are not ready for editing.');
     }
     if (input.analysisId !== intake.analysis.id || Number(input.proposalRevision) !== intake.proposalRevision) {
@@ -2195,20 +2242,6 @@ Respond in no more than 120 words.`;
   }
 
   async function approveIntake(appId, intakeId, input = {}, runtime = {}) {
-    const current = repository.getIntake(appId, intakeId);
-    if (current?.status === 'validation_complete' && current.preflight?.status === 'passed') {
-      const converted = repository.approveIntake(appId, intakeId, {
-        ...input,
-        caseIds: input.caseIds?.length ? input.caseIds : current.selectedCaseIds,
-        preparedPlans: current.preflight.preparedPlans,
-      });
-      const { preparedPlan, ...convertedSession } = converted;
-      return {
-        ...repository.getIntake(appId, intakeId),
-        convertedSession,
-        convertedPlan: preparedPlan || null,
-      };
-    }
     if (certificationService) {
       return certificationService.start(appId, intakeId, input, {
         ...runtime,

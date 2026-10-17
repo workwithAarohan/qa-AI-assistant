@@ -20,6 +20,7 @@ export function createPostApprovalAutoRunService({
   createId = () => crypto.randomUUID(),
   now = isoNow,
   onTelemetry = () => {},
+  onStarted = () => {},
 } = {}) {
   if (!repository) throw new Error('Post-approval auto-run requires a repository.');
   if (typeof launchExecution !== 'function') throw new Error('Post-approval auto-run requires an execution launcher.');
@@ -31,6 +32,33 @@ export function createPostApprovalAutoRunService({
     } catch {
       // Telemetry is not authoritative for execution.
     }
+  }
+
+  function appendConversationOnce(appId, sessionId, id, text, structured = {}) {
+    const current = repository.getSession(appId, sessionId);
+    if (!current || current.conversation?.some(message => message.id === id)) return;
+    repository.addConversation(appId, sessionId, 'agent', {
+      id,
+      kind: 'process_milestone',
+      text,
+      structured: { ...structured, automatic: true },
+    });
+  }
+
+  function outcomeCounts(run) {
+    const results = Array.isArray(run?.results) ? run.results : [];
+    const summary = run?.summary || {};
+    const resultCounts = {
+      passed: results.filter(item => ['passed', 'pass', 'success'].includes(String(item.status).toLowerCase())).length,
+      failed: results.filter(item => ['failed', 'failure', 'error'].includes(String(item.status).toLowerCase())).length,
+      skipped: results.filter(item => String(item.status).toLowerCase() === 'skipped').length,
+    };
+    return {
+      total: Number(summary.total ?? run?.total ?? results.length) || 0,
+      passed: results.length ? resultCounts.passed : Number(summary.passed) || 0,
+      failed: results.length ? resultCounts.failed : Number(summary.failed) || 0,
+      skipped: results.length ? resultCounts.skipped : Number(summary.skipped) || 0,
+    };
   }
 
   async function start({ appId, sessionId, planId, certificationId } = {}) {
@@ -126,6 +154,14 @@ export function createPostApprovalAutoRunService({
       });
       repository.updateRun(appId, runId, { status: 'running' });
       repository.updateInitialAutoRun(appId, sessionId, claimId, { status: 'running' });
+      appendConversationOnce(appId, sessionId, `auto-run:${claimId}:started`,
+        `I’m automatically running the ${plan.items.length} approved test${plan.items.length === 1 ? '' : 's'} in the application now. I’ll share the results here.`,
+        { phase: 'running', planId, runId, total: plan.items.length });
+      try {
+        onStarted({ appId, sessionId, planId, runId, claimId });
+      } catch {
+        // Live notification must not interrupt the approved execution.
+      }
       const result = await launchExecution({
         appId,
         session: repository.getSession(appId, sessionId),
@@ -156,6 +192,16 @@ export function createPostApprovalAutoRunService({
         completedAt,
         resultStatus: storedRun.status,
       });
+      const counts = outcomeCounts(storedRun);
+      const clean = ['success', 'pass', 'passed'].includes(String(storedRun.status || '').toLowerCase()) && counts.failed === 0;
+      const outcome = clean
+        ? `${counts.passed} passed${counts.skipped ? `, ${counts.skipped} skipped` : ''}`
+        : `${counts.passed} passed, ${counts.failed} failed${counts.skipped ? `, ${counts.skipped} skipped` : ''}`;
+      appendConversationOnce(appId, sessionId, `auto-run:${claimId}:completed`,
+        clean
+          ? `The automatic run in the application completed successfully: ${outcome}. Open Run to review the results; the Test Design is ready for the next step.`
+          : `The automatic run in the application has finished and needs review: ${outcome}. Open Run to inspect the results before promoting any cases.`,
+        { phase: 'completed', planId, runId, status: storedRun.status, ...counts });
       telemetry('auto_run_launch_succeeded', { appId, sessionId, planId, runId, status: storedRun.status });
       return { started: true, run: storedRun, claim: repository.getSession(appId, sessionId).initialAutoRun };
     } catch (error) {
@@ -170,6 +216,9 @@ export function createPostApprovalAutoRunService({
         failedAt,
         error: error.message,
       });
+      appendConversationOnce(appId, sessionId, `auto-run:${claimId}:failed`,
+        `The approved tests could not be run automatically in the application. ${error.message || 'The runner could not start.'} Review the execution issue before retrying.`,
+        { phase: 'launch_failed', planId, runId, error: error.message || 'Execution could not start.' });
       telemetry('auto_run_launch_failed', { appId, sessionId, planId, runId, error: error.message });
       return {
         started: false,

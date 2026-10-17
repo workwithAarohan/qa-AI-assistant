@@ -131,9 +131,11 @@ export function createIntakeCertificationService({
       runtime: {
         ...runtime,
         onProgress: progress => {
-          const completed = progress.status === 'ready'
-            ? Number(progress.index) + 1
-            : Number(progress.index);
+          const completed = Number.isFinite(Number(progress.completedCount))
+            ? Number(progress.completedCount)
+            : progress.status === 'ready'
+              ? Number(progress.index) + 1
+              : Number(progress.index);
           state(appId, intakeId, {
             status: 'preparing',
             completedCases: completed,

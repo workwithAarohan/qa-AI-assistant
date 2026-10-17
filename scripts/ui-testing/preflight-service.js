@@ -1105,6 +1105,16 @@ export function createIntakePreflightService({
         blockedIssue: null,
         caseResults: preservedResults,
         preparedPlans: preservedPlans,
+        preparationProgress: {
+          completedCases: preservedPlans.length,
+          totalCases: allSelectedCases.length,
+          currentCaseId: null,
+        },
+        executionProgress: {
+          completedCases: preservedResults.filter(result => result.status === 'passed').length,
+          totalCases: allSelectedCases.length,
+          currentCaseId: null,
+        },
         selectorCorrections: preservedCorrections,
         caseIssues: preservedIssues,
       }, { phase: 'preparing_preflight', message: `Compiling ${selectedCases.length} test contract${selectedCases.length === 1 ? '' : 's'}.` });
@@ -1112,63 +1122,119 @@ export function createIntakePreflightService({
       const hashedPlans = [...preservedPlans];
       const caseIssues = [...preservedIssues];
       const preparationResults = [...preservedResults];
-      for (let index = 0; index < selectedCases.length; index += 1) {
-        const testCase = selectedCases[index];
-        update(appId, intakeId, {
-          status: 'preparing',
-          currentCaseId: testCase.id,
-          caseResults: preparationResults,
-          preparedPlans: hashedPlans,
-          caseIssues,
-        }, {
-          phase: 'preparing_preflight',
-          message: `Compiling ${testCase.title} (${index + 1} of ${selectedCases.length}).`,
-        });
-        try {
-          const prepared = await preparePlans({
-            appId,
-            intake,
-            selectedCases: [testCase],
-            context: runtime.context || '',
-            runtime: { ...runtime, onProgress: () => {} },
+      const caseResults = [...preparationResults];
+      const selectorCorrections = [...preservedCorrections];
+      const excludedDefects = preserve
+        ? (intake.preflight?.excludedDefects || []).filter(item => !targetIds.has(String(item.caseId)))
+        : [];
+      const preparedOutcomes = new Map();
+      const preparationWaiters = new Map();
+      let nextPreparationIndex = 0;
+      let preparationFinished = 0;
+      let executionStarted = false;
+      const activePreparations = new Set();
+      const publishPrepared = (index, outcome) => {
+        preparedOutcomes.set(index, outcome);
+        preparationWaiters.get(index)?.(outcome);
+        preparationWaiters.delete(index);
+      };
+      const waitForPrepared = index => preparedOutcomes.has(index)
+        ? Promise.resolve(preparedOutcomes.get(index))
+        : new Promise(resolve => preparationWaiters.set(index, resolve));
+      const prepareWorker = async () => {
+        while (nextPreparationIndex < selectedCases.length) {
+          const index = nextPreparationIndex++;
+          const testCase = selectedCases[index];
+          activePreparations.add(testCase.id);
+          update(appId, intakeId, {
+            status: executionStarted ? 'running' : 'preparing',
+            caseResults,
+            preparedPlans: hashedPlans,
+            preparationProgress: {
+              completedCases: hashedPlans.length,
+              totalCases: allSelectedCases.length,
+              currentCaseId: [...activePreparations][0] || null,
+              completedPreparations: preparationFinished,
+            },
+            caseIssues,
+          }, {
+            phase: 'preparing_preflight',
+            message: `Preparing ${testCase.title} (${index + 1} of ${selectedCases.length}); preflight will start as soon as a case is ready.`,
           });
-          const plan = prepared.find(candidate => String(candidate.draftCaseId || candidate.scenario) === testCase.id)
-            || prepared[0];
-          if (!plan) throw new Error('No browser plan was returned for this case.');
-          hashedPlans.push({ ...plan, planHash: planHash(plan, { intake, testCase }) });
-        } catch (error) {
-          const issue = preparationIssue(testCase, error, previousIssues.get(testCase.id), preserve);
+          let outcome;
+          try {
+            const prepared = await preparePlans({
+              appId,
+              intake,
+              selectedCases: [testCase],
+              context: runtime.context || '',
+              runtime: { ...runtime, onProgress: () => {} },
+            });
+            const plan = prepared.find(candidate => String(candidate.draftCaseId || candidate.scenario) === testCase.id)
+              || prepared[0];
+            if (!plan) throw new Error('No browser plan was returned for this case.');
+            outcome = { plan: { ...plan, planHash: planHash(plan, { intake, testCase }) } };
+            hashedPlans.push(outcome.plan);
+          } catch (error) {
+            const issue = preparationIssue(testCase, error, previousIssues.get(testCase.id), preserve);
+            outcome = { issue };
+          }
+          activePreparations.delete(testCase.id);
+          preparationFinished += 1;
+          update(appId, intakeId, {
+            status: executionStarted ? 'running' : 'preparing',
+            caseResults,
+            preparedPlans: hashedPlans,
+            preparationProgress: {
+              completedCases: hashedPlans.length,
+              totalCases: allSelectedCases.length,
+              currentCaseId: [...activePreparations][0] || null,
+              completedPreparations: preparationFinished,
+            },
+            caseIssues,
+          });
+          publishPrepared(index, outcome);
+        }
+      };
+      const preparationWorkers = Array.from(
+        { length: Math.min(2, selectedCases.length) },
+        () => prepareWorker(),
+      );
+      const plansToRun = [];
+      let executedCases = 0;
+      for (let index = 0; index < selectedCases.length; index += 1) {
+        intake = repository.getIntake(appId, intakeId);
+        const testCase = selectedCases[index];
+        const preparedOutcome = await waitForPrepared(index);
+        if (!preparedOutcome?.plan) {
+          const issue = preparedOutcome.issue;
           caseIssues.push(issue);
-          preparationResults.push({
+          const result = {
             caseId: testCase.id,
             title: testCase.title,
             status: 'failed',
             repaired: false,
             issue,
             planHash: null,
+          };
+          preparationResults.push(result);
+          caseResults.push(result);
+          update(appId, intakeId, {
+            status: executionStarted ? 'running' : 'preparing',
+            caseResults,
+            caseIssues,
+            preparationProgress: {
+              completedCases: hashedPlans.length,
+              totalCases: allSelectedCases.length,
+              currentCaseId: [...activePreparations][0] || null,
+              completedPreparations: preparationFinished,
+            },
           });
+          continue;
         }
-      }
-      update(appId, intakeId, {
-        status: 'running',
-        preparedPlans: hashedPlans,
-        completedCases: preservedResults.filter(result => result.status === 'passed').length,
-        currentCaseId: null,
-        caseResults: preparationResults,
-        caseIssues,
-      }, { phase: 'running_preflight', message: `Running ${hashedPlans.length - preservedPlans.length} prepared test${hashedPlans.length - preservedPlans.length === 1 ? '' : 's'} in the reset sandbox.` });
-
-      const caseResults = [...preparationResults];
-      const selectorCorrections = [...preservedCorrections];
-      const excludedDefects = preserve
-        ? (intake.preflight?.excludedDefects || []).filter(item => !targetIds.has(String(item.caseId)))
-        : [];
-      const plansToRun = hashedPlans.filter(plan => targetIds.has(String(plan.draftCaseId || plan.scenario)));
-      for (let index = 0; index < plansToRun.length; index += 1) {
-        intake = repository.getIntake(appId, intakeId);
-        const plan = plansToRun[index];
+        const plan = preparedOutcome.plan;
+        plansToRun.push(plan);
         const caseId = String(plan.draftCaseId || plan.scenario);
-        const testCase = selectedCases.find(candidate => candidate.id === caseId);
         if (!testCase) {
           const issue = {
             id: crypto.randomUUID(),
@@ -1183,10 +1249,36 @@ export function createIntakePreflightService({
           caseIssues.push(issue);
           continue;
         }
+        if (!executionStarted) {
+          executionStarted = true;
+          update(appId, intakeId, {
+            status: 'running',
+            completedCases: 0,
+            preparedPlans: hashedPlans,
+            preparationProgress: {
+              completedCases: hashedPlans.length,
+              totalCases: allSelectedCases.length,
+              currentCaseId: [...activePreparations][0] || null,
+              completedPreparations: preparationFinished,
+            },
+            executionProgress: {
+              completedCases: executedCases,
+              totalCases: allSelectedCases.length,
+              currentCaseId: null,
+            },
+            caseResults,
+            caseIssues,
+          }, { phase: 'running_preflight', message: 'Running each prepared case in the reset sandbox while remaining cases are compiled.' });
+        }
         update(appId, intakeId, {
           status: 'running',
           completedCases: caseResults.filter(result => result.status === 'passed').length,
           currentCaseId: caseId,
+          executionProgress: {
+            completedCases: executedCases,
+            totalCases: allSelectedCases.length,
+            currentCaseId: caseId,
+          },
           caseResults,
           caseIssues,
         }, { phase: 'running_preflight', message: `Checking ${index + 1} of ${plansToRun.length}: ${testCase.title}` });
@@ -1226,6 +1318,19 @@ export function createIntakePreflightService({
             issue: outcome.issue,
             planHash: plan.planHash,
           });
+          executedCases += 1;
+          update(appId, intakeId, {
+            status: 'running',
+            completedCases: executedCases,
+            currentCaseId: caseId,
+            executionProgress: {
+              completedCases: executedCases,
+              totalCases: allSelectedCases.length,
+              currentCaseId: caseId,
+            },
+            caseResults,
+            caseIssues,
+          });
           continue;
         }
         if (outcome.status === 'excluded') {
@@ -1241,8 +1346,13 @@ export function createIntakePreflightService({
           });
           update(appId, intakeId, {
             status: 'running',
-            completedCases: index + 1,
+            completedCases: ++executedCases,
             currentCaseId: caseId,
+            executionProgress: {
+              completedCases: executedCases,
+              totalCases: allSelectedCases.length,
+              currentCaseId: caseId,
+            },
             caseResults,
             selectorCorrections,
             excludedDefects,
@@ -1264,6 +1374,7 @@ export function createIntakePreflightService({
           evidence: outcome.execution.evidence || null,
           planHash: hashedPlans[planIndex].planHash,
         });
+        executedCases += 1;
         if (outcome.repaired) {
           selectorCorrections.push({
             caseId,
@@ -1277,14 +1388,20 @@ export function createIntakePreflightService({
         update(appId, intakeId, {
           status: 'running',
           preparedPlans: hashedPlans,
-          completedCases: index + 1,
+          completedCases: executedCases,
           currentCaseId: caseId,
+          executionProgress: {
+            completedCases: executedCases,
+            totalCases: allSelectedCases.length,
+            currentCaseId: caseId,
+          },
           caseResults,
           selectorCorrections,
           excludedDefects,
           caseIssues,
         });
       }
+      await Promise.all(preparationWorkers);
 
       const includedCaseIds = caseResults
         .filter(result => result.status === 'passed')
@@ -1296,6 +1413,11 @@ export function createIntakePreflightService({
           preparedPlans: hashedPlans,
           completedCases: includedCaseIds.length,
           currentCaseId: null,
+          executionProgress: {
+            completedCases: plansToRun.length,
+            totalCases: allSelectedCases.length,
+            currentCaseId: null,
+          },
           caseResults,
           selectorCorrections,
           excludedDefects,
@@ -1318,6 +1440,11 @@ export function createIntakePreflightService({
         preparedPlans: hashedPlans,
         completedCases: hashedPlans.length,
         currentCaseId: null,
+        executionProgress: {
+          completedCases: plansToRun.length,
+          totalCases: allSelectedCases.length,
+          currentCaseId: null,
+        },
         caseResults,
         selectorCorrections,
         excludedDefects,

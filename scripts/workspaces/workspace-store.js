@@ -60,3 +60,9 @@ export function pushHistory(workspace, role, text) {
   workspace.history.push({ role, text: text.slice(0, 300) });
   if (workspace.history.length > 10) workspace.history = workspace.history.slice(-10);
 }
+
+export function resetHistory(workspace) {
+  workspace.history = [];
+  workspace.activeAssistantContextKey = null;
+  return workspace.history;
+}

@@ -29,7 +29,7 @@ import {
 } from '../conversation-speaker.js';
 import { loadApps, getApp } from '../applications/registry.js';
 import { loadModulesForApp, parseScenariosFromDoc } from '../applications/module-catalog.js';
-import { createWorkspaceStore, pushHistory } from '../workspaces/workspace-store.js';
+import { createWorkspaceStore, pushHistory, resetHistory } from '../workspaces/workspace-store.js';
 import { sendWorkspaceState as emitWorkspaceState } from '../workspaces/workspace-service.js';
 import { createMainApp } from './create-main-app.js';
 import { createDataApp } from './create-data-app.js';
@@ -111,15 +111,15 @@ const reconnaissanceService = createBrowserReconnaissanceService({
 async function prepareIntakePlans({ appId, intake, selectedCases, context, runtime = {} }) {
   const targetApp = getApp(appId);
   const featureId = intake.featureTarget?.id || slugify(intake.featureTarget?.name || intake.title);
-  const preparedPlans = [];
-  for (let index = 0; index < selectedCases.length; index++) {
+  const preparedPlans = new Array(selectedCases.length);
+  const domByRoute = new Map();
+  let nextIndex = 0;
+  let completedCount = 0;
+  const concurrency = Math.min(3, selectedCases.length);
+
+  async function prepareCase(index) {
     const testCase = selectedCases[index];
-    runtime.onProgress?.({
-      index,
-      total: selectedCases.length,
-      testCase,
-      status: 'preparing',
-    });
+    runtime.onProgress?.({ index, total: selectedCases.length, completedCount, testCase, status: 'preparing' });
     const definitionHash = crypto.createHash('sha256').update(JSON.stringify(testCase)).digest('hex');
     const scenario = {
       id: testCase.id,
@@ -134,21 +134,53 @@ async function prepareIntakePlans({ appId, intake, selectedCases, context, runti
       sessionDraft: true,
       definitionHash,
     };
+    const targetRoute = testCase.route || null;
+    const resolvedRoute = targetRoute || resolveScenarioUrl(context, targetApp.baseUrl);
+    const routeSnapshot = (intake.reconnaissance?.routes || []).find(route => {
+      if (!route.ok || !route.domSnapshot) return false;
+      if (!resolvedRoute) return false;
+      try {
+        return new URL(route.requestedUrl).pathname === new URL(resolvedRoute, targetApp.baseUrl).pathname;
+      } catch {
+        return route.requestedUrl === resolvedRoute;
+      }
+    })?.domSnapshot || null;
+    let browserContext = routeSnapshot ? routeSnapshot.slice(0, 50000) : null;
+    if (!browserContext) {
+      const routeKey = resolvedRoute || targetApp.baseUrl;
+      if (!domByRoute.has(routeKey)) {
+        domByRoute.set(routeKey, captureBrowserContext(routeKey).catch(() => ''));
+      }
+      browserContext = (await domByRoute.get(routeKey)).slice(0, 50000);
+    }
     const prepared = await getPlan(scenario, targetApp, runtime.ws || null, {
       allowMemorySave: false,
       definitionHash,
       docContext: context,
       strictGrounding: true,
-      targetUrl: testCase.route || null,
+      targetUrl: targetRoute,
+      browserContext,
     });
-    preparedPlans.push({ ...prepared, draftCaseId: testCase.id });
+    preparedPlans[index] = { ...prepared, draftCaseId: testCase.id };
+    completedCount += 1;
     runtime.onProgress?.({
       index,
       total: selectedCases.length,
+      completedCount,
       testCase,
       status: 'ready',
     });
   }
+
+  async function worker() {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= selectedCases.length) return;
+      await prepareCase(index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
   return preparedPlans;
 }
 
@@ -237,6 +269,12 @@ const postApprovalAutoRunService = createPostApprovalAutoRunService({
   repository: uiTestRepository,
   launchExecution: launchApprovedTestDesignExecution,
   isExecutionActive: applicationExecutionIsActive,
+  onStarted: ({ appId, sessionId, planId, runId }) => broadcastPostApprovalAutoRunResult(
+    appId,
+    sessionId,
+    planId,
+    { started: true, run: uiTestRepository.getRun(appId, runId) },
+  ),
   onTelemetry: event => console.log(`[auto-run] ${event.event}`, event),
 });
 
@@ -278,6 +316,7 @@ const featureSessionService = createFeatureSessionService({
   certificationService,
   reconnaissanceService,
   preflightService,
+  getApplication: appId => getApp(appId),
   onActivity: ({ appId, intakeId, ...data }) => broadcastCertificationEvent({
     appId,
     intakeId,
@@ -837,7 +876,8 @@ async function getPlan(scenario, app, ws = null, options = {}) {
   const scenarioBaseUrl = options.targetUrl || resolveScenarioUrl(docCtx, app.baseUrl);
 
   if (ws) send(ws, 'log', { text: 'Capturing live browser DOM...', level: 'info' });
-  const browserCtx = await captureBrowserContext(scenarioBaseUrl).catch(() => '');
+  const browserCtx = options.browserContext
+    || await captureBrowserContext(scenarioBaseUrl).catch(() => '');
 
   const deterministicPlan = buildReadOnlyGroundedPlan({
     scenario,
@@ -1396,6 +1436,7 @@ function broadcastPostApprovalAutoRunResult(appId, sessionId, planId, result) {
         ...testDesignSessionPayload(appId, session, { plan, run }),
         artifacts: uiTestRepository.listArtifacts(appId, session.id),
         preparedPlan: plan,
+        run,
         openStage: run ? 'run' : 'plan',
       });
     }
@@ -2057,6 +2098,13 @@ wss.on('connection', ws => {
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_case_change' });
       }
+      return;
+    }
+
+    if (type === 'reset_assistant_conversation') {
+      resetHistory(st);
+      send(ws, 'conversation_history', []);
+      sendWorkspaceState(ws, rootState, currentApp);
       return;
     }
 

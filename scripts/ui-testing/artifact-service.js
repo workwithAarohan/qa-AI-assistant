@@ -1,8 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import mammoth from 'mammoth';
-import pdfParse from 'pdf-parse/lib/pdf-parse.js';
 
 export const MAX_SESSION_FILES = Number(process.env.UI_TEST_MAX_SESSION_FILES || 10);
 export const MAX_UPLOAD_BYTES = Number(process.env.UI_TEST_MAX_UPLOAD_BYTES || 10 * 1024 * 1024);
@@ -36,6 +34,14 @@ export function validateUpload(file) {
 async function extractText(file, extension) {
   if (extension === '.pdf') return String((await pdfParse(file.buffer)).text || '');
   if (extension === '.docx') return String((await mammoth.extractRawText({ buffer: file.buffer })).value || '');
+  if (extension === '.pdf') {
+    const { default: pdfParse } = await import('pdf-parse/lib/pdf-parse.js');
+    return String((await pdfParse(file.buffer)).text || '');
+  }
+  if (extension === '.docx') {
+    const { default: mammoth } = await import('mammoth');
+    return String((await mammoth.extractRawText({ buffer: file.buffer })).value || '');
+  }
   if (TEXT_EXTENSIONS.has(extension)) {
     const text = file.buffer.toString('utf8').replace(/\u0000/g, '');
     if (extension === '.json') {

@@ -227,6 +227,43 @@ test('intake approval prepares every selected case before creating a run-ready d
   assert.equal(repository.getSession('testapp', session.id).planId, session.preparedPlan.id);
 });
 
+test('a passed legacy preflight still enters certification before Test Design conversion', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  stageIntakeProposal(repository, 'testapp', intake.id);
+  const cases = repository.getIntake('testapp', intake.id).proposedCases;
+  repository.updateIntake('testapp', intake.id, {
+    status: 'validation_complete',
+    preflight: {
+      analysisId: 'analysis-1',
+      proposalRevision: 1,
+      status: 'passed',
+      caseResults: cases.map(testCase => ({ caseId: testCase.id, status: 'passed' })),
+      preparedPlans: preparedIntakePlans(cases),
+    },
+  });
+  let delegated = false;
+  const service = createFeatureSessionService({
+    repository,
+    certificationService: {
+      start: (appId, intakeId, approval) => {
+        delegated = true;
+        assert.equal(appId, 'testapp');
+        assert.equal(intakeId, intake.id);
+        assert.equal(approval.analysisId, 'analysis-1');
+        return { status: 'certifying' };
+      },
+    },
+  });
+  const result = await service.approveIntake('testapp', intake.id, {
+    analysisId: 'analysis-1', proposalRevision: 1, caseIds: cases.map(testCase => testCase.id),
+  });
+  assert.equal(delegated, true);
+  assert.equal(result.status, 'certifying');
+  assert.equal(repository.listSessions('testapp').length, 0);
+});
+
 test('unfinished legacy intake analysis is retained as stale and requires re-analysis', t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

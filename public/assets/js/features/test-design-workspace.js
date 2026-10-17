@@ -10,7 +10,9 @@ function activity(timeline, type) {
 }
 
 function candidateCounts(owner, plan, run, timeline) {
+  const preflightState = owner?.preflight;
   const records = Array.isArray(owner?.candidateCases) ? owner.candidateCases : [];
+  const intakePreflight = Array.isArray(owner?.proposedCases) ? preflightState : null;
   const draftCases = Array.isArray(owner?.draftCases) ? owner.draftCases : [];
   const proposalCases = Array.isArray(owner?.proposedCases) ? owner.proposedCases : [];
   const cases = records.length ? records : proposalCases.length ? proposalCases : draftCases;
@@ -19,21 +21,38 @@ function candidateCounts(owner, plan, run, timeline) {
   const preparation = activity(timeline, 'case_preparation');
   const preflight = activity(timeline, 'preflight_validation');
   const proposed = records.length || generation?.evidence?.candidateCount || cases.length;
-  const selected = records.length
-    ? countBy(records, record => record.selected
-      || record.compilation?.status !== 'not_started'
-      || record.preflight?.status !== 'not_started')
+  const selected = Array.isArray(owner?.selectedCaseIds)
+    ? owner.selectedCaseIds.length
+    : records.length
+      ? countBy(records, record => record.selected
+        || record.compilation?.status !== 'not_started'
+        || record.preflight?.status !== 'not_started')
     : review?.evidence?.selectedCount
       ?? countBy(cases, testCase => testCase.selected !== false);
-  const compiled = records.length
-    ? countBy(records, record => record.compilation?.status === 'passed')
+  const preparedIds = new Set((intakePreflight?.preparedPlans || [])
+    .map(item => String(item.draftCaseId || item.scenario || ''))
+    .filter(Boolean));
+  const compiled = intakePreflight
+    ? preparedIds.size
+    : records.length
+      ? countBy(records, record => record.compilation?.status === 'passed')
     : preparation?.evidence?.compiledCount
       ?? countBy(plan?.items, item => Array.isArray(item.steps) && item.steps.length > 0);
-  const validationPassed = records.length
-    ? countBy(records, record => record.preflight?.status === 'passed')
+  const passedIds = new Set((intakePreflight?.caseResults || [])
+    .filter(result => result.status === 'passed')
+    .map(result => String(result.caseId)));
+  const unresolvedIssueIds = new Set((intakePreflight?.caseIssues || [])
+    .filter(issue => issue.status !== 'resolved')
+    .map(issue => String(issue.caseId)));
+  const validationPassed = intakePreflight
+    ? passedIds.size
+    : records.length
+      ? countBy(records, record => record.preflight?.status === 'passed')
     : preflight?.evidence?.passedCount || 0;
-  const validationFailed = records.length
-    ? countBy(records, record => record.preflight?.status === 'failed')
+  const validationFailed = intakePreflight
+    ? unresolvedIssueIds.size
+    : records.length
+      ? countBy(records, record => record.preflight?.status === 'failed')
     : preflight?.evidence?.issueCount || 0;
   const knownDefect = records.length
     ? countBy(records, record => record.decision?.type === 'known_defect')
@@ -176,17 +195,23 @@ export function deriveTestDesignWorkspaceView({
 
   if (stage === 'plan') {
     const ready = plan?.preparationStatus === 'ready';
+    const autoRunStatus = String(session.initialAutoRun?.status || '').toLowerCase();
+    const autoRunActive = ['claimed', 'launching', 'running'].includes(autoRunStatus);
     const manualRunAvailable = ready && !run && !session.initialAutoRun;
     return {
-      mode: 'session', counts, currentActivity: current, tone: ready ? 'completed' : 'running', eyebrow: 'Executable scope',
-      headline: ready ? `${counts.finalRunnable || plan?.items?.length || 0} tests are ready` : 'Preparing executable browser steps',
-      description: ready
-        ? `${counts.totalSteps} ordered browser steps are ready. The initial approved execution starts automatically.`
-        : 'AEGIS is validating selectors and expected outcomes before execution.',
+      mode: 'session', counts, currentActivity: current, tone: autoRunActive ? 'running' : ready ? 'completed' : 'running', eyebrow: autoRunActive ? 'Automatic application run' : 'Executable scope',
+      headline: autoRunActive ? 'AEGIS is running the approved tests' : ready ? `${counts.finalRunnable || plan?.items?.length || 0} tests are ready` : 'Preparing executable browser steps',
+      description: autoRunActive
+        ? 'The approved tests are running in the application now. Open Run to follow progress and review results.'
+        : ready
+          ? `${counts.totalSteps} ordered browser steps are ready. After approval, AEGIS runs them in the application and reports results in Run.`
+          : 'AEGIS is validating selectors and expected outcomes before execution.',
       metrics: [metric('Runnable tests', counts.finalRunnable || plan?.items?.length || 0, 'success'), metric('Total steps', counts.totalSteps), metric('Ordered', plan?.items?.length || 0)],
-      action: manualRunAvailable
-        ? decisionAction('session-plan-primary', 'Run plan')
-        : ready ? null : decisionAction('session-plan-primary', 'Prepare plan', { disabled: plan?.preparationStatus === 'preparing' }),
+      action: autoRunActive
+        ? decisionAction('session-stage', 'View run', { stage: 'run' })
+        : manualRunAvailable
+          ? decisionAction('session-plan-primary', 'Run plan')
+          : ready ? null : decisionAction('session-plan-primary', 'Prepare plan', { disabled: plan?.preparationStatus === 'preparing' }),
       secondaryActions: [decisionAction('session-stage', 'Modify cases', { stage: 'cases' })],
     };
   }

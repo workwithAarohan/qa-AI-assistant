@@ -416,6 +416,47 @@ test('proposal review and modification do not start preflight; approval does', a
   });
 });
 
+test('preflight executes ready cases while the next cases are still being prepared', async t => {
+  const { repository } = fixture(t);
+  const cases = [contract('invite_member'), contract('duplicate_invitation')];
+  const proposed = stageProposal(repository, cases);
+  let secondPreparationStarted = false;
+  let releaseSecondPreparation;
+  let firstRunOverlappedPreparation = false;
+  const preflight = createPreflight(repository, {
+    preparePlans: async ({ selectedCases }) => {
+      const testCase = selectedCases[0];
+      if (testCase.id === 'duplicate_invitation') {
+        secondPreparationStarted = true;
+        await new Promise(resolve => { releaseSecondPreparation = resolve; });
+      }
+      return [preparedPlan(testCase)];
+    },
+    executePlan: async ({ testCase }) => {
+      if (testCase.id === 'invite_member') {
+        firstRunOverlappedPreparation = secondPreparationStarted;
+        releaseSecondPreparation?.();
+      }
+      return { result: { status: 'success', results: [] }, evidence: {}, durationMs: 5 };
+    },
+  });
+  const feature = createFeatureService(repository, { preflightService: preflight });
+  feature.confirmIntakeCases(APP_ID, proposed.id, {
+    analysisId: proposed.analysis.id,
+    proposalRevision: proposed.proposalRevision,
+    caseIds: proposed.selectedCaseIds,
+    action: 'approve',
+  });
+  await preflight.waitForIdle(APP_ID, proposed.id);
+
+  const completed = repository.getIntake(APP_ID, proposed.id);
+  assert.equal(firstRunOverlappedPreparation, true);
+  assert.equal(completed.preflight.status, 'passed');
+  assert.equal(completed.preflight.preparationProgress.completedCases, 2);
+  assert.equal(completed.preflight.preparationProgress.completedPreparations, 2);
+  assert.equal(completed.preflight.executionProgress.completedCases, 2);
+});
+
 test('preflight review preserves passed cases and requires an explicit defect decision', async t => {
   const { repository } = fixture(t);
   const cases = [contract('invite_member'), contract('duplicate_invitation')];

@@ -12,6 +12,11 @@ import { applicationDisplay } from './features/applications.js';
 import { healingPresentation } from './features/healing.js';
 import { initUiTesting } from './features/ui-testing.js';
 import { initQualityWorkspace } from './features/quality-workspace.js';
+import {
+  GENERAL_ASSISTANT_KEY,
+  assistantConversationLabel,
+  orderedAssistantConversations,
+} from './features/assistant-conversations.js';
 
 // ── State ─────────────────────────────────────────────────────────────────────
 const SESSION_ID = getSessionId();
@@ -43,6 +48,11 @@ let activeExplanationContext = null;
 let activeAssistantContextKey = null;
 let activeAssistantContextLabel = null;
 let assistantThreads = {};
+let generalAssistantHistory = [];
+let assistantConversationRegistry = {
+  [GENERAL_ASSISTANT_KEY]: { type: 'general', label: 'General QA' },
+};
+let assistantConversationEntities = {};
 let assistantViewedContexts = new Set();
 let pendingChatFiles = [];
 let renderedSessionMessageIds = new Set();
@@ -447,6 +457,7 @@ function saveCurrentUiWorkspace() {
       activeDesignIntake,
       activeContextLabel: activeAssistantContextLabel,
       threads: assistantThreads,
+      conversations: assistantConversationRegistry,
       viewedContexts: [...assistantViewedContexts],
     },
     healHtml: document.getElementById('heal-card')?.innerHTML || '',
@@ -475,6 +486,11 @@ function resetWorkspaceUi() {
   activeAssistantContextKey = null;
   activeAssistantContextLabel = null;
   assistantThreads = {};
+  generalAssistantHistory = [];
+  assistantConversationRegistry = {
+    [GENERAL_ASSISTANT_KEY]: { type: 'general', label: 'General QA' },
+  };
+  assistantConversationEntities = {};
   assistantViewedContexts = new Set();
   activeSessionChatId = null;
   activeDesignIntake = null;
@@ -544,14 +560,25 @@ function restoreWorkspaceState(state = {}) {
   assistantSidebarExpanded = false;
   assistantBadge = localAssistant.statusBadge?.type === 'plan' ? null : (localAssistant.statusBadge || null);
   assistantThreads = { ...(localAssistant.threads || {}), ...(state.assistantState?.threads || {}) };
+  assistantConversationRegistry = {
+    [GENERAL_ASSISTANT_KEY]: { type: 'general', label: 'General QA' },
+    ...(localAssistant.conversations || {}),
+  };
+  for (const [key, thread] of Object.entries(assistantThreads)) {
+    assistantConversationRegistry[key] ||= {
+      type: thread.context?.type || 'explanation',
+      label: assistantConversationLabel(key, thread.context || {}),
+      context: thread.context || null,
+      updatedAt: thread.updatedAt || null,
+    };
+  }
   assistantViewedContexts = new Set(localAssistant.viewedContexts || []);
-  activeAssistantContextKey = state.assistantState?.activeContextKey || localAssistant.activeContextKey || null;
+  activeAssistantContextKey = state.assistantState?.activeContextKey || localAssistant.activeContextKey || GENERAL_ASSISTANT_KEY;
   activeExplanationContext = assistantThreads[activeAssistantContextKey]?.context || localAssistant.activeContext || null;
   activeSessionChatId = localAssistant.activeSessionId || null;
   activeDesignIntake = localAssistant.activeDesignIntake || null;
   activeAssistantContextLabel = localAssistant.activeContextLabel || null;
   document.getElementById('log-stream').innerHTML = local.logHtml || '';
-  if (local.chatHtml) document.getElementById('chat-msgs').innerHTML = local.chatHtml;
   if (local.healHtml) {
     const healCard = document.getElementById('heal-card');
     healCard.innerHTML = local.healHtml;
@@ -596,6 +623,12 @@ function restoreWorkspaceState(state = {}) {
   }
   renderActiveRunBar();
   renderWorkspaceNavigation();
+  if (activeAssistantContextKey && assistantThreads[activeAssistantContextKey]) {
+    prepareAssistantCanvas(activeAssistantContextKey, { force: true });
+    renderExplanationThread(activeAssistantContextKey);
+  } else if (!activeDesignIntake?.id && !activeSessionChatId) {
+    renderGeneralAssistantConversation({ force: true });
+  }
   renderAssistantState();
   if (!activeDesignIntake?.id) scrollAssistantToLatest({ contextKey: activeAssistantContextKey });
   if (shouldRecoverActiveRun) recoverActiveRun(state.appId, activeUiRun.id);
@@ -772,6 +805,133 @@ function runRegression() {
 }
 
 // ── Contextual assistant ─────────────────────────────────────────────────────
+function assistantCanvasKey() {
+  return document.getElementById('chat-msgs')?.dataset.assistantThreadKey || GENERAL_ASSISTANT_KEY;
+}
+
+function registerAssistantConversation(key, entry = {}, entity = null) {
+  if (!key) return;
+  const current = assistantConversationRegistry[key] || {};
+  assistantConversationRegistry[key] = {
+    ...current,
+    ...entry,
+    label: assistantConversationLabel(key, { ...current, ...entry }),
+    updatedAt: entry.updatedAt || current.updatedAt || new Date().toISOString(),
+  };
+  if (entity) assistantConversationEntities[key] = entity;
+  renderAssistantConversationPicker();
+}
+
+function renderAssistantConversationPicker() {
+  const select = document.getElementById('assistant-conversation-select');
+  if (!select) return;
+  const activeKey = assistantCanvasKey();
+  const options = orderedAssistantConversations(assistantConversationRegistry, activeKey);
+  select.innerHTML = options.map(item => `<option value="${esc(item.key)}">${esc(item.label)}</option>`).join('');
+  select.value = options.some(item => item.key === activeKey) ? activeKey : GENERAL_ASSISTANT_KEY;
+  select.disabled = assistantStreams.size > 0;
+  const newChat = document.getElementById('assistant-new-chat');
+  if (newChat) newChat.disabled = assistantStreams.size > 0;
+}
+
+function prepareAssistantCanvas(key, { force = false } = {}) {
+  const messages = document.getElementById('chat-msgs');
+  if (!messages) return false;
+  if (!force && assistantCanvasKey() === key) return false;
+  removeAssistantActivity();
+  for (const stream of assistantStreams.values()) {
+    if (stream.raf) window.clearTimeout(stream.raf);
+  }
+  assistantStreams.clear();
+  messages.innerHTML = '';
+  messages.dataset.assistantThreadKey = key;
+  renderedSessionMessageIds = new Set();
+  assistantUserScrolledUp = false;
+  setAssistantJumpVisible(false);
+  return true;
+}
+
+function renderGeneralAssistantConversation({ force = false } = {}) {
+  prepareAssistantCanvas(GENERAL_ASSISTANT_KEY, { force });
+  const messages = document.getElementById('chat-msgs');
+  if (!generalAssistantHistory.length) {
+    messages.innerHTML = DEFAULT_CHAT;
+    messages.dataset.assistantThreadKey = GENERAL_ASSISTANT_KEY;
+  } else if (!messages.children.length || force) {
+    messages.innerHTML = '';
+    messages.dataset.assistantThreadKey = GENERAL_ASSISTANT_KEY;
+    generalAssistantHistory.slice(-12).forEach(turn => addChatMsg(
+      turn.text,
+      turn.role === 'user' ? 'user' : 'agent',
+      turn.role === 'agent' ? 'memory' : null,
+      { contextKey: GENERAL_ASSISTANT_KEY, recordHistory: false },
+    ));
+  }
+  activeDesignIntake = null;
+  activeSessionChatId = null;
+  activeExplanationContext = null;
+  activeAssistantContextKey = GENERAL_ASSISTANT_KEY;
+  activeAssistantContextLabel = 'General QA';
+  document.getElementById('chat-intent-badge').textContent = 'ready';
+  renderAttachedAssistantContext();
+  renderAssistantConversationPicker();
+  scrollAssistantToLatest({ force: true });
+}
+
+async function selectAssistantConversation(key) {
+  const requestedKey = String(key || GENERAL_ASSISTANT_KEY);
+  if (requestedKey === assistantCanvasKey()) return;
+  if (requestedKey === GENERAL_ASSISTANT_KEY) {
+    renderGeneralAssistantConversation({ force: true });
+    saveCurrentUiWorkspace();
+    return;
+  }
+  const entry = assistantConversationRegistry[requestedKey];
+  try {
+    if (requestedKey.startsWith('intake:')) {
+      const intakeId = requestedKey.slice('intake:'.length);
+      const intake = assistantConversationEntities[requestedKey]
+        || await uiTesting?.resumeDesignIntake?.(intakeId);
+      showDesignIntakeConversation(intake, { announce: true });
+    } else if (requestedKey.startsWith('session:')) {
+      const sessionId = requestedKey.slice('session:'.length);
+      const session = assistantConversationEntities[requestedKey]
+        || await uiTesting?.openSessionById?.(sessionId);
+      if (!session) throw new Error('Test Design conversation is unavailable.');
+      showFeatureSessionConversation(session);
+    } else {
+      const thread = assistantThreads[requestedKey];
+      const context = entry?.context || thread?.context;
+      if (!thread || !context) throw new Error('This contextual conversation is no longer available.');
+      activeDesignIntake = null;
+      activeSessionChatId = null;
+      activeExplanationContext = context;
+      activeAssistantContextKey = requestedKey;
+      activeAssistantContextLabel = entry?.label || assistantConversationLabel(requestedKey, context);
+      prepareAssistantCanvas(requestedKey, { force: true });
+      renderExplanationThread(requestedKey);
+      renderAttachedAssistantContext();
+    }
+    setAssistantOpen(true);
+    saveCurrentUiWorkspace();
+  } catch (error) {
+    toast(error.message || 'The selected assistant conversation could not be opened.');
+    renderAssistantConversationPicker();
+  }
+}
+
+function startNewGeneralConversation() {
+  generalAssistantHistory = [];
+  pendingChatFiles = [];
+  renderPendingChatFiles();
+  renderGeneralAssistantConversation({ force: true });
+  setAssistantOpen(true);
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'reset_assistant_conversation', data: {} }));
+  }
+  saveCurrentUiWorkspace();
+}
+
 function assistantContextKey(context = {}) {
   if (context.type === 'test_design_intake') return `intake:${context.entityId || context.intakeId}`;
   if (context.type === 'test_design') return `session:${context.entityId || context.sessionId}`;
@@ -869,9 +1029,10 @@ function renderAttachedAssistantContext() {
           ? `Ask about ${context.label || context.type.replace(/_/g, ' ')} or ask any QA question...`
           : 'Ask about the application, test plans, or execution evidence...';
   }
+  renderAssistantConversationPicker();
 }
 
-function clearAssistantContext({ supersede = true } = {}) {
+function clearAssistantContext({ supersede = false } = {}) {
   const intake = activeDesignIntake;
   if (supersede && intake?.id && !['converted', 'superseded'].includes(intake.status)
     && ws?.readyState === WebSocket.OPEN) {
@@ -880,22 +1041,15 @@ function clearAssistantContext({ supersede = true } = {}) {
       data: { intakeId: intake.id, reason: 'context_detached' },
     }));
   }
-  document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
-  document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
-    workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
-    const approval = workflow.querySelector('[data-ui-action="approve-design-intake"]');
-    if (approval) approval.textContent = 'Intake no longer active';
-  });
-  activeSessionChatId = null;
-  activeDesignIntake = null;
-  activeExplanationContext = null;
-  activeAssistantContextKey = null;
-  activeAssistantContextLabel = null;
-  intakeQuestionPages.clear();
-  intakeQuestionAnalysisIds.clear();
+  if (supersede && intake?.id) {
+    delete assistantConversationRegistry[`intake:${intake.id}`];
+    delete assistantConversationEntities[`intake:${intake.id}`];
+    intakeQuestionPages.delete(intake.id);
+    intakeQuestionAnalysisIds.delete(intake.id);
+  }
   pendingChatFiles = [];
   renderPendingChatFiles();
-  renderAttachedAssistantContext();
+  renderGeneralAssistantConversation({ force: true });
   saveCurrentUiWorkspace();
 }
 
@@ -1091,6 +1245,12 @@ function openExplanation(context, question = '') {
   activeAssistantContextKey = assistantContextKey(context);
   activeAssistantContextLabel = context.label
     || (context.type === 'plan' ? 'Test plan' : context.scenarioId ? `Scenario ${context.scenarioId}` : 'Execution result');
+  registerAssistantConversation(activeAssistantContextKey, {
+    type: context.type,
+    label: activeAssistantContextLabel,
+    context,
+  });
+  prepareAssistantCanvas(activeAssistantContextKey);
   assistantViewedContexts.add(activeAssistantContextKey);
   if (assistantBadge && (!assistantBadge.context || assistantContextKey(assistantBadge.context) === activeAssistantContextKey)) assistantBadge = null;
   if (assistantThreads[activeAssistantContextKey]) renderExplanationThread(activeAssistantContextKey);
@@ -1106,6 +1266,13 @@ function handleExplanationFacts(data) {
   activeExplanationContext = data.context;
   activeAssistantContextKey = data.threadKey;
   assistantThreads[data.threadKey] = data.thread;
+  registerAssistantConversation(data.threadKey, {
+    type: data.context?.type || 'explanation',
+    label: activeAssistantContextLabel || assistantConversationLabel(data.threadKey, data.context || {}),
+    context: data.context,
+    updatedAt: data.thread?.updatedAt,
+  });
+  prepareAssistantCanvas(data.threadKey);
   renderExplanationThread(data.threadKey);
   if (!assistantOpen) setAssistantBadge('answer', data.context);
   saveCurrentUiWorkspace();
@@ -1233,7 +1400,7 @@ async function sendChat() {
       return;
     }
   }
-  document.querySelectorAll('.assistant-intake-start').forEach(element => element.classList.remove('assistant-intake-start'));
+  document.querySelectorAll('.assistant-intake-start').forEach(element => element.remove());
   document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   addChatMsg(val, 'user', null, { messageId, files });
   pendingChatFiles = [];
@@ -1404,6 +1571,7 @@ function pumpAssistantStream(streamId) {
         streamedAssistantMessageIds.add(stream.messageId);
       }
       assistantStreams.delete(streamId);
+      renderAssistantConversationPicker();
       assistantUserScrolledUp = false;
       setAssistantJumpVisible(false);
       followAssistantToBottom();
@@ -1421,7 +1589,7 @@ function startAssistantStream(data = {}, options = {}) {
   wrap.className = options.wrapClass || 'msg-wrap agent';
   wrap.dataset.assistantStreamId = data.streamId;
   if (data.messageId) wrap.dataset.assistantMessageId = data.messageId;
-  if (data.contextKey) wrap.dataset.assistantContextKey = data.contextKey;
+  wrap.dataset.assistantContextKey = data.contextKey || assistantCanvasKey();
   const bubble = document.createElement('div');
   bubble.className = options.bubbleClass || 'bubble agent assistant-stream';
   bubble.classList.add('assistant-stream');
@@ -1441,6 +1609,7 @@ function startAssistantStream(data = {}, options = {}) {
     ended: false,
     raf: 0,
   });
+  renderAssistantConversationPicker();
   if (!assistantUserScrolledUp) followAssistantToBottom();
   else setAssistantJumpVisible(true);
   return wrap;
@@ -1484,7 +1653,8 @@ function addChatMsg(text, who, intent, options = {}) {
   const nearLatest = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
   const w = document.createElement('div'); w.className = `msg-wrap ${who}`;
   if (options.messageId) w.dataset.assistantMessageId = options.messageId;
-  if (options.contextKey) w.dataset.assistantContextKey = options.contextKey;
+  const contextKey = options.contextKey || assistantCanvasKey();
+  w.dataset.assistantContextKey = contextKey;
   if (intent && intent !== 'system' && intent !== 'error') {
     const b = document.createElement('div');
     b.className = `intent-badge intent-${intent.toLowerCase()}`;
@@ -1497,18 +1667,19 @@ function addChatMsg(text, who, intent, options = {}) {
   const ts = document.createElement('span'); ts.className = 'msg-ts'; ts.textContent = now();
   w.appendChild(b); w.appendChild(ts);
   msgs.appendChild(w);
+  if (contextKey === GENERAL_ASSISTANT_KEY && options.recordHistory !== false && intent !== 'memory') {
+    generalAssistantHistory.push({ role: who === 'user' ? 'user' : 'agent', text: String(text || '').slice(0, 300) });
+    generalAssistantHistory = generalAssistantHistory.slice(-10);
+  }
   if (nearLatest || who === 'user' || options.forceLatest) msgs.scrollTop = msgs.scrollHeight;
   return w;
 }
 
 function restoreConversation(history = []) {
-  const msgs = document.getElementById('chat-msgs');
-  msgs.innerHTML = '';
-  if (!history.length) {
-    msgs.innerHTML = DEFAULT_CHAT;
-    return;
+  generalAssistantHistory = [...history];
+  if (assistantCanvasKey() === GENERAL_ASSISTANT_KEY) {
+    renderGeneralAssistantConversation({ force: true });
   }
-  history.slice(-12).forEach(turn => addChatMsg(turn.text, turn.role === 'user' ? 'user' : 'agent', turn.role === 'agent' ? 'memory' : null));
 }
 
 function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuestions = [], actions = [], technicalDetails = null, messageId = null, caseChange = null, designIntakeId = null }) {
@@ -1518,8 +1689,18 @@ function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuest
   if (suppress) {
     // The workspace chrome already confirms the switch; avoid duplicating it in chat.
   } else if (!messageId || !document.querySelector(`[data-assistant-message-id="${CSS.escape(messageId)}"]`)) {
+    if (assistantCanvasKey() === GENERAL_ASSISTANT_KEY) {
+      generalAssistantHistory.push({ role: 'agent', text: String(text || '').slice(0, 300) });
+      generalAssistantHistory = generalAssistantHistory.slice(-10);
+    }
     const streamId = `validated:${messageId || crypto.randomUUID?.() || Date.now()}`;
-    startAssistantStream({ streamId, messageId, intent, source: 'validated' });
+    startAssistantStream({
+      streamId,
+      messageId,
+      intent,
+      source: 'validated',
+      contextKey: designIntakeId ? `intake:${designIntakeId}` : undefined,
+    });
     appendAssistantStreamDelta({ streamId, delta: text || '' });
     endAssistantStream({ streamId, messageId, text: text || '', intent });
     renderChatGrounding({ sources, suggestedQuestions, actions, technicalDetails });
@@ -2498,6 +2679,7 @@ function intakeSourceDetails(source) {
 function designIntakeSummaryHtml(message) {
   const structured = message.structured || {};
   const sources = structured.sourceSummaries || [];
+  const knowledgeSources = structured.knowledgeSources || [];
   const unresolvedQuestions = structured.gaps || [];
   const paragraphs = String(message.text || '')
     .split(/\n{2,}/)
@@ -2511,8 +2693,11 @@ function designIntakeSummaryHtml(message) {
     return `<p class="${index === 0 ? 'intake-summary-understanding' : index === 1 ? 'intake-summary-findings' : 'intake-summary-gaps'}">${lines.map(esc).join('<br>')}</p>`;
   }).join('');
   return `${prose}
-    ${sources.length ? `<details><summary>Source details · ${sources.length} source${sources.length === 1 ? '' : 's'}</summary>
-      <div class="intake-source-list">${sources.map(source => `<article class="intake-source"><div><strong>${esc(source.name || 'Session description')}</strong><span>${esc(String(source.kind || 'text').toUpperCase())}</span></div><p>${esc(intakeSourceDetails(source))}</p></article>`).join('')}</div>
+    ${sources.length || knowledgeSources.length || structured.knowledgeWarning ? `<details><summary>Source details · ${sources.length + knowledgeSources.length} source${sources.length + knowledgeSources.length === 1 ? '' : 's'}</summary>
+      <div class="intake-source-list">${sources.map(source => `<article class="intake-source"><div><strong>${esc(source.name || 'Session description')}</strong><span>${esc(String(source.kind || 'text').toUpperCase())}</span></div><p>${esc(intakeSourceDetails(source))}</p></article>`).join('')}
+        ${knowledgeSources.map(source => `<article class="intake-source"><div><strong>${esc(source.name)}</strong><span>APPLICATION KNOWLEDGE · ${esc(source.heading)}</span></div><p>${esc(source.excerpt)}</p></article>`).join('')}
+        ${structured.knowledgeWarning ? `<p class="analysis-warning">${esc(structured.knowledgeWarning)}</p>` : ''}
+      </div>
     </details>` : ''}`;
 }
 
@@ -2619,7 +2804,8 @@ function intakeCommentaryPhase(message) {
   if (kind === 'validation_summary' || kind === 'certification_summary') return null;
   if (message.structured?.failure || message.structured?.issue) return null;
   if (message.kind !== 'certification') return null;
-  return kind === 'preflight' || /prepar|sandbox|selector|certif|verification/i.test(message.text || '')
+  return message.structured?.semanticMoment && /prepar|preflight|certif|converting|final/i.test(message.structured.semanticMoment)
+    || kind === 'preflight' || /prepar|sandbox|selector|certif|verification|browser steps|reset application/i.test(message.text || '')
     ? 'Preparation'
     : 'Analysis';
 }
@@ -2979,13 +3165,20 @@ function renderDesignIntakeWorkflow(intake) {
   const preflightIssueCards = (activePreflightIssue ? [activePreflightIssue] : []).map(issue => {
     const manualDecision = ['functional_defect', 'unknown'].includes(issue.type);
     const environmentDecision = issue.type === 'environment_error';
+    const preparationDecision = issue.type === 'preparation_error';
+    const selectorDecision = ['selector_issue', 'automation_unresolved'].includes(issue.type);
+    const autoFixAvailable = selectorDecision
+      && issue.availableActions?.includes('auto_fix')
+      && issue.recoveryAuthority === 'automatic';
     return `<article class="intake-preflight-issue" data-preflight-case-issue="${esc(issue.caseId)}">
       <header><span>${esc(issue.type.replace(/_/g, ' '))}</span><strong>${esc(issue.caseTitle || issue.caseId)}</strong></header>
       <p>${esc(issue.error || 'This test case needs QA review.')}</p>
       <details><summary>Review evidence</summary><p>Failed step: ${esc(stepLabel(issue.failedStep))}</p><pre>${esc(JSON.stringify(issue.evidence || {}, null, 2))}</pre></details>
       <footer>
         ${environmentDecision ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Retry after environment fix</button>` : ''}
-        ${!manualDecision && !environmentDecision ? '<span class="preflight-review-required">Automatic recovery finished. Review the evidence before deciding how to proceed.</span>' : ''}
+        ${preparationDecision ? `<button class="btn primary compact" data-ui-action="edit-blocked-design-intake">Edit test case</button><button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>` : ''}
+        ${selectorDecision ? `${autoFixAvailable ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Auto-fix selector</button>` : ''}<button class="btn ${autoFixAvailable ? 'ghost' : 'primary'} compact" data-ui-action="edit-blocked-design-intake">Edit test case</button><button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>` : ''}
+        ${!manualDecision && !environmentDecision && !preparationDecision && !selectorDecision ? '<span class="preflight-review-required">Automatic recovery finished. Review the evidence before deciding how to proceed.</span>' : ''}
         ${manualDecision ? `<details class="intake-manual-decision"><summary>Review manually</summary><div>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="keep">Keep and retry later</button>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>
@@ -3165,13 +3358,23 @@ function appendDesignIntakeMessage(message, intake, { animate = false } = {}) {
 function showDesignIntakeConversation(intake, { announce = false, passive = false } = {}) {
   if (!intake?.id) return;
   const messages = document.getElementById('chat-msgs');
+  const contextKey = `intake:${intake.id}`;
   const wasNearLatest = !messages
     || messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
   if (intake.status === 'superseded') {
+    delete assistantConversationRegistry[contextKey];
+    delete assistantConversationEntities[contextKey];
     if (activeDesignIntake?.id === intake.id) clearAssistantContext({ supersede: false });
+    else renderAssistantConversationPicker();
     return;
   }
-  if (passive && activeDesignIntake?.id && activeDesignIntake.id !== intake.id) return;
+  registerAssistantConversation(contextKey, {
+    type: 'test_design_intake',
+    label: intake.title || 'New test design',
+    updatedAt: intake.updatedAt,
+  }, intake);
+  if (passive && assistantCanvasKey() !== contextKey && activeDesignIntake?.id !== intake.id) return;
+  prepareAssistantCanvas(contextKey);
   document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
     if (workflow.dataset.designIntakeWorkflow === intake.id) return;
     workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
@@ -3182,7 +3385,7 @@ function showDesignIntakeConversation(intake, { announce = false, passive = fals
   activeSessionChatId = null;
   activeExplanationContext = null;
   activeDesignIntake = intake;
-  activeAssistantContextKey = `intake:${intake.id}`;
+  activeAssistantContextKey = contextKey;
   activeAssistantContextLabel = 'New test design';
   messages.querySelectorAll(
     `.intake-summary-coverage[data-assistant-context-key="intake:${CSS.escape(intake.id)}"],
@@ -3193,14 +3396,15 @@ function showDesignIntakeConversation(intake, { announce = false, passive = fals
   ).forEach(element => element.remove());
   const hydrated = hydratedDesignIntakes.has(intake.id);
   (intake.conversation || []).slice(-30).forEach(message => appendDesignIntakeMessage(message, intake, { animate: hydrated }));
-  const introId = `intake-intro:${intake.id}`;
+  renderDesignIntakeQuestion(intake);
   if (announce && !(intake.conversation || []).length
-    && !document.querySelector(`[data-assistant-message-id="${CSS.escape(introId)}"]`)) {
-    const intro = streamDesignIntakeText({
-      id: introId,
-      text: 'What feature or product change are you testing? Add a brief description and attach requirements or test data in the same message.',
-    }, intake);
-    intro?.classList.add('assistant-intake-start');
+    && !messages.querySelector(`[data-assistant-intake-empty="${CSS.escape(intake.id)}"]`)) {
+    const intro = document.createElement('div');
+    intro.className = 'assistant-thread-empty assistant-intake-start';
+    intro.dataset.assistantIntakeEmpty = intake.id;
+    intro.dataset.assistantContextKey = contextKey;
+    intro.innerHTML = '<strong>Start a new Test Design</strong><p>Describe the feature or product change, then attach requirements or test data in the same message.</p>';
+    messages.appendChild(intro);
   }
   document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   renderDesignIntakeWorkflow(intake);
@@ -3220,6 +3424,8 @@ async function discardDesignIntake() {
   const intakeId = activeDesignIntake.id;
   try {
     await uiTesting?.discardDesignIntake?.(intakeId);
+    delete assistantConversationRegistry[`intake:${intakeId}`];
+    delete assistantConversationEntities[`intake:${intakeId}`];
     activeDesignIntake = null;
     clearAssistantContext({ supersede: false });
     addChatMsg('The provisional Test Design was discarded. No Test Design entry was created.', 'agent');
@@ -3233,13 +3439,20 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
     if (activeSessionChatId) clearAssistantContext();
     return;
   }
+  const contextKey = `session:${session.id}`;
+  registerAssistantConversation(contextKey, {
+    type: 'test_design',
+    label: /^untitled\b/i.test(session.title || '') ? 'New test design' : session.title,
+    updatedAt: session.updatedAt,
+  }, session);
   if (passive && activeSessionChatId !== session.id) return;
+  prepareAssistantCanvas(contextKey);
   document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
     workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
   });
   activeDesignIntake = null;
   activeExplanationContext = null;
-  activeAssistantContextKey = `session:${session.id}`;
+  activeAssistantContextKey = contextKey;
   activeAssistantContextLabel = /^untitled\b/i.test(session.title) ? 'New test design' : session.title;
   activeSessionChatId = session.id;
   const sessionActions = document.getElementById('session-chat-actions');
@@ -3372,7 +3585,10 @@ uiTesting = initUiTesting({
   onNavigate: switchWorkspaceTab,
   onSessionConversation: showFeatureSessionConversation,
   onDesignIntake: (intake, options = {}) => {
-    showDesignIntakeConversation(intake, { announce: !!options.creation, passive: !!options.passive });
+    showDesignIntakeConversation(intake, {
+      announce: !!options.creation,
+      passive: !!options.passive,
+    });
     if (options.creation) setAssistantOpen(true);
   },
   onExplain: openExplanation,
@@ -3432,11 +3648,13 @@ bindActions({
   runScenario,
   selectApiStep,
   selectApp,
+  selectAssistantConversation,
   sendChat,
   sendHealAnswer,
   submitDesignIntakeGapAnswers,
   setActiveRunner,
   startNewTestDesignFromChat,
+  startNewGeneralConversation,
   switchTab,
   switchJourneyStage,
   switchExecutionTab,
@@ -3457,6 +3675,10 @@ document.getElementById('session-chat-files')?.addEventListener('change', event 
   const files = event.target.files;
   if (files?.length) stageChatFiles(files);
   event.target.value = '';
+});
+
+document.getElementById('assistant-conversation-select')?.addEventListener('change', event => {
+  selectAssistantConversation(event.target.value);
 });
 
 document.getElementById('chat-msgs')?.addEventListener('input', event => {

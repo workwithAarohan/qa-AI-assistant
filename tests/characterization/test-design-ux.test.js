@@ -73,6 +73,12 @@ test('1 Test Design header remains compact and precedes workflow content', () =>
   assert.match(UI_SOURCE, /session-head-actions/);
 });
 
+test('automatic execution opens restored Test Designs on Run and progress renders preserve workspace scroll', () => {
+  assert.match(UI_SOURCE, /automaticRunExists && sessionStageEnabled\('run', session\)[\s\S]*?\? 'run'/);
+  assert.match(UI_SOURCE, /const preservedScrollTop = workspaceScroll\?\.scrollTop \|\| 0/);
+  assert.match(UI_SOURCE, /workspaceScroll\.scrollTop = preservedScrollTop/);
+});
+
 test('2 Agent Activity is placed before the current-state summary and stages', () => {
   const render = UI_SOURCE.slice(UI_SOURCE.indexOf('host.innerHTML = `<div class="session-detail-head"'));
   assert.ok(render.indexOf('${activityTimelineHostMarkup()}') < render.indexOf('${stateSummaryHostMarkup()}'));
@@ -120,6 +126,41 @@ test('7 nine-to-three lifecycle dimensions remain explicit and non-additive', ()
   assert.match(html, /Candidate scope/);
   assert.match(html, /Final runnable/);
   assert.match(html, /4 known defects · 2 excluded/);
+});
+
+test('intake review counts only unresolved cases and keeps exclusions separate', () => {
+  const cases = Array.from({ length: 7 }, (_, index) => ({ id: `case-${index + 1}`, selected: true }));
+  const intake = {
+    id: 'intake-1',
+    status: 'preflight_blocked',
+    proposedCases: cases,
+    selectedCaseIds: cases.map(item => item.id),
+    candidateCases: cases.map((item, index) => ({
+      id: item.id,
+      selected: true,
+      compilation: { status: index < 4 ? 'passed' : 'failed' },
+      preflight: { status: index < 2 ? 'passed' : 'failed' },
+      decision: index > 2 ? { type: 'exclude' } : null,
+      finalScope: { included: index < 2 },
+    })),
+    preflight: {
+      status: 'needs_review',
+      preparedPlans: cases.slice(0, 4).map(item => ({ draftCaseId: item.id })),
+      caseResults: [
+        { caseId: 'case-1', status: 'passed' },
+        { caseId: 'case-2', status: 'passed' },
+      ],
+      caseIssues: [{ caseId: 'case-3', status: 'unresolved' }],
+      excludedDefects: [],
+    },
+  };
+  const view = deriveTestDesignWorkspaceView({ intake, stage: 'cases' });
+  assert.equal(view.counts.proposed, 7);
+  assert.equal(view.counts.selected, 7);
+  assert.equal(view.counts.compiled, 4);
+  assert.equal(view.counts.validationPassed, 2);
+  assert.equal(view.counts.needsReview, 1);
+  assert.equal(view.counts.excluded, 4);
 });
 
 test('8 ready Plan describes exact runnable scope and ordered steps', () => {
