@@ -1195,7 +1195,6 @@ function ensureSessionContextSummary(session, { fresh = false } = {}) {
   const messages = document.getElementById('chat-msgs');
   const contextKey = `session:${session.id}`;
   if (!fresh && messages.querySelector(`.assistant-context-summary[data-assistant-context-key="${CSS.escape(contextKey)}"]`)) return;
-  if (fresh) messages.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   const summary = document.createElement('article');
   summary.className = 'assistant-context-summary';
   summary.dataset.assistantContextKey = contextKey;
@@ -1203,12 +1202,6 @@ function ensureSessionContextSummary(session, { fresh = false } = {}) {
     <strong>${esc(/^untitled\b/i.test(session.title || '') ? 'New test design' : session.title)}</strong>
     <p>${esc(session.goal || 'Add the feature behavior, expected outcome, and supporting files here.')}</p>`;
   messages.appendChild(summary);
-  if (fresh) {
-    const space = document.createElement('div');
-    space.className = 'assistant-context-reset-space';
-    space.setAttribute('aria-hidden', 'true');
-    messages.appendChild(space);
-  }
 }
 
 function renderExplanationThread(threadKey) {
@@ -2539,11 +2532,11 @@ function runPlan(layerIndex) {
 
 function setAgentState(state) {
   const dot=document.getElementById('status-dot'), lbl=document.getElementById('status-label');
-  const map={idle:{c:'var(--green)',l:'idle',cls:''},thinking:{c:'var(--amber)',l:'thinking',cls:'busy'},running:{c:'var(--sky)',l:'running',cls:'running'}};
+  const map={idle:{c:'var(--green)',l:'idle',cls:''},thinking:{c:'var(--amber)',l:'thinking',cls:'busy'},waiting:{c:'var(--amber)',l:'waiting',cls:'busy'},running:{c:'var(--sky)',l:'running',cls:'running'},failed:{c:'var(--red)',l:'needs attention',cls:'failed'}};
   const s=map[state]||map.idle;
   dot.style.background=s.c; dot.className='status-dot '+s.cls; lbl.textContent=s.l;
   if (state === 'running') updateChatPlaceholder('running');
-  else if (state === 'thinking') updateChatPlaceholder('thinking');
+  else if (state === 'thinking' || state === 'waiting') updateChatPlaceholder('thinking');
   else if (currentPlan && activeWorkspace === 'test_assets' && activeJourneyStage === 'plan') updateChatPlaceholder('planning');
   else updateChatPlaceholder(lastReportData?.summary?.failed > 0 ? 'failed' : 'idle');
 }
@@ -3263,10 +3256,6 @@ function renderDesignIntakeWorkflow(intake) {
       return `<span class="assistant-activity-label">${esc(activity.label || statusCopy[0])}</span>${progress ? `<small>${esc(progress)}</small>` : ''}`;
     })();
   messages.appendChild(card);
-  const space = document.createElement('div');
-  space.className = 'assistant-context-reset-space';
-  space.setAttribute('aria-hidden', 'true');
-  messages.appendChild(space);
   return card;
 }
 
@@ -3591,6 +3580,7 @@ uiTesting = initUiTesting({
     });
     if (options.creation) setAssistantOpen(true);
   },
+  onProcessState: processState => setAgentState(processState),
   onExplain: openExplanation,
   onDiscuss: discussFeatureSession,
   onAssistantReady: (_kind, session) => {

@@ -178,7 +178,7 @@ try {
     if (!response.ok) return false;
     return (await response.json()).artifacts?.some(artifact => artifact.name === 'smoke-requirements.txt');
   }, smokeIntakeId);
-  await page.waitForFunction(() => document.querySelector('#status-label')?.textContent === 'idle');
+  await page.waitForFunction(() => ['idle', 'waiting'].includes(document.querySelector('#status-label')?.textContent));
   await page.waitForFunction(async id => {
     const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
     if (!response.ok) return false;
@@ -596,10 +596,10 @@ try {
     const stages = detail?.querySelector('.session-stage-strip.compact');
     if (!detail || !activity || !summary || !stages) return false;
     const children = [...detail.children];
-    return children.indexOf(activity) < children.indexOf(summary)
+    return children.indexOf(summary) < children.indexOf(activity)
       && children.indexOf(summary) < children.indexOf(stages);
   });
-  if (!canonicalDesignHierarchy) throw new Error('Test Design does not prioritize activity, current state, then compact stage navigation');
+  if (!canonicalDesignHierarchy) throw new Error('Test Design does not prioritize current state, collapsible activity, then compact stage navigation');
   if (await page.locator('.test-design-state-actions .btn.primary').count() > 1) throw new Error('Test Design exposes competing primary actions');
   if (!await page.locator('.session-stage-strip.compact [aria-current="step"]').count()) throw new Error('Test Design compact stages do not expose the current stage');
   await page.locator('.session-stage-strip [data-stage="context"]').click();

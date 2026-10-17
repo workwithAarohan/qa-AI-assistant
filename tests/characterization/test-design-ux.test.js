@@ -79,9 +79,9 @@ test('automatic execution opens restored Test Designs on Run and progress render
   assert.match(UI_SOURCE, /workspaceScroll\.scrollTop = preservedScrollTop/);
 });
 
-test('2 Agent Activity is placed before the current-state summary and stages', () => {
+test('2 current-state summary is placed before collapsible Agent Activity and stages', () => {
   const render = UI_SOURCE.slice(UI_SOURCE.indexOf('host.innerHTML = `<div class="session-detail-head"'));
-  assert.ok(render.indexOf('${activityTimelineHostMarkup()}') < render.indexOf('${stateSummaryHostMarkup()}'));
+  assert.ok(render.indexOf('${stateSummaryHostMarkup()}') < render.indexOf('${activityTimelineHostMarkup()}'));
   assert.ok(render.indexOf('${stateSummaryHostMarkup()}') < render.indexOf('${compactStageNavigationMarkup'));
 });
 
@@ -189,12 +189,12 @@ test('11 promotion remains explicit and optional', () => {
   assert.equal(view.action.label, 'Promote selected');
 });
 
-test('12 intake and canonical design share activity then current-state hierarchy', () => {
+test('12 intake and canonical design share current-state then activity hierarchy', () => {
   const intake = { id: 'intake-1', proposedCases: [{ id: 'one' }], selectedCaseIds: ['one'] };
   const view = deriveTestDesignWorkspaceView({ intake, timeline: timeline('waiting', 'gap_analysis') });
   assert.equal(view.mode, 'intake');
   assert.equal(view.eyebrow, 'Waiting for your decision');
-  assert.match(UI_SOURCE, /design-intake-placeholder[\s\S]*activityTimelineHostMarkup\(\)[\s\S]*stateSummaryHostMarkup\(\)/);
+  assert.match(UI_SOURCE, /design-intake-placeholder[\s\S]*stateSummaryHostMarkup\(\)[\s\S]*activityTimelineHostMarkup\(\)/);
 });
 
 test('13 waiting state clearly requests a user decision', () => {
@@ -230,6 +230,20 @@ test('18 responsive rules prevent primary workflow overflow', () => {
   assert.match(STYLES, /@media\(max-width:760px\).*test-design-state-summary/);
   assert.match(STYLES, /session-stage-strip\.compact.*overflow-x:auto/);
   assert.match(STYLES, /draft-case-editor\{grid-template-columns:1fr\}/);
+});
+
+test('Test Design activity centers changed progress and preserves workspace scrolling', () => {
+  assert.match(UI_SOURCE, /scrollContainer\.scrollTo\(\{ top: Math\.max\(0, targetTop\), behavior: 'smooth' \}\)/);
+  assert.match(UI_SOURCE, /scrollTop \+ nextAnchor\.getBoundingClientRect\(\)\.top - anchorTop/);
+  assert.match(UI_SOURCE, /state\.sessionRun\?\.status \|\| state\.activeSession\?\.run\?\.status/);
+  assert.match(UI_SOURCE, /closest\?\.\('\#workspace-scroll, \.test-design-activity-list'\)/);
+});
+
+test('assistant chat layout does not inject viewport-height whitespace', () => {
+  const appSource = fs.readFileSync(new URL('../../public/assets/js/app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(appSource, /space\.className = 'assistant-context-reset-space'/);
+  assert.match(STYLES, /\.assistant-context-reset-space\{display:none!important\}/);
+  assert.match(STYLES, /\.assistant-intake-start\{min-height:0\}/);
 });
 
 test('19 stage and state controls expose accessible semantics', () => {

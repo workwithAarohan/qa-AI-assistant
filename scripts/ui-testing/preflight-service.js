@@ -31,10 +31,13 @@ const APPLICATION_ASSERTION_ACTIONS = new Set([
   'verifyurl',
 ]);
 
-function issueTypeForFailure(classification, step, { recoveryAttempted = false } = {}) {
+function issueTypeForFailure(classification, step, { recoveryAttempted = false, error = '' } = {}) {
   const type = String(classification?.type || '').toUpperCase();
   const decision = String(classification?.decision || '').toUpperCase();
   const action = String(step?.action || '').toLowerCase();
+  if (/invalid action|unknown action|missing (?:action|selector|value)|empty value|could not prepare valid steps|generated plan.*does not assert|selector .*not present in the target page/i.test(String(error))) {
+    return 'preparation_error';
+  }
   if (decision === 'RETRY' || ['NETWORK', 'ENVIRONMENT', 'ENVIRONMENT_ERROR'].includes(type)) {
     return 'environment_error';
   }
@@ -368,7 +371,10 @@ export function createIntakePreflightService({
       if (classification.decision !== 'HEAL') break;
     }
 
-    const issueType = issueTypeForFailure(classification, row?.step, { recoveryAttempted: true });
+    const issueType = issueTypeForFailure(classification, row?.step, {
+      recoveryAttempted: true,
+      error: execution.result?.error || row?.error || tracker.error || '',
+    });
     return {
       status: issueType === 'functional_defect' ? 'excluded' : 'blocked',
       internalAttemptCount: tracker.attemptCount,
@@ -936,6 +942,27 @@ export function createIntakePreflightService({
       unverifiedPlan: true,
       liveDom: execution.liveDom,
     });
+    const executionError = execution.result?.error || row?.error || '';
+    const initialIssueType = issueTypeForFailure(classification, row?.step, { error: executionError });
+    if (initialIssueType === 'preparation_error') {
+      return {
+        status: 'blocked',
+        issue: {
+          id: crypto.randomUUID(),
+          caseId: testCase.id,
+          caseTitle: testCase.title,
+          type: initialIssueType,
+          status: 'unresolved',
+          attempts: 1,
+          availableActions: ['review_manually'],
+          classification,
+          failedStep: row?.step || null,
+          failedIndex: index,
+          error: executionError,
+          evidence: execution.evidence || null,
+        },
+      };
+    }
     if (classification.decision === 'RETRY') {
       const retryArgs = {
         appId,
@@ -964,7 +991,7 @@ export function createIntakePreflightService({
     }
 
     if (classification.decision !== 'HEAL') {
-      const issueType = issueTypeForFailure(classification, row?.step);
+      const issueType = issueTypeForFailure(classification, row?.step, { error: executionError });
       return {
         status: issueType === 'functional_defect' ? 'excluded' : 'blocked',
         issue: {

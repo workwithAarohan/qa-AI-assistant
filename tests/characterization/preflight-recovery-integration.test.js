@@ -295,6 +295,26 @@ test('functional and non-retry environment failures retain their existing review
   assert.equal(environment.repository.listRecoveryAttempts(APP_ID, environment.intake.id).length, 0);
 });
 
+test('malformed generated actions remain preparation errors and are never retried as environment failures', async t => {
+  const { repository, intake } = fixture(t);
+  let executionCalls = 0;
+  const { service } = serviceFor(repository, {
+    executePlan: async () => {
+      executionCalls += 1;
+      const step = { action: 'expectText', selector: '#invite-success', value: 'Invitation sent' };
+      return failedExecution(step, 'Step 5 has invalid action "expectText". Supported: navigate, type, fill, click, expect, expectUrl, assertText, waitForNavigation, wait, select');
+    },
+    classifyFailure: () => ({ type: 'environment', decision: 'RETRY', confidence: 'high' }),
+  });
+
+  await run(service, intake);
+
+  const blocked = repository.getIntake(APP_ID, intake.id);
+  assert.equal(executionCalls, 1);
+  assert.equal(blocked.preflight.caseIssues[0].type, 'preparation_error');
+  assert.equal(blocked.preflight.recoveryTelemetry.length, 0);
+});
+
 test('one coordinated network retry can recover and validate preflight without an LLM or plan mutation', async t => {
   const { repository, intake } = fixture(t);
   let executionCalls = 0;

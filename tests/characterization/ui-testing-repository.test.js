@@ -806,8 +806,11 @@ test('artifact ingestion enforces the per-session file limit', async t => {
   }), /at most/);
 });
 
-test('UI step validation rejects aliases outside the shared action contract', () => {
-  assert.throws(() => validatePlan({ module: 'table', scenario: 'sort', steps: [{ action: 'expectText', selector: '#result', value: 'Done' }] }), /invalid action/);
+test('UI step validation canonicalizes known aliases and rejects unsupported actions', () => {
+  const legacyTextPlan = { module: 'table', scenario: 'sort', steps: [{ action: 'expectText', selector: '#result', value: 'Done' }] };
+  assert.equal(validatePlan(legacyTextPlan), true);
+  assert.equal(legacyTextPlan.steps[0].action, 'assertText');
+  assert.throws(() => validatePlan({ module: 'table', scenario: 'sort', steps: [{ action: 'inventedTextCheck', selector: '#result', value: 'Done' }] }), /invalid action/);
   const plan = { module: 'table', scenario: 'sort', steps: [{ action: 'assertText', selector: '#result', value: 'Done' }] };
   assert.equal(validatePlan(plan), true);
   assert.throws(() => validatePlan({ module: 'team', scenario: 'fill', steps: [{ action: 'fill', selector: '#invite-email' }] }), /missing value/);
@@ -815,8 +818,8 @@ test('UI step validation rejects aliases outside the shared action contract', ()
   assert.throws(() => validatePlan({ module: 'team', scenario: 'wait', steps: [{ action: 'wait' }] }), /missing value/);
 });
 
-test('generated legacy aliases are normalized before strict validation', () => {
-  assert.equal(canonicalUiAction('expectText'), null);
+test('generated and cached legacy aliases share the canonical action contract', () => {
+  assert.equal(canonicalUiAction('expectText'), 'assertText');
   assert.equal(normalizeGeneratedUiAction('expectText'), 'assertText');
   assert.equal(normalizeGeneratedUiAction('page.goto'), 'navigate');
   const plan = { module: 'team', scenario: 'open_team_access', steps: [

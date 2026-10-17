@@ -1,5 +1,10 @@
 const TERMINAL = new Set(['completed', 'failed', 'skipped']);
 
+function timelineIsComplete(timeline) {
+  const activities = (timeline?.activities || []).filter(activity => !activity.parentActivityId);
+  return activities.length > 0 && activities.every(activity => TERMINAL.has(activity.status));
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -115,9 +120,11 @@ function activityMarkup(activity, children, currentId, openIds) {
   </li>`;
 }
 
-export function testDesignActivityMarkup(timeline, { openIds = new Set() } = {}) {
+export function testDesignActivityMarkup(timeline, { openIds = new Set(), expanded = null } = {}) {
   const activities = timeline?.activities || [];
   if (!activities.length) return '';
+  const complete = timelineIsComplete(timeline);
+  const isExpanded = expanded ?? !complete;
   const childrenByParent = new Map();
   for (const activity of activities.filter(item => item.parentActivityId)) {
     const children = childrenByParent.get(activity.parentActivityId) || [];
@@ -127,26 +134,45 @@ export function testDesignActivityMarkup(timeline, { openIds = new Set() } = {})
   const topLevel = activities.filter(activity => !activity.parentActivityId);
   const current = activities.find(activity => activity.activityId === timeline.currentActivityId) || null;
   const commentary = current?.commentary || timeline.commentary?.find(item => item.activityId === timeline.currentActivityId) || null;
+  const completeCount = topLevel.filter(activity => activity.status === 'completed').length;
+  const currentLabel = current
+    ? `${current.status === 'waiting' ? 'Waiting' : current.status === 'failed' ? 'Needs attention' : current.status === 'running' ? 'In progress' : 'Latest'} · ${current.title}`
+    : `${completeCount} of ${topLevel.length} complete`;
   return `<section class="test-design-activity" aria-labelledby="test-design-activity-title">
-    <header><div><span>Agent activity</span><h3 id="test-design-activity-title">Test Design progress</h3></div><small>${topLevel.filter(activity => activity.status === 'completed').length} of ${topLevel.length} complete</small></header>
-    ${commentary ? `<div class="test-design-commentary ${escapeHtml(current?.status || '')}" role="status" aria-live="polite" aria-atomic="true">
-      <span>${escapeHtml(current?.status === 'waiting' ? 'Waiting for you' : current?.status === 'failed' ? 'Needs attention' : `Current · ${current?.title || 'Activity'}`)}</span>
-      <p>${escapeHtml(commentary.message)}</p>
-      ${commentaryEvidenceMarkup(commentary)}
-    </div>` : ''}
-    <ol class="test-design-activity-list">${topLevel.map(activity => activityMarkup(
-      activity,
-      childrenByParent.get(activity.activityId) || [],
-      timeline.currentActivityId,
-      openIds,
-    )).join('')}</ol>
+    <details class="test-design-activity-disclosure" data-test-design-activity-disclosure ${isExpanded ? 'open' : ''}>
+      <summary class="test-design-activity-summary">
+        <div><span>Agent activity</span><h3 id="test-design-activity-title">Test Design progress</h3></div>
+        <div class="test-design-activity-summary-state ${escapeHtml(current?.status || 'completed')}" data-test-design-current-activity>${escapeHtml(currentLabel)}</div>
+        <small>${completeCount} of ${topLevel.length} complete</small>
+      </summary>
+      <div class="test-design-activity-content">
+        ${commentary ? `<div class="test-design-commentary ${escapeHtml(current?.status || '')}" role="status" aria-live="polite" aria-atomic="true">
+          <span>${escapeHtml(current?.status === 'waiting' ? 'Waiting for you' : current?.status === 'failed' ? 'Needs attention' : `Current · ${current?.title || 'Activity'}`)}</span>
+          <p>${escapeHtml(commentary.message)}</p>
+          ${commentaryEvidenceMarkup(commentary)}
+        </div>` : ''}
+        <ol class="test-design-activity-list">${topLevel.map(activity => activityMarkup(
+          activity,
+          childrenByParent.get(activity.activityId) || [],
+          timeline.currentActivityId,
+          openIds,
+        )).join('')}</ol>
+      </div>
+    </details>
   </section>`;
 }
 
 export function renderTestDesignActivity(host, timeline) {
   if (!host) return;
+  const complete = timelineIsComplete(timeline);
+  const previousComplete = host.dataset.testDesignComplete === 'true';
+  const previousDisclosure = host.querySelector('[data-test-design-activity-disclosure]');
+  const expanded = previousDisclosure
+    ? (complete !== previousComplete ? !complete : previousDisclosure.open)
+    : !complete;
+  host.dataset.testDesignComplete = String(complete);
   const openIds = new Set([...host.querySelectorAll('[data-test-design-activity-id] > details[open]')]
     .map(details => details.parentElement?.dataset.testDesignActivityId)
     .filter(Boolean));
-  host.innerHTML = testDesignActivityMarkup(timeline, { openIds });
+  host.innerHTML = testDesignActivityMarkup(timeline, { openIds, expanded });
 }

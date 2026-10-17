@@ -319,6 +319,23 @@ test('16 frontend renders a structured activity timeline', () => {
   assert.match(html, /Preparing Test Cases/);
 });
 
+test('frontend keeps activity expanded while the overall workflow is still running', () => {
+  const timeline = projectTestDesignActivity({ session: automaticSession(), run: runningRun() });
+  const html = testDesignActivityMarkup(timeline);
+  assert.match(html, /<details class="test-design-activity-disclosure"[^>]*open/);
+  assert.match(html, /data-test-design-current-activity[^>]*>In progress/);
+});
+
+test('frontend collapses activity only after every top-level workflow step is terminal', () => {
+  const timeline = projectTestDesignActivity({ session: automaticSession(), run: runningRun() });
+  timeline.activities = timeline.activities.map(activity => activity.parentActivityId
+    ? activity
+    : { ...activity, status: 'completed' });
+  timeline.currentActivityId = null;
+  const html = testDesignActivityMarkup(timeline);
+  assert.doesNotMatch(html, /<details class="test-design-activity-disclosure"[^>]*open/);
+});
+
 test('17 frontend marks the running activity as current', () => {
   const html = testDesignActivityMarkup(projectTestDesignActivity({ session: automaticSession(), run: runningRun() }));
   assert.match(html, /class="test-design-activity-item running current"/);

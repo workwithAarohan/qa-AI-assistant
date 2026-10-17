@@ -27,6 +27,7 @@ async function startFixtureServer() {
 
 const selectedValueSteps = [
   { action: 'navigate', value: '/' },
+  { action: 'expectText', selector: '#team-heading', value: 'Team access' },
   { action: 'expect', selector: '#invite-role option:checked', value: 'Viewer' },
   { action: 'assertText', selector: '#invite-role', value: 'Viewer' },
   { action: 'assertText', selector: '#invite-role option:checked', value: 'Viewer' },

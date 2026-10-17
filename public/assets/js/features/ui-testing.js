@@ -87,7 +87,7 @@ function executionPlanFromStored(plan) {
   };
 }
 
-export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onDesignIntake = () => {}, onExplain = () => {}, onDiscuss = () => {}, onAssistantReady = () => {}, onStateChange = () => {} }) {
+export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, onNavigate, onSessionConversation, onDesignIntake = () => {}, onExplain = () => {}, onDiscuss = () => {}, onAssistantReady = () => {}, onStateChange = () => {}, onProcessState = () => {} }) {
   let intakeCreationPromise = null;
   const state = {
     appId: null,
@@ -148,18 +148,53 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
 
   function renderActivityTimeline() {
     const host = document.querySelector('[data-test-design-activity-host]');
+    const previousActivityId = state.activityFocusId;
+    const workspaceScroll = document.getElementById('workspace-scroll');
+    const currentAnchor = workspaceScroll?.querySelector('[data-test-design-current-activity]');
+    const anchorTop = currentAnchor?.getBoundingClientRect().top ?? null;
+    const scrollTop = workspaceScroll?.scrollTop ?? 0;
     renderTestDesignActivity(host, activeActivityTimeline());
     focusCurrentActivity();
+    if (previousActivityId === state.activityFocusId && workspaceScroll && anchorTop !== null) {
+      window.requestAnimationFrame(() => {
+        const nextAnchor = workspaceScroll.querySelector('[data-test-design-current-activity]');
+        if (nextAnchor?.isConnected && workspaceScroll.isConnected) {
+          workspaceScroll.scrollTop = scrollTop + nextAnchor.getBoundingClientRect().top - anchorTop;
+        }
+      });
+    }
     const stateHost = document.querySelector('[data-test-design-state-host]');
     if (stateHost) stateHost.innerHTML = testDesignStateSummaryMarkup(activeDesignWorkspaceView(), esc);
+    notifyProcessState();
+  }
+
+  function notifyProcessState() {
+    const timeline = activeActivityTimeline();
+    const current = timeline?.activities?.find(item => item.activityId === timeline.currentActivityId);
+    const status = state.designIntakeMode
+      ? state.designIntake?.status
+      : state.sessionRun?.status || state.activeSession?.run?.status;
+    let processState = current?.status === 'running' ? 'running'
+      : current?.status === 'waiting' ? 'waiting'
+        : current?.status === 'failed' ? 'failed'
+          : null;
+    if (!processState && state.designIntakeMode) {
+      if (['analyzing', 'reconnaissance', 'generating_cases', 'preparing_plan', 'preflighting', 'certifying', 'converting'].includes(status)) processState = 'running';
+      else if (['awaiting_answers', 'waiting_for_confirmation', 'awaiting_repair_review'].includes(status)) processState = 'waiting';
+      else if (['failed', 'preflight_blocked', 'certification_blocked', 'environment_blocked'].includes(status)) processState = 'failed';
+    }
+    if (!processState && ['starting', 'running', 'launching'].includes(String(status || '').toLowerCase())) processState = 'running';
+    onProcessState(processState || 'idle');
   }
 
   function focusCurrentActivity() {
     const current = document.querySelector('[data-test-design-activity-host] [aria-current="step"]');
     const activityId = current?.dataset.testDesignActivityId || null;
-    if (!current) return;
-    const list = current.closest('.test-design-activity-list');
+    const target = document.querySelector('[data-test-design-current-activity]');
+    if (!target) return;
+    const scrollContainer = document.getElementById('workspace-scroll');
     const previousList = state.activityListNode;
+    const list = current?.closest('.test-design-activity-list') || null;
     const listWasReplaced = !!list && list !== previousList;
     if (activityId === state.activityFocusId) {
       if (listWasReplaced) {
@@ -170,19 +205,16 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     const manuallyNavigated = Date.now() - state.activityManualScrollAt < 8000;
     state.activityFocusId = activityId;
-    if (!list) return;
-    if (manuallyNavigated && listWasReplaced) list.scrollTop = previousList?.scrollTop || 0;
+    if (list && manuallyNavigated && listWasReplaced) list.scrollTop = previousList?.scrollTop || 0;
     state.activityListNode = list;
     if (manuallyNavigated) return;
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-      if (!list.isConnected || !current.isConnected) return;
-      const listRect = list.getBoundingClientRect();
-      const currentRect = current.getBoundingClientRect();
-      const targetTop = list.scrollTop
-        + currentRect.top
-        - listRect.top
-        - (list.clientHeight - current.clientHeight) / 2;
-      list.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      if (!target.isConnected || !scrollContainer?.isConnected) return;
+      const scrollRect = scrollContainer.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const targetTop = scrollContainer.scrollTop + targetRect.top - scrollRect.top
+        - (scrollContainer.clientHeight - targetRect.height) / 2;
+      scrollContainer.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
     }));
   }
 
@@ -191,6 +223,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const appChanged = state.appId !== appId;
     state.appId = appId;
     if (appChanged) {
+      onProcessState('idle');
       state.selectedCases.clear();
       state.activePlan = null;
       state.editingPlan = false;
@@ -914,14 +947,23 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const host = document.getElementById('session-detail');
     const workspaceScroll = document.getElementById('workspace-scroll');
     const preservedScrollTop = workspaceScroll?.scrollTop || 0;
+    const preservedAnchor = workspaceScroll?.querySelector('[data-test-design-current-activity]') || null;
+    const preservedAnchorTop = preservedAnchor?.getBoundingClientRect().top ?? null;
     const restoreWorkspaceScroll = () => window.requestAnimationFrame(() => {
-      if (workspaceScroll?.isConnected) workspaceScroll.scrollTop = preservedScrollTop;
+      if (!workspaceScroll?.isConnected) return;
+      const nextAnchor = workspaceScroll.querySelector('[data-test-design-current-activity]');
+      if (preservedAnchorTop !== null && nextAnchor) {
+        workspaceScroll.scrollTop = preservedScrollTop + nextAnchor.getBoundingClientRect().top - preservedAnchorTop;
+      } else {
+        workspaceScroll.scrollTop = preservedScrollTop;
+      }
     });
     if (state.designIntakeMode) {
       host.className = 'session-detail design-intake-placeholder';
-      host.innerHTML = `${activityTimelineHostMarkup()}${stateSummaryHostMarkup()}<div class="design-intake-empty-copy"><span class="eyebrow">Private design intake</span><strong>Working with AEGIS</strong><p>Your understanding, requirement decisions, and proposed cases remain private until validation and approval create the Test Design.</p></div>`;
+      host.innerHTML = `${stateSummaryHostMarkup()}${activityTimelineHostMarkup()}<div class="design-intake-empty-copy"><span class="eyebrow">Private design intake</span><strong>Working with AEGIS</strong><p>Your understanding, requirement decisions, and proposed cases remain private until validation and approval create the Test Design.</p></div>`;
       focusCurrentActivity();
       restoreWorkspaceScroll();
+      notifyProcessState();
       return;
     }
     if (!session) {
@@ -949,8 +991,8 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       <div><span class="eyebrow">${esc(humanStatus(session.status))}</span><h2>${esc(session.title)}</h2><p>${esc(session.goal || 'Feature context is not yet available.')}</p></div>
       <div class="session-head-actions"><button class="icon-command" data-ui-action="discuss-session" aria-label="Discuss this test design" title="Discuss with AEGIS">${icon('message')}</button>${session.status === 'active' ? `<button class="icon-command" data-ui-action="complete-session" aria-label="Complete this test design" title="Mark complete">${icon('check')}</button>` : ''}${session.status !== 'archived' ? `<button class="icon-command" data-ui-action="archive-session" aria-label="Archive this test design" title="Archive design">${icon('archive')}</button>` : `<button class="icon-command danger" data-ui-action="delete-session" aria-label="Delete this test design" title="Delete design">${icon('trash')}</button>`}</div>
     </div>
-    ${activityTimelineHostMarkup()}
     ${stateSummaryHostMarkup()}
+    ${activityTimelineHostMarkup()}
     ${compactStageNavigationMarkup(stages, state.activeSessionStage, sessionStageEnabled, esc)}
     ${stageContent}`;
     document.getElementById('session-add-files')?.addEventListener('change', event => uploadFiles(session.id, event.target.files));
@@ -963,6 +1005,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     focusCurrentActivity();
     restoreWorkspaceScroll();
+    notifyProcessState();
   }
 
   async function saveSessionContext(form) {
@@ -1467,10 +1510,10 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   }
 
   document.addEventListener('wheel', event => {
-    if (event.target.closest?.('.test-design-activity-list')) state.activityManualScrollAt = Date.now();
+    if (event.target.closest?.('#workspace-scroll, .test-design-activity-list')) state.activityManualScrollAt = Date.now();
   }, { passive: true });
   document.addEventListener('touchstart', event => {
-    if (event.target.closest?.('.test-design-activity-list')) state.activityManualScrollAt = Date.now();
+    if (event.target.closest?.('#workspace-scroll, .test-design-activity-list')) state.activityManualScrollAt = Date.now();
   }, { passive: true });
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-ui-action]');
@@ -1719,6 +1762,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       renderSessions();
       renderSessionDetail();
       onDesignIntake(data, { passive: true });
+      notifyProcessState();
       return true;
     }
     if (type === 'test_design_activity') {
@@ -1789,6 +1833,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         };
       }
       onDesignIntake(state.designIntake, { passive: true });
+      notifyProcessState();
       return true;
     }
     if (type === 'design_intake_certification_result') {
