@@ -1244,7 +1244,8 @@ Return only JSON:
       certification: null,
     });
     if (!preflightService) throw new Error('Sandbox validation is unavailable.');
-    return preflightService.start(appId, intakeId, {
+    const prepare = preflightService.prepare || preflightService.start;
+    return prepare.call(preflightService, appId, intakeId, {
       analysisId: analysis.id,
       proposalRevision: intake.proposalRevision,
     }, {
@@ -2219,16 +2220,23 @@ Respond in no more than 120 words.`;
       .filter(result => result.status === 'passed')
       .map(result => String(result.caseId)));
     const selectedIds = [...selected];
-    const canComplete = !unresolved.length && selectedIds.every(id => passedIds.has(id));
+    const preparedIds = new Set(intake.preflight.preparedPlans
+      .map(plan => String(plan.draftCaseId || plan.scenario)));
+    const canComplete = !unresolved.length && selectedIds.every(id =>
+      intake.preflight.mode === 'compile_only' ? preparedIds.has(id) : passedIds.has(id)
+    );
+    const preparationOnly = intake.preflight.mode === 'compile_only';
     const preparedPlans = intake.preflight.preparedPlans.filter(plan =>
       selected.has(String(plan.draftCaseId || plan.scenario))
     );
     return repository.updateIntake(appId, intakeId, {
-      status: canComplete ? 'validation_complete' : 'preflight_blocked',
+      status: canComplete
+        ? preparationOnly ? 'preparation_complete' : 'validation_complete'
+        : 'preflight_blocked',
       selectedCaseIds: selectedIds,
       preflight: {
         ...intake.preflight,
-        status: canComplete ? 'passed' : 'needs_review',
+        status: canComplete ? preparationOnly ? 'prepared' : 'passed' : 'needs_review',
         preparedPlans,
         caseIssues,
         blockedIssue: unresolved[0] || null,

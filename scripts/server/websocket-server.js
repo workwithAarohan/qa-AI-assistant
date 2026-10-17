@@ -73,7 +73,6 @@ import { createPlanHandlers } from '../websocket-handlers/plan-handler.js';
 import { createUiTestRepository } from '../ui-testing/repository.js';
 import { createFeatureSessionService } from '../ui-testing/feature-session-service.js';
 import { createIntakeCertificationService } from '../ui-testing/certification-service.js';
-import { createPostApprovalAutoRunService } from '../ui-testing/post-approval-auto-run.js';
 import {
   projectTestDesignActivity,
   projectTestDesignActivityEvent,
@@ -265,19 +264,6 @@ async function repairIntakePlan({
 
 const automaticExecutionChannels = new Map();
 
-const postApprovalAutoRunService = createPostApprovalAutoRunService({
-  repository: uiTestRepository,
-  launchExecution: launchApprovedTestDesignExecution,
-  isExecutionActive: applicationExecutionIsActive,
-  onStarted: ({ appId, sessionId, planId, runId }) => broadcastPostApprovalAutoRunResult(
-    appId,
-    sessionId,
-    planId,
-    { started: true, run: uiTestRepository.getRun(appId, runId) },
-  ),
-  onTelemetry: event => console.log(`[auto-run] ${event.event}`, event),
-});
-
 const certificationService = createIntakeCertificationService({
   repository: uiTestRepository,
   preparePlans: prepareIntakePlans,
@@ -286,12 +272,6 @@ const certificationService = createIntakeCertificationService({
   getApplication: appId => getApp(appId),
   classifyFailure,
   onEvent: event => broadcastCertificationEvent(event),
-  onCompleted: ({ appId, session, plan }) => postApprovalAutoRunService.start({
-    appId,
-    sessionId: session.id,
-    planId: plan.id,
-    certificationId: session.certification?.id,
-  }).then(result => broadcastPostApprovalAutoRunResult(appId, session.id, plan.id, result)),
   executePlan: executeIntakePlan,
   repairPlan: repairIntakePlan,
 });

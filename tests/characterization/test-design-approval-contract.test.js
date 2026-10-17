@@ -365,11 +365,24 @@ test('requirement gaps wait for every answer and advance atomically to proposal 
   });
 });
 
-test('proposal review and modification do not start preflight; approval does', async t => {
+test('proposal approval compiles without running the app; certification performs the single authoritative run', async t => {
   const { repository } = fixture(t);
   const proposed = stageProposal(repository);
-  const preflight = createPreflight(repository);
-  const service = createFeatureService(repository, { preflightService: preflight });
+  let preparationExecutions = 0;
+  let certificationExecutions = 0;
+  const preflight = createPreflight(repository, {
+    executePlan: async () => {
+      preparationExecutions++;
+      return { result: { status: 'success', results: [] }, evidence: {}, durationMs: 5 };
+    },
+  });
+  const certification = createCertification(repository, {
+    executePlan: async () => {
+      certificationExecutions++;
+      return { result: { status: 'success', results: [] }, evidence: {}, durationMs: 5 };
+    },
+  });
+  const service = createFeatureService(repository, { preflightService: preflight, certificationService: certification });
   const decision = {
     analysisId: proposed.analysis.id,
     proposalRevision: proposed.proposalRevision,
@@ -405,15 +418,23 @@ test('proposal review and modification do not start preflight; approval does', a
     waitingFor: WAITING.SYSTEM,
   });
   await preflight.waitForIdle(APP_ID, proposed.id);
-  const validated = repository.getIntake(APP_ID, proposed.id);
-  assert.equal(validated.status, 'validation_complete');
-  assertLifecycle(projectTestDesignLifecycle({ intake: validated }), {
+  const prepared = repository.getIntake(APP_ID, proposed.id);
+  assert.equal(prepared.status, 'preparation_complete');
+  assert.equal(prepared.preflight.status, 'prepared');
+  assert.deepEqual(prepared.preflight.caseResults.map(result => result.status), ['prepared']);
+  assert.equal(preparationExecutions, 0, 'step compilation must not execute the application');
+  assertLifecycle(projectTestDesignLifecycle({ intake: prepared }), {
     phase: PHASE.VALIDATE,
     status: STATUS.VALIDATION_COMPLETE,
     gate: GATE.NEEDS_VALIDATION_APPROVAL,
     nextAction: ACTION.APPROVE_VALIDATION,
     waitingFor: WAITING.USER,
   });
+
+  service.approveIntake(APP_ID, proposed.id, decision);
+  await certification.waitForIdle(APP_ID, proposed.id);
+  assert.equal(certificationExecutions, 1, 'certification is the only application test run');
+  assert.equal(repository.getIntake(APP_ID, proposed.id).status, 'converted');
 });
 
 test('preflight executes ready cases while the next cases are still being prepared', async t => {
@@ -440,12 +461,9 @@ test('preflight executes ready cases while the next cases are still being prepar
       return { result: { status: 'success', results: [] }, evidence: {}, durationMs: 5 };
     },
   });
-  const feature = createFeatureService(repository, { preflightService: preflight });
-  feature.confirmIntakeCases(APP_ID, proposed.id, {
+  preflight.start(APP_ID, proposed.id, {
     analysisId: proposed.analysis.id,
     proposalRevision: proposed.proposalRevision,
-    caseIds: proposed.selectedCaseIds,
-    action: 'approve',
   });
   await preflight.waitForIdle(APP_ID, proposed.id);
 
@@ -484,12 +502,10 @@ test('preflight review preserves passed cases and requires an explicit defect de
     }),
   });
   const feature = createFeatureService(repository, { preflightService: preflight });
-  feature.confirmIntakeCases(APP_ID, proposed.id, {
+  preflight.start(APP_ID, proposed.id, {
     analysisId: proposed.analysis.id,
     proposalRevision: proposed.proposalRevision,
-    caseIds: proposed.selectedCaseIds,
-    action: 'approve',
-  });
+  }, { skipAutomaticTargetedRecovery: true });
   await preflight.waitForIdle(APP_ID, proposed.id);
 
   const blocked = repository.getIntake(APP_ID, proposed.id);

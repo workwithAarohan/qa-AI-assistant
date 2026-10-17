@@ -982,6 +982,7 @@ function renderAttachedAssistantContext() {
     && [
       'preparing_plan',
       'preflighting',
+      'preparation_complete',
       'certifying',
       'awaiting_repair_review',
       'certification_blocked',
@@ -1014,14 +1015,16 @@ function renderAttachedAssistantContext() {
     input.placeholder = intakeQuestionActive
       ? 'Choose an answer above to continue...'
       : intakeTerminal
-        ? (['preparing_plan', 'preflighting', 'certifying'].includes(activeDesignIntake?.status)
-          ? 'AEGIS is certifying the approved tests...'
+        ? (['preparing_plan', 'preflighting'].includes(activeDesignIntake?.status)
+          ? 'AEGIS is compiling browser steps...'
+          : activeDesignIntake?.status === 'certifying'
+            ? 'AEGIS is running the approved tests...'
           : activeDesignIntake?.status === 'awaiting_repair_review'
             ? 'Review the repaired automation above to continue...'
             : activeDesignIntake?.status === 'certification_blocked'
               ? 'Choose a certification recovery action above...'
-            : activeDesignIntake?.status === 'preflight_blocked'
-              ? 'Review the sandbox preflight issue above...'
+            : ['preflight_blocked', 'preparation_complete'].includes(activeDesignIntake?.status)
+              ? 'Review the preparation result above to continue...'
             : activeDesignIntake?.status === 'environment_blocked'
               ? 'Recheck the application environment above...'
             : 'This intake is no longer editable.')
@@ -2815,6 +2818,7 @@ function appendDesignIntakeCommentary(message, intake, phase) {
 function collapseDesignIntakeCommentary(intake) {
   const terminal = new Set([
     'preflight_blocked',
+    'preparation_complete',
     'validation_complete',
     'certification_blocked',
     'converted',
@@ -3074,7 +3078,8 @@ function renderDesignIntakeWorkflow(intake) {
     generating_cases: ['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts.'],
     waiting_for_confirmation: ['Test proposal ready', 'Review, approve, or modify the proposed cases. Sandbox validation has not started.'],
     environment_blocked: ['Application alignment blocked', 'The documented requirements do not currently match the configured application environment.'],
-    preflighting: ['Checking executable coverage', preflight?.activity?.message || 'AEGIS is compiling and running the proposal in the reset sandbox.'],
+    preflighting: ['Compiling browser steps', preflight?.activity?.message || 'AEGIS is checking selectors and assertions. No application tests run until certification.'],
+    preparation_complete: ['Browser steps ready', 'The steps are structurally validated. The application will run once after you approve certification.'],
     preflight_blocked: ['Sandbox preflight needs review', preflight?.activity?.message || 'A proposed test could not be verified without hiding a real issue.'],
     validation_complete: ['Validation complete', 'Review selector corrections and possible defects before creating the test plan.'],
     reviewing_cases: ['Review preflighted coverage', preflight?.status === 'passed'
@@ -3085,7 +3090,7 @@ function renderDesignIntakeWorkflow(intake) {
     awaiting_repair_review: ['Automation repair needs review', certification?.activity?.message || 'Review the exact step change before certification continues.'],
     certification_blocked: ['Certification needs QA review', certification?.activity?.message || 'A test could not be safely repaired or verified.'],
     converting: ['Creating Test Design', 'All browser steps are valid. The ready plan and private sources are being committed.'],
-    converted: ['Test Design ready', 'The approved cases and prepared browser plan are ready to run.'],
+    converted: ['Test Design ready', 'Certification passed in the application. The approved cases and plan are saved, and you can review or run the plan again.'],
     superseded: ['Intake closed', 'A newer intake or unrelated conversation replaced this draft.'],
     failed: ['Analysis paused', analysis.error || 'AEGIS could not safely complete grounded analysis. Your sources remain available.'],
     stale: ['Analysis needs refresh', analysis.error || 'Analyze the retained sources again before continuing.'],
@@ -3105,6 +3110,7 @@ function renderDesignIntakeWorkflow(intake) {
     'generating_cases',
     'environment_blocked',
     'preflighting',
+    'preparation_complete',
     'preflight_blocked',
     'validation_complete',
     'preparing_plan',
@@ -3119,7 +3125,7 @@ function renderDesignIntakeWorkflow(intake) {
     return messages.lastElementChild;
   }
   const card = document.createElement('article');
-  card.className = ['reviewing_cases', 'waiting_for_confirmation', 'validation_complete'].includes(status)
+  card.className = ['reviewing_cases', 'waiting_for_confirmation', 'validation_complete', 'preparation_complete'].includes(status)
     ? 'design-intake-workflow'
     : ['awaiting_repair_review', 'certification_blocked', 'preflight_blocked', 'environment_blocked'].includes(status)
       ? 'design-intake-decision'
@@ -3248,6 +3254,9 @@ function renderDesignIntakeWorkflow(intake) {
               ${defects.length ? '<button class="btn ghost compact" data-ui-action="review-intake-validation-detail" data-detail="defects">Review defect</button>' : ''}
             </footer>`;
         })()
+    : status === 'preparation_complete'
+      ? `<header><span>Steps ready</span><strong>${preflight?.preparedPlans?.length || 0} cases compiled</strong><p>Browser steps and assertions passed structural checks. No application tests have run yet. Approve certification to run the selected suite once; successful creation opens the Test Design at Plan.</p></header>
+        <footer><button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Certify &amp; create (${selected.size})</button></footer>`
     : (() => {
       const activity = preflight?.activity || certification?.activity || intake.transientActivity || {};
       const progress = (preflight || certification) && (preflight?.totalCases || certification?.totalCases)

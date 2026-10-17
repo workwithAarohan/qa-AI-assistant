@@ -1588,6 +1588,168 @@ export function createIntakePreflightService({
     return repository.getIntake(appId, intakeId);
   }
 
+  async function compileSelectedCases(appId, intakeId, runtime = {}) {
+    const intake = repository.getIntake(appId, intakeId);
+    const selectedCases = intake.proposedCases.filter(testCase => intake.selectedCaseIds.includes(testCase.id));
+    const preparedByIndex = new Array(selectedCases.length);
+    const resultsByIndex = new Array(selectedCases.length);
+    const issuesByIndex = new Array(selectedCases.length);
+    const activeCases = new Set();
+    let nextIndex = 0;
+    let completedPreparations = 0;
+    update(appId, intakeId, {
+      status: 'preparing',
+      completedCases: 0,
+      currentCaseId: null,
+      preparedPlans: [],
+      caseResults: [],
+      caseIssues: [],
+      preparationProgress: { completedCases: 0, completedPreparations: 0, totalCases: selectedCases.length, currentCaseId: null },
+      executionProgress: { completedCases: 0, totalCases: selectedCases.length, currentCaseId: null },
+    }, { phase: 'preparing_steps', label: 'Compiling browser steps', message: `Compiling browser steps for ${selectedCases.length} selected cases. No application run starts in this stage.` });
+
+    const prepareWorker = async () => {
+      while (nextIndex < selectedCases.length) {
+        const index = nextIndex++;
+        const testCase = selectedCases[index];
+        activeCases.add(testCase.id);
+      update(appId, intakeId, {
+        currentCaseId: [...activeCases][0] || testCase.id,
+        preparationProgress: {
+          completedCases: completedPreparations,
+          completedPreparations,
+          totalCases: selectedCases.length,
+          currentCaseId: [...activeCases][0] || testCase.id,
+        },
+      }, {
+        phase: 'preparing_steps',
+        label: `Preparing test ${index + 1} of ${selectedCases.length}`,
+        message: `Compiling and validating browser steps for ${testCase.title}.`,
+      });
+      try {
+        const plans = await preparePlans({
+          appId,
+          intake,
+          selectedCases: [testCase],
+          context: runtime.context || '',
+          runtime: { ...runtime, onProgress: () => {} },
+        });
+        const plan = plans.find(candidate => String(candidate.draftCaseId || candidate.scenario) === testCase.id) || plans[0];
+        if (!plan) throw new Error('No validated browser-step plan was returned for this case.');
+        const groundedPlan = { ...plan, planHash: planHash(plan, { intake, testCase }) };
+        preparedByIndex[index] = groundedPlan;
+        resultsByIndex[index] = { caseId: testCase.id, title: testCase.title, status: 'prepared', planHash: groundedPlan.planHash };
+      } catch (error) {
+        const issue = preparationIssue(testCase, error);
+        issue.type = 'preparation_error';
+        issue.availableActions = ['edit_case', 'exclude_case'];
+        issue.recoveryAuthority = 'human_review';
+        issue.recoveryMechanism = null;
+        issuesByIndex[index] = issue;
+        resultsByIndex[index] = { caseId: testCase.id, title: testCase.title, status: 'failed', issue, planHash: null };
+      }
+      activeCases.delete(testCase.id);
+      completedPreparations += 1;
+      const preparedPlans = preparedByIndex.filter(Boolean);
+      const caseResults = resultsByIndex.filter(Boolean);
+      const caseIssues = issuesByIndex.filter(Boolean);
+      update(appId, intakeId, {
+        completedCases: preparedPlans.length,
+        currentCaseId: [...activeCases][0] || null,
+        preparedPlans,
+        caseResults,
+        caseIssues,
+        blockedIssue: caseIssues[0] || null,
+        preparationProgress: {
+          completedCases: preparedPlans.length,
+          completedPreparations,
+          totalCases: selectedCases.length,
+          currentCaseId: [...activeCases][0] || null,
+        },
+      });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, selectedCases.length) }, () => prepareWorker()));
+    const preparedPlans = preparedByIndex.filter(Boolean);
+    const caseResults = resultsByIndex.filter(Boolean);
+    const caseIssues = issuesByIndex.filter(Boolean);
+    const hasIssues = caseIssues.length > 0;
+    const completed = update(appId, intakeId, {
+      status: hasIssues ? 'needs_review' : 'prepared',
+      completedCases: preparedPlans.length,
+      currentCaseId: null,
+      preparedPlans,
+      caseResults,
+      caseIssues,
+      blockedIssue: caseIssues[0] || null,
+      preparationProgress: {
+        completedCases: preparedPlans.length,
+        completedPreparations: selectedCases.length,
+        totalCases: selectedCases.length,
+        currentCaseId: null,
+      },
+      executionProgress: { completedCases: 0, totalCases: selectedCases.length, currentCaseId: null },
+      completedAt: now(),
+    }, hasIssues
+      ? { phase: 'preparation_needs_review', label: 'Step preparation needs review', message: `${caseIssues.length} case${caseIssues.length === 1 ? '' : 's'} could not be compiled. Successfully prepared cases were preserved.` }
+      : { phase: 'steps_prepared', label: 'Browser steps ready', message: `All ${preparedPlans.length} selected cases have validated browser steps. Certification will perform the application run after approval.` });
+    repository.addIntakeMilestone(appId, intakeId, hasIssues
+      ? 'Browser-step compilation finished with cases needing review; no application tests were run.'
+      : 'Browser-step compilation finished; no application tests were run. Certification is the authoritative application run.', {
+      kind: 'step_preparation',
+      preparedCases: preparedPlans.length,
+      needsReview: caseIssues.map(issue => issue.caseId),
+    });
+    return completed;
+  }
+
+  function prepare(appId, intakeId, input = {}, runtime = {}) {
+    const intake = repository.assertIntakeMutable(appId, intakeId);
+    if (input.analysisId && input.analysisId !== intake.analysis?.id) throw new Error('The source analysis changed before step preparation started.');
+    if (input.proposalRevision !== undefined && Number(input.proposalRevision) !== intake.proposalRevision) {
+      throw new Error('The proposed cases changed before step preparation started.');
+    }
+    if (intake.reconnaissance?.status !== 'ready') throw new Error('Browser reconnaissance must pass before step preparation.');
+    const selectedCases = intake.proposedCases.filter(testCase => intake.selectedCaseIds.includes(testCase.id));
+    if (!selectedCases.length) throw new Error('Select at least one proposed test case.');
+    for (const testCase of selectedCases) {
+      if (testCase.feasibility !== 'ready' || !testCase.route || !testCase.requirementEvidenceIds?.length
+        || !testCase.browserEvidenceIds?.length || !testCase.expectedResults?.length) {
+        throw new Error(`Test contract "${testCase.title}" is missing grounded route, evidence, or expected outcomes.`);
+      }
+    }
+    repository.updateIntake(appId, intakeId, {
+      status: 'preflighting',
+      preflight: {
+        id: crypto.randomUUID(),
+        mode: 'compile_only',
+        status: 'queued',
+        analysisId: intake.analysis.id,
+        proposalRevision: intake.proposalRevision,
+        completedCases: 0,
+        totalCases: selectedCases.length,
+        currentCaseId: null,
+        caseResults: [],
+        preparedPlans: [],
+        selectorCorrections: [],
+        excludedDefects: [],
+        caseIssues: [],
+        recoveryTelemetry: [],
+        blockedIssue: null,
+        activity: { phase: 'queued', label: 'Compiling browser steps', message: 'Browser-step compilation is queued. No application run starts in this stage.', at: now() },
+        startedAt: now(),
+        updatedAt: now(),
+        completedAt: null,
+      },
+    });
+    const key = jobKey(appId, intakeId);
+    if (!jobs.has(key)) {
+      const job = Promise.resolve().then(() => compileSelectedCases(appId, intakeId, runtime)).finally(() => jobs.delete(key));
+      jobs.set(key, job);
+    }
+    return repository.getIntake(appId, intakeId);
+  }
+
   function retry(appId, intakeId, input = {}, runtime = {}) {
     const intake = repository.getIntake(appId, intakeId);
     if (!intake?.preflight || !['blocked', 'needs_review'].includes(intake.preflight.status)) {
@@ -1985,5 +2147,5 @@ export function createIntakePreflightService({
     return jobs.get(jobKey(appId, intakeId)) || repository.getIntake(appId, intakeId);
   }
 
-  return { isRunning, retry, retryCase, start, waitForIdle };
+  return { isRunning, prepare, retry, retryCase, start, waitForIdle };
 }

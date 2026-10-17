@@ -349,7 +349,7 @@ function casePreparationActivity(scope, owner, selected) {
   ) || owner?.status === 'preflighting' && preflight?.activity?.phase === 'preparing_preflight';
   const completed = !running && (
     (!!preflight && Number(preparationProgress?.completedPreparations || 0) >= Number(preparationProgress?.totalCases || 0)
-      && ['running', 'passed', 'needs_review', 'blocked'].includes(preflight.status))
+      && ['running', 'prepared', 'passed', 'needs_review', 'blocked'].includes(preflight.status))
     || (!!owner?.certification && relevant.length > 0 && compiled === relevant.length)
   );
   const failed = compilationFailures.length > 0 && !running;
@@ -357,7 +357,7 @@ function casePreparationActivity(scope, owner, selected) {
   const total = preflight?.preparationProgress?.totalCases || preflight?.totalCases || selected.length;
   const summary = failed
     ? `${compilationFailures.length} case${compilationFailures.length === 1 ? '' : 's'} could not be compiled into valid browser steps.`
-    : completed ? `${compiled} of ${total} selected case${total === 1 ? '' : 's'} compiled for sandbox validation.`
+    : completed ? `${compiled} of ${total} selected case${total === 1 ? '' : 's'} have structurally validated browser steps.`
       : running ? `Compiling ${total} selected case${total === 1 ? '' : 's'} into validated browser steps.`
         : 'Case preparation starts after proposal approval.';
   return makeActivity(scope, {
@@ -366,7 +366,7 @@ function casePreparationActivity(scope, owner, selected) {
     title: 'Preparing Test Cases',
     summary,
     commentary: running
-      ? `${summary} Selectors and expected outcomes are checked before Playwright starts.`
+      ? `${summary} The application run starts during certification, after approval.`
       : summary,
     startedAt: preflight?.startedAt,
     completedAt: completed ? preflight?.updatedAt || owner?.updatedAt : null,
@@ -392,7 +392,8 @@ function preflightActivity(scope, owner, selected) {
     const executionStarted = !!executionProgress.currentCaseId || Number(executionProgress.completedCases || 0) > 0;
     if (preflight.status === 'running' && executionStarted) status = 'running';
     if (owner?.status === 'preflighting' && executionStarted) status = 'running';
-    if (['passed', 'validation_complete'].includes(preflight.status) || owner?.status === 'validation_complete') status = 'completed';
+    if (['prepared', 'passed', 'validation_complete'].includes(preflight.status)
+      || ['preparation_complete', 'validation_complete'].includes(owner?.status)) status = 'completed';
     if (['needs_review', 'blocked'].includes(preflight.status) || owner?.status === 'preflight_blocked') status = 'waiting';
     if (preflight.blockedIssue?.type === 'environment_error' && !preflight.blockedIssue?.caseId) status = 'failed';
   }
@@ -405,9 +406,13 @@ function preflightActivity(scope, owner, selected) {
     .map(result => String(result.caseId))).size;
   const total = preflight?.executionProgress?.totalCases || preflight?.totalCases || selected.length;
   const summary = status === 'running'
-    ? `Running reset-sandbox validation for ${total} case${total === 1 ? '' : 's'}.`
+    ? preflight?.mode === 'compile_only'
+      ? `Compiling and validating browser steps for ${total} case${total === 1 ? '' : 's'}; no application tests are running yet.`
+      : `Running reset-sandbox validation for ${total} case${total === 1 ? '' : 's'}.`
     : status === 'completed'
-      ? `${passed} case${passed === 1 ? '' : 's'} passed preflight validation.`
+      ? preflight?.mode === 'compile_only'
+        ? `${preflight.preparedPlans?.length || 0} case${(preflight.preparedPlans?.length || 0) === 1 ? '' : 's'} have structurally validated browser steps; application certification has not run yet.`
+        : `${passed} case${passed === 1 ? '' : 's'} passed sandbox validation.`
       : status === 'waiting'
         ? `${unresolved.length || 1} preflight issue${(unresolved.length || 1) === 1 ? '' : 's'} need QA review.`
         : status === 'failed' ? 'The test environment could not complete preflight validation.'
@@ -415,7 +420,7 @@ function preflightActivity(scope, owner, selected) {
   return makeActivity(scope, {
     type: 'preflight_validation',
     status,
-    title: 'Preflight Validation',
+    title: preflight?.mode === 'compile_only' ? 'Browser Step Validation' : 'Sandbox Preflight',
     summary,
     commentary: status === 'running'
       ? `${summary} Passed cases are preserved while each remaining case is checked.`
@@ -442,20 +447,20 @@ function preflightActivity(scope, owner, selected) {
 
 function validationApprovalActivity(scope, owner, selected) {
   const certification = owner?.certification;
-  const waiting = owner?.status === 'validation_complete' && !certification;
+  const waiting = ['preparation_complete', 'validation_complete'].includes(owner?.status) && !certification;
   const completed = !!certification || owner?.status === 'converted';
   const status = completed ? 'completed' : waiting ? 'waiting' : 'pending';
   const summary = completed
     ? `${selected.length} validated case${selected.length === 1 ? '' : 's'} approved for certification.`
-    : waiting ? 'Sandbox validation is complete and awaits final QA approval.'
-      : 'Final validation approval follows a successful preflight.';
+    : waiting ? 'Browser steps are ready. Approve to run the application certification once.'
+      : 'Certification approval follows browser-step preparation.';
   return makeActivity(scope, {
     type: 'validation_approval',
     status,
-    title: 'Validation Approval',
+    title: 'Certification Approval',
     summary,
     commentary: waiting
-      ? `${summary} Certification will not start until QA confirms the runnable scope.`
+      ? `${summary} The application has not been run yet.`
       : summary,
     completedAt: completed ? certification?.startedAt || owner?.updatedAt : null,
     updatedAt: certification?.startedAt || owner?.updatedAt,
@@ -508,18 +513,21 @@ function certificationActivity(scope, owner, selected) {
 function automaticExecutionActivity(scope, session, run) {
   const claim = session?.initialAutoRun;
   const applicable = !!claim || run?.executionMode === 'automatic_after_approval';
-  const status = applicable ? statusFromResult(run?.status || claim?.status) : 'pending';
+  const status = applicable ? statusFromResult(run?.status || claim?.status)
+    : scope.type === 'intake' ? 'skipped' : 'pending';
   const total = run?.total || run?.summary?.total || session?.finalIncludedCaseIds?.length || 0;
   const current = run?.completed ?? (TERMINAL_STATUSES.has(status) ? total : 0);
   const summary = status === 'running'
     ? `The approved executable plan is running automatically (${current} of ${total} complete).`
     : status === 'completed' ? 'The initial approved execution completed.'
       : status === 'failed' ? 'The initial approved execution stopped and needs review.'
-        : applicable ? 'The initial approved execution is queued.' : 'Automatic execution starts after certification.';
+      : applicable ? 'The initial approved execution is queued.' : scope.type === 'intake'
+        ? 'Certification already ran the approved cases. The created plan will not be run a second time automatically.'
+        : 'Run this plan when you are ready.';
   return makeActivity(scope, {
     type: 'automatic_execution',
     status,
-    title: 'Automatic Execution',
+    title: scope.type === 'intake' ? 'Post-certification execution' : 'On-demand Execution',
     summary,
     commentary: status === 'running'
       ? 'Certification is complete and the approved executable plan is now running automatically.'

@@ -45,6 +45,7 @@ const INTAKE_STATUSES = new Set([
   'waiting_for_confirmation',
   'reviewing_cases',
   'preflighting',
+  'preparation_complete',
   'validation_complete',
   'preflight_blocked',
   'environment_blocked',
@@ -150,6 +151,7 @@ function normalizePreflight(preflight) {
   return {
     id: String(preflight.id),
     status: String(preflight.status || 'interrupted'),
+    mode: preflight.mode || 'sandbox',
     analysisId: preflight.analysisId || null,
     proposalRevision: Number(preflight.proposalRevision) || 0,
     completedCases: Number(preflight.completedCases) || 0,
@@ -1386,7 +1388,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       return { intake, selectedCases: [], converted: convertIntake(appId, intakeId) };
     }
     assertIntakeMutable(appId, intakeId);
-    if (!['reviewing_cases', 'validation_complete', 'preparing_plan', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
+    if (!['reviewing_cases', 'preparation_complete', 'validation_complete', 'preparing_plan', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
       throw new Error('Review the latest proposed test cases before creating the Test Design.');
     }
     if (input.analysisId !== intake.analysis.id) throw new Error('These proposed cases are no longer current.');
@@ -1416,16 +1418,16 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     if (approval.converted) return approval;
     const { intake, selectedCases } = approval;
     if (!intake.preflight
-      || intake.preflight.status !== 'passed'
+      || !['prepared', 'passed'].includes(intake.preflight.status)
       || intake.preflight.analysisId !== intake.analysis.id
       || intake.preflight.proposalRevision !== intake.proposalRevision) {
-      throw new Error('Every selected test case must pass the current sandbox preflight before certification.');
+      throw new Error('Every selected test case must have current validated browser steps before certification.');
     }
     const preflightCaseIds = new Set(intake.preflight.caseResults
-      .filter(result => result.status === 'passed')
+      .filter(result => ['prepared', 'passed'].includes(result.status))
       .map(result => String(result.caseId)));
     if (selectedCases.some(testCase => !preflightCaseIds.has(testCase.id))) {
-      throw new Error('One or more selected test cases have not passed sandbox preflight.');
+      throw new Error('One or more selected test cases do not have validated browser steps.');
     }
     const approvedAt = now();
     const certification = normalizeCertification({
@@ -1492,7 +1494,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       ? 'preflight_blocked'
       : ['queued', 'preparing', 'running', 'repairing'].includes(nextPreflight.status)
         ? 'preflighting'
-        : nextPreflight.status === 'passed' ? 'validation_complete' : 'waiting_for_confirmation';
+        : nextPreflight.status === 'prepared' ? 'preparation_complete'
+          : nextPreflight.status === 'passed' ? 'validation_complete' : 'waiting_for_confirmation';
     return updateIntake(appId, intakeId, {
       status,
       preflight: nextPreflight,

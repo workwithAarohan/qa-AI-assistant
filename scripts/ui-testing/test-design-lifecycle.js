@@ -216,6 +216,11 @@ function projectIntake(intake) {
   if (status === 'preparing_plan' || ['queued', 'preparing'].includes(certificationStatus)) {
     return state(VALIDATE, STATUS.PREPARING_CERTIFICATION, GATE.NONE, ACTION.WAIT_FOR_CERTIFICATION, WAITING.SYSTEM);
   }
+  if (status === 'preparation_complete') {
+    return state(VALIDATE, STATUS.VALIDATION_COMPLETE, GATE.NEEDS_VALIDATION_APPROVAL, ACTION.APPROVE_VALIDATION, WAITING.USER, {
+      commentary: 'Browser steps are structurally validated. The application run starts only after certification approval.',
+    });
+  }
   if (status === 'validation_complete' || preflightStatus === 'passed') {
     return state(VALIDATE, STATUS.VALIDATION_COMPLETE, GATE.NEEDS_VALIDATION_APPROVAL, ACTION.APPROVE_VALIDATION, WAITING.USER);
   }
