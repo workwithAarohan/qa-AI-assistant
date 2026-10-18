@@ -9,6 +9,7 @@ import { renderMarkdown } from './features/chat.js';
 import { classifyScenarioRunners } from './features/dashboard.js';
 import { planHasRunnableScenarios, resultToPlanState, scenarioKey } from './features/planning.js';
 import { applicationDisplay } from './features/applications.js';
+import { testingScopeExplanation } from './features/testing-scope-explanation.js';
 import { healingPresentation } from './features/healing.js';
 import { initUiTesting } from './features/ui-testing.js';
 import { initQualityWorkspace } from './features/quality-workspace.js';
@@ -840,7 +841,7 @@ function prepareAssistantCanvas(key, { force = false } = {}) {
   if (!force && assistantCanvasKey() === key) return false;
   removeAssistantActivity();
   for (const stream of assistantStreams.values()) {
-    if (stream.raf) window.clearTimeout(stream.raf);
+    if (stream.raf) window.cancelAnimationFrame(stream.raf);
   }
   assistantStreams.clear();
   messages.innerHTML = '';
@@ -1392,6 +1393,9 @@ async function sendChat() {
     : 'Thinking';
   showAssistantActivity(pendingChatFiles.length ? 'Reading uploaded files' : designActivityLabel);
   updateChatPlaceholder('thinking');
+  if (designIntakeId && activeDesignIntake?.status === 'collecting_context') {
+    uiTesting?.beginIntakeAnalysis?.(designIntakeId);
+  }
   if (featureSessionId || designIntakeId) {
     try {
       if (featureSessionId) await uiTesting?.flushActiveDraftCases?.();
@@ -1547,27 +1551,14 @@ function jumpAssistantToBottom() {
 function pumpAssistantStream(streamId) {
   const stream = assistantStreams.get(streamId);
   if (!stream || stream.raf) return;
-  const tick = () => {
+  stream.raf = window.requestAnimationFrame(() => {
     stream.raf = 0;
-    if (stream.buffer.length) {
-      const duration = Math.min(1800, Math.max(500, (stream.finalText || stream.rendered + stream.buffer).length * 12));
-      const targetLength = stream.ended
-        ? Math.ceil((stream.finalText.length * (Date.now() - stream.startedAt)) / duration)
-        : stream.rendered.length + Math.max(1, Math.ceil(stream.buffer.length / 40));
-      const count = Math.max(1, Math.min(stream.buffer.length, targetLength - stream.rendered.length));
-      stream.rendered += stream.buffer.slice(0, count);
-      stream.buffer = stream.buffer.slice(count);
-      stream.bubble.textContent = stream.rendered;
-      followAssistantToBottom();
-    }
-    if (stream.buffer.length) {
-      stream.raf = window.setTimeout(tick, 16);
-      return;
-    }
+    if (assistantStreams.get(streamId) !== stream) return;
+    stream.bubble.innerHTML = renderMarkdown(stream.text);
+    if (!assistantUserScrolledUp) followAssistantToBottom();
     if (stream.ended) {
-      const text = stream.finalText || stream.rendered;
+      const text = stream.text;
       if (stream.finalize) stream.finalize({ wrap: stream.wrap, bubble: stream.bubble, text });
-      else stream.bubble.innerHTML = renderMarkdown(text);
       stream.bubble.classList.add('complete');
       if (stream.messageId) {
         stream.wrap.dataset.assistantMessageId = stream.messageId;
@@ -1575,13 +1566,11 @@ function pumpAssistantStream(streamId) {
       }
       assistantStreams.delete(streamId);
       renderAssistantConversationPicker();
-      assistantUserScrolledUp = false;
       setAssistantJumpVisible(false);
-      followAssistantToBottom();
       stream.onComplete?.({ wrap: stream.wrap, bubble: stream.bubble, text });
+      if (!assistantUserScrolledUp) followAssistantToBottom();
     }
-  };
-  stream.raf = window.setTimeout(tick, 16);
+  });
 }
 
 function startAssistantStream(data = {}, options = {}) {
@@ -1602,13 +1591,10 @@ function startAssistantStream(data = {}, options = {}) {
   assistantStreams.set(data.streamId, {
     wrap,
     bubble,
-    buffer: '',
-    rendered: '',
-    finalText: '',
+    text: '',
     messageId: data.messageId || null,
     finalize: options.finalize || null,
     onComplete: options.onComplete || null,
-    startedAt: Date.now(),
     ended: false,
     raf: 0,
   });
@@ -1621,16 +1607,14 @@ function startAssistantStream(data = {}, options = {}) {
 function appendAssistantStreamDelta(data = {}) {
   const stream = assistantStreams.get(data.streamId);
   if (!stream) return;
-  stream.buffer += String(data.delta || '');
+  stream.text += String(data.delta || '');
   pumpAssistantStream(data.streamId);
 }
 
 function resetAssistantStream(data = {}) {
   const stream = assistantStreams.get(data.streamId);
   if (!stream) return;
-  stream.buffer = '';
-  stream.rendered = '';
-  stream.finalText = '';
+  stream.text = '';
   stream.bubble.textContent = '';
 }
 
@@ -1642,10 +1626,7 @@ function endAssistantStream(data = {}) {
     stream.wrap.dataset.assistantMessageId = stream.messageId;
     streamedAssistantMessageIds.add(stream.messageId);
   }
-  stream.finalText = String(data.text || stream.rendered + stream.buffer);
-  if (!stream.buffer && stream.finalText !== stream.rendered) {
-    stream.buffer = stream.finalText.slice(stream.rendered.length);
-  }
+  if (typeof data.text === 'string') stream.text = data.text;
   stream.ended = true;
   pumpAssistantStream(data.streamId);
 }
@@ -2840,7 +2821,15 @@ function collapseDesignIntakeCommentary(intake) {
     `.intake-commentary-message[data-assistant-context-key="intake:${CSS.escape(intake.id)}"]`,
   )];
   for (const phase of ['Analysis', 'Preparation']) {
-    const rows = commentary.filter(row => row.dataset.intakeCommentaryPhase === phase);
+    const allRows = commentary.filter(row => row.dataset.intakeCommentaryPhase === phase);
+    const seen = new Set();
+    const rows = allRows.filter(row => {
+      const text = row.querySelector('.bubble')?.textContent?.trim() || '';
+      if (!text || seen.has(text)) return false;
+      seen.add(text);
+      return true;
+    });
+    allRows.filter(row => !rows.includes(row)).forEach(row => row.remove());
     if (!rows.length) continue;
     const section = document.createElement('details');
     section.className = 'intake-commentary-history';
@@ -3072,7 +3061,11 @@ function designReviewMarkup(review) {
 function renderDesignIntakeWorkflow(intake) {
   const messages = document.getElementById('chat-msgs');
   removeAssistantActivity();
-  messages.querySelectorAll(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`).forEach(element => element.remove());
+  const workflowSelector = `[data-design-intake-workflow="${CSS.escape(intake.id)}"]`;
+  const existingWorkflow = messages.querySelector(workflowSelector);
+  messages.querySelectorAll(workflowSelector).forEach(element => {
+    if (element !== existingWorkflow) element.remove();
+  });
   renderDesignIntakeQuestion(intake);
   const activeSummaryStream = messages.querySelector(`[data-design-intake-analysis][data-assistant-context-key="intake:${CSS.escape(intake.id)}"][data-stream-complete="false"]`);
   const summaryStreamIsRunning = activeSummaryStream
@@ -3095,21 +3088,21 @@ function renderDesignIntakeWorkflow(intake) {
     awaiting_answers: ['Requirement decisions needed', 'Review every question, then submit all answers together.'],
     awaiting_layer_selection: ['Choose testing layers', 'Review the recommendations, then choose which runnable layer to generate.'],
     generating_cases: ['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts.'],
-    waiting_for_confirmation: ['Test proposal ready', 'Review, approve, or modify the proposed cases. Sandbox validation has not started.'],
-    environment_blocked: ['Application alignment blocked', 'The documented requirements do not currently match the configured application environment.'],
-    preflighting: ['Compiling browser steps', preflight?.activity?.message || 'AEGIS is checking selectors and assertions. No application tests run until certification.'],
-    preparation_complete: ['Browser steps ready', 'The steps are structurally validated. The application will run once after you approve certification.'],
-    preflight_blocked: ['Sandbox preflight needs review', preflight?.activity?.message || 'A proposed test could not be verified without hiding a real issue.'],
-    validation_complete: ['Validation complete', 'Review selector corrections and possible defects before creating the test plan.'],
-    reviewing_cases: ['Review preflighted coverage', preflight?.status === 'passed'
-      ? 'Every selected case passed the reset-sandbox preflight. Review the evidence before final certification.'
-      : 'AEGIS is preparing executable evidence for the proposed cases.'],
-    preparing_plan: ['Preparing browser steps', certification?.activity?.message || 'AEGIS is validating every selected case before execution.'],
-    certifying: ['Certifying the proposed tests', certification?.activity?.message || 'AEGIS is running the approved tests in the background.'],
+    waiting_for_confirmation: ['Test proposal ready', 'Review the cases and approve the ones you want. Nothing runs until you approve.'],
+    environment_blocked: ['Application page needs attention', 'The documented behavior does not match what is currently available in the application.'],
+    preflighting: ['Preparing and checking tests', preflight?.activity?.message || 'I’m matching each browser action to the page and checking that every case has a clear expected result.'],
+    preparation_complete: ['Tests ready to run', 'The browser steps are ready. I’m starting the application checks automatically now.'],
+    preflight_blocked: ['Some cases need attention', preflight?.activity?.message || 'Review the case shown below. Cases that passed are still saved.'],
+    validation_complete: ['Application check complete', 'Review any selector changes or possible product issues before creating the Test Design.'],
+    reviewing_cases: ['Review checked cases', preflight?.status === 'passed'
+      ? 'Every selected case passed a clean-start application check. The final approval runs them again before saving the design.'
+      : 'I’m preparing the browser actions and expected results for the approved cases.'],
+    preparing_plan: ['Preparing tests', certification?.activity?.message || 'I’m checking that each approved case has usable browser actions and expected results.'],
+    certifying: ['Running approved tests', certification?.activity?.message || 'I’m running the approved cases in the application and checking their expected results.'],
     awaiting_repair_review: ['Automation repair needs review', certification?.activity?.message || 'Review the exact step change before certification continues.'],
     certification_blocked: ['Certification needs QA review', certification?.activity?.message || 'A test could not be safely repaired or verified.'],
-    converting: ['Creating Test Design', 'All browser steps are valid. The ready plan and private sources are being committed.'],
-    converted: ['Test Design ready', 'Certification passed in the application. The approved cases and plan are saved, and you can review or run the plan again.'],
+    converting: ['Saving Test Design', 'The approved tests passed. I’m saving the Test Design and starting its application run.'],
+    converted: ['Test Design ready', 'The approved tests have run in the application. Open Run to review their results; promotion is optional.'],
     superseded: ['Intake closed', 'A newer intake or unrelated conversation replaced this draft.'],
     failed: ['Analysis paused', analysis.error || 'AEGIS could not safely complete grounded analysis. Your sources remain available.'],
     stale: ['Analysis needs refresh', analysis.error || 'Analyze the retained sources again before continuing.'],
@@ -3180,31 +3173,25 @@ function renderDesignIntakeWorkflow(intake) {
       </article>`).join('')}
     </div>`;
   }).join('');
-  const strategyLayers = [
-    ['UI', 'UI testing'],
-    ['API', 'API testing'],
-    ['DATA_VALIDATION', 'Data validation'],
-    ['PERFORMANCE', 'Performance testing'],
-  ];
-  const strategyRecommendations = new Map((testStrategy.recommendations || []).map(item => [item.type, item]));
+  const strategyLayers = (testStrategy.recommendations || [])
+    .filter(item => item?.type && Array.isArray(item.evidenceIds) && item.evidenceIds.length && item.reason)
+    .map(item => [item.type, item.label || item.type, item]);
   const selectedLayers = new Set(testStrategy.selectedLayers || ['UI']);
   const strategyLocked = ['converted', 'superseded', 'preparing_plan', 'certifying', 'awaiting_repair_review', 'converting'].includes(status);
   const proposalStrategyMarkup = `<section class="intake-test-strategy" data-design-intake-strategy="${esc(intake.id)}" aria-label="Testing layers">
-    <header><strong>Testing layers</strong><span>Recommendations are evidence-based. Only UI cases can run in this Test Design today.</span></header>
-    <div class="intake-test-strategy-options">${strategyLayers.map(([type, label]) => {
-      const item = strategyRecommendations.get(type);
+    <header><strong>Recommended testing layers</strong><span>Only layers supported by your requirements or observed application behavior are shown. UI cases are the only layer runnable in this Test Design today.</span></header>
+    ${strategyLayers.length ? `<div class="intake-test-strategy-options">${strategyLayers.map(([type, label, item]) => {
       const available = type === 'UI';
-      const details = item
-        ? `<small>${esc(item.reason)}</small><small>Confidence: ${esc(item.confidence || 'medium')} · ${esc(item.evidenceTier || 'explicit_requirement').replace(/_/g, ' ')}</small><small>Evidence: ${item.evidenceIds.map(esc).join(', ')}</small>`
-        : '<small>No direct evidence currently supports this layer.</small>';
+      const explanation = testingScopeExplanation(item, intake);
+      const details = `<p>${esc(explanation.reason)}</p>${explanation.basis ? `<p>${esc(explanation.basis)}</p>` : ''}`;
       return `<label class="intake-test-strategy-option ${available ? 'available' : 'deferred'}">
         <input type="checkbox" role="switch" data-intake-test-layer="${type}" ${selectedLayers.has(type) ? 'checked' : ''} ${strategyLocked ? 'disabled' : ''} aria-label="${esc(label)}">
-        <span><strong>${esc(label)}${item ? ' · Recommended' : ''}${item && !available ? ' · Not yet runnable' : ''}</strong>
-          <details><summary>Reason and evidence</summary>${details}</details>
+        <span><strong>${esc(label)} · Recommended${!available ? ' · Not yet runnable' : ''}</strong>
+          <details><summary>Why this fits</summary>${details}</details>
           ${!available ? '<small class="strategy-prerequisites">Selecting this layer records your preference only; it adds no cases and will not be executed.</small>' : ''}
         </span>
       </label>`;
-    }).join('')}</div><small data-intake-strategy-status aria-live="polite">${testStrategy.updatedAt ? 'Saved with this design.' : ''}</small>
+    }).join('')}</div>` : '<p class="intake-test-strategy-empty">There is not enough evidence to recommend a testing layer yet.</p>'}<small data-intake-strategy-status aria-live="polite">${testStrategy.updatedAt ? 'Saved with this design.' : ''}</small>
   </section>`;
   const activePreflightIssue = preflightIssues[0] || null;
   const preflightIssueCards = (activePreflightIssue ? [activePreflightIssue] : []).map(issue => {
@@ -3212,18 +3199,17 @@ function renderDesignIntakeWorkflow(intake) {
     const environmentDecision = issue.type === 'environment_error';
     const preparationDecision = issue.type === 'preparation_error';
     const selectorDecision = ['selector_issue', 'automation_unresolved'].includes(issue.type);
-    const autoFixAvailable = selectorDecision
-      && issue.availableActions?.includes('auto_fix')
-      && issue.recoveryAuthority === 'automatic';
+    const issueMessage = preparationDecision || selectorDecision
+      ? 'I could not match one of this case’s steps to a usable control or expected result, so I stopped before treating it as an application failure. Edit this case or exclude it; other prepared cases are kept.'
+      : issue.error || 'This test case needs QA review.';
     return `<article class="intake-preflight-issue" data-preflight-case-issue="${esc(issue.caseId)}">
       <header><span>${esc(issue.type.replace(/_/g, ' '))}</span><strong>${esc(issue.caseTitle || issue.caseId)}</strong></header>
-      <p>${esc(issue.error || 'This test case needs QA review.')}</p>
+      <p>${esc(issueMessage)}</p>
       <details><summary>Review evidence</summary><p>Failed step: ${esc(stepLabel(issue.failedStep))}</p><pre>${esc(JSON.stringify(issue.evidence || {}, null, 2))}</pre></details>
       <footer>
         ${environmentDecision ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Retry after environment fix</button>` : ''}
-        ${preparationDecision ? `<button class="btn primary compact" data-ui-action="edit-blocked-design-intake">Edit test case</button><button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>` : ''}
-        ${selectorDecision ? `${autoFixAvailable ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Auto-fix selector</button>` : ''}<button class="btn ${autoFixAvailable ? 'ghost' : 'primary'} compact" data-ui-action="edit-blocked-design-intake">Edit test case</button><button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>` : ''}
-        ${!manualDecision && !environmentDecision && !preparationDecision && !selectorDecision ? '<span class="preflight-review-required">Automatic recovery finished. Review the evidence before deciding how to proceed.</span>' : ''}
+        ${preparationDecision || selectorDecision ? `<button class="btn primary compact" data-ui-action="edit-blocked-design-intake">Edit test case</button><button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>` : ''}
+        ${!manualDecision && !environmentDecision && !preparationDecision && !selectorDecision ? '<span class="preflight-review-required">No safe automatic change was available. Review the case details before deciding what to do.</span>' : ''}
         ${manualDecision ? `<details class="intake-manual-decision"><summary>Review manually</summary><div>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="keep">Keep and retry later</button>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>
@@ -3252,7 +3238,7 @@ function renderDesignIntakeWorkflow(intake) {
         </article>`).join('')}</section>
         <footer><button class="btn primary compact" data-ui-action="recheck-design-intake-environment">Recheck application</button></footer>`
     : status === 'preflight_blocked'
-      ? `<header><span>Targeted preflight review</span><strong>Case 1 of ${preflightIssues.length || 1} needing attention</strong><p>Resolve this case to continue to the next. Passed cases and prepared steps are preserved.</p></header>
+      ? `<header><span>Case review</span><strong>Case 1 of ${preflightIssues.length || 1} needing attention</strong><p>Choose what to do with this case. Cases that passed and their prepared steps are kept.</p></header>
         <section class="intake-preflight-issues">${preflightIssueCards || `<article class="intake-preflight-issue"><p>${esc(preflightIssue?.error || statusCopy[1])}</p></article>`}</section>
         <footer>${preflightIssue?.type === 'environment_error' && !preflightIssue?.caseId ? '<button class="btn primary compact" data-ui-action="recheck-design-intake-environment">Recheck application</button>' : ''}</footer>`
     : status === 'certification_blocked'
@@ -3267,7 +3253,7 @@ function renderDesignIntakeWorkflow(intake) {
     : status === 'awaiting_layer_selection'
       ? `<header><span>Testing scope</span><strong>Choose what to generate</strong><p>Only selected UI testing can generate cases and run today. Other selected layers are saved as recommendations, but will not create or execute cases.</p></header>
         ${proposalStrategyMarkup}
-        <footer><button class="btn primary compact" data-ui-action="generate-design-intake-cases" ${selectedLayers.has('UI') ? '' : 'disabled'}>Generate UI cases</button></footer>`
+        <footer><button class="btn primary compact" data-ui-action="generate-design-intake-cases" ${selectedLayers.has('UI') && strategyLayers.some(([type]) => type === 'UI') ? '' : 'disabled'}>Generate UI cases</button></footer>`
     : ['waiting_for_confirmation', 'reviewing_cases'].includes(status)
       ? `<header><span>Test proposal</span><strong>${cases.length} cases proposed</strong><p>${status === 'reviewing_cases' ? 'Update these fields directly or describe the change in chat. Nothing will run until you approve the selection.' : 'Edit the proposed coverage directly, exclude cases with their checkboxes, or use Modify for conversational changes.'}</p></header>
         <section class="intake-proposal-counts">${['critical', 'high', 'medium', 'low'].map(risk => `<div><span>${risk[0].toUpperCase() + risk.slice(1)}</span><strong>${cases.filter(testCase => testCase.priority === risk).length}</strong></div>`).join('')}</section>
@@ -3287,7 +3273,7 @@ function renderDesignIntakeWorkflow(intake) {
           const passed = (preflight?.caseResults || []).filter(result => result.status === 'passed').length;
           const corrections = preflight?.selectorCorrections || [];
           const defects = preflight?.excludedDefects || [];
-          return `<header><span>Validation complete</span><strong>Sandbox validation finished</strong><p>The automation loop corrected selectors only. Possible application defects remain visible and are excluded from this plan.</p></header>
+          return `<header><span>Application check complete</span><strong>Here’s what passed and what needs review</strong><p>Passed cases are ready. Any listed correction changes test automation only; possible application issues remain visible for your decision.</p></header>
             <section class="intake-validation-counts">
               <div><span>Passed</span><strong>${passed} cases</strong></div>
               <div><span>Auto-corrected</span><strong>${corrections.length} selector issue${corrections.length === 1 ? '' : 's'}</strong></div>
@@ -3300,21 +3286,52 @@ function renderDesignIntakeWorkflow(intake) {
               <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(item.caseId)}" data-decision="known_defect" ${item.decision === 'known_defect' ? 'disabled' : ''}>${item.decision === 'known_defect' ? 'Known defect' : 'Mark as known defect'}</button>
             </div></li>`).join('')}</ul><p>Kept cases remain in the real execution plan. Excluded and known-defect cases stay in the intake audit.</p></section>` : ''}
             <footer>
-              <button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Create test plan (${selected.size})</button>
+              <button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Approve &amp; create (${selected.size})</button>
               ${corrections.length ? '<button class="btn ghost compact" data-ui-action="review-intake-validation-detail" data-detail="corrections">Review corrections</button>' : ''}
               ${defects.length ? '<button class="btn ghost compact" data-ui-action="review-intake-validation-detail" data-detail="defects">Review defect</button>' : ''}
             </footer>`;
         })()
     : status === 'preparation_complete'
-      ? `<header><span>Steps ready</span><strong>${preflight?.preparedPlans?.length || 0} cases compiled</strong><p>Browser steps and assertions passed structural checks. No application tests have run yet. Approve certification to run the selected suite once; successful creation opens the Test Design at Plan.</p></header>
-        <footer><button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Certify &amp; create (${selected.size})</button></footer>`
+      ? (() => {
+          const handoffFailed = [...(intake.conversation || [])].reverse().some(message =>
+            message.structured?.kind === 'automatic_certification_handoff_error'
+          );
+          return `<header><span>${handoffFailed ? 'Automatic checks need a retry' : 'Starting automatically'}</span><strong>${preflight?.preparedPlans?.length || 0} cases are ready</strong><p>${handoffFailed
+            ? 'The browser steps are ready, but the application checks could not start. Retry them here; you do not need to re-approve the cases.'
+            : 'The approved browser steps are ready. I’m checking them in the application now, then I’ll create the Test Design and start its run automatically.'}</p></header>
+            ${handoffFailed ? `<footer><button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Retry application checks (${selected.size})</button></footer>` : ''}`;
+        })()
     : (() => {
       const activity = preflight?.activity || certification?.activity || intake.transientActivity || {};
-      const progress = (preflight || certification) && (preflight?.totalCases || certification?.totalCases)
-        ? `${preflight?.completedCases || certification?.completedCases || 0} of ${preflight?.totalCases || certification?.totalCases || 0}`
+      const preparationProgress = preflight?.preparationProgress;
+      const isPreparing = ['queued', 'preparing'].includes(preflight?.status)
+        || status === 'preflighting' && ['preparing_steps', 'preparing_preflight'].includes(preflight?.activity?.phase);
+      const progressCurrent = isPreparing
+        ? preparationProgress?.completedPreparations ?? preparationProgress?.completedCases ?? preflight?.completedCases ?? 0
+        : preflight?.completedCases ?? certification?.completedCases ?? 0;
+      const progressTotal = isPreparing
+        ? preparationProgress?.totalCases ?? preflight?.totalCases ?? selected.size
+        : preflight?.totalCases ?? certification?.totalCases ?? 0;
+      const progress = progressTotal > 0
+        ? `${Math.min(progressCurrent, progressTotal)} of ${progressTotal}`
         : '';
       return `<span class="assistant-activity-label">${esc(activity.label || statusCopy[0])}</span>${progress ? `<small>${esc(progress)}</small>` : ''}`;
     })();
+  if (existingWorkflow?.isConnected) {
+    const caseList = existingWorkflow.querySelector('[data-intake-case-review-scroll]');
+    const caseListScrollTop = caseList?.scrollTop || 0;
+    existingWorkflow.className = card.className;
+    if (card.id) existingWorkflow.id = card.id;
+    else existingWorkflow.removeAttribute('id');
+    if (card.hasAttribute('role')) existingWorkflow.setAttribute('role', card.getAttribute('role'));
+    else existingWorkflow.removeAttribute('role');
+    if (card.hasAttribute('aria-live')) existingWorkflow.setAttribute('aria-live', card.getAttribute('aria-live'));
+    else existingWorkflow.removeAttribute('aria-live');
+    existingWorkflow.innerHTML = card.innerHTML;
+    const nextCaseList = existingWorkflow.querySelector('[data-intake-case-review-scroll]');
+    if (nextCaseList) nextCaseList.scrollTop = caseListScrollTop;
+    return existingWorkflow;
+  }
   messages.appendChild(card);
   return card;
 }
@@ -3322,7 +3339,7 @@ function renderDesignIntakeWorkflow(intake) {
 function upgradeStreamedIntakeSummary(existing, message, intake) {
   const streamId = existing.dataset.assistantStreamId;
   const stream = streamId ? assistantStreams.get(streamId) : null;
-  if (stream?.raf) window.clearTimeout(stream.raf);
+  if (stream?.raf) window.cancelAnimationFrame(stream.raf);
   if (streamId) assistantStreams.delete(streamId);
 
   existing.className = 'intake-analysis-message';
@@ -3635,6 +3652,15 @@ uiTesting = initUiTesting({
   onNavigate: switchWorkspaceTab,
   onSessionConversation: showFeatureSessionConversation,
   onDesignIntake: (intake, options = {}) => {
+    if (options.workflowOnly) {
+      if (activeDesignIntake?.id === intake?.id) activeDesignIntake = intake;
+      if (activeDesignIntake?.id === intake?.id) renderDesignIntakeWorkflow(intake);
+      return;
+    }
+    if (options.activityOnly) {
+      if (activeDesignIntake?.id === intake?.id) activeDesignIntake = intake;
+      return;
+    }
     showDesignIntakeConversation(intake, {
       announce: !!options.creation,
       passive: !!options.passive,
@@ -3757,8 +3783,8 @@ document.getElementById('chat-msgs')?.addEventListener('change', event => {
   const approval = workflow?.querySelector('[data-ui-action="approve-design-intake"]');
   if (approval && !workflow.classList.contains('dirty')) {
     approval.disabled = selectedCount === 0 || !selectedPassed;
-    approval.title = selectedPassed ? 'Run the final certification sweep' : 'Save the selection and rerun sandbox preflight';
-    approval.textContent = `Approve & certify (${selectedCount})`;
+    approval.title = selectedPassed ? 'Run final application checks' : 'Save the selection and repeat the clean-start check';
+    approval.textContent = `Approve & create (${selectedCount})`;
   }
 });
 

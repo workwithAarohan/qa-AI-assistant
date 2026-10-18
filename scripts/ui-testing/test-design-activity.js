@@ -111,15 +111,16 @@ function preparationActivity(scope, owner) {
   const analysis = owner?.analysis || {};
   const sourceTotal = sourceCount(owner);
   const failed = analysis.status === 'failed' || owner?.status === 'failed';
-  const running = owner?.status === 'analyzing' && !analysis.id;
+  const running = owner?.status === 'analyzing'
+    && (!analysis.id || analysis.status === 'analyzing');
   const completed = !!analysis.id && !['not_started', 'analyzing', 'failed', 'stale'].includes(String(analysis.status));
   const status = failed ? 'failed' : completed ? 'completed' : running ? 'running' : 'waiting';
   const summary = failed
-    ? 'The supplied context could not be analyzed safely.'
+    ? 'I could not confidently read the supplied files, so I stopped before creating test cases.'
     : completed
-      ? `Collected ${sourceTotal} source${sourceTotal === 1 ? '' : 's'} and structured the feature context.`
+      ? `I read ${sourceTotal} source${sourceTotal === 1 ? '' : 's'} and pulled out the feature behavior and test data.`
       : running
-        ? 'Collecting requirements and supporting project context before analysis.'
+        ? 'I’m reading the requirements and test data to understand what the feature should do.'
         : 'Waiting for feature context or supporting files.';
   return makeActivity(scope, {
     type: 'preparation',
@@ -154,13 +155,13 @@ function browserActivity(scope, owner, { session = false } = {}) {
     ? `Inspecting ${routes.length || 'the documented'} application route${routes.length === 1 ? '' : 's'}.`
     : status === 'completed'
       ? reconnaissance.browserContextAvailable === false
-        ? 'Browser context was unavailable; document evidence was retained.'
-        : `Inspected ${inspected} relevant route${inspected === 1 ? '' : 's'} and captured current controls.`
+        ? 'I could not open the application page, so I’m using the documents and will call out where that limits confidence.'
+        : `I opened ${inspected} relevant application page${inspected === 1 ? '' : 's'} and checked which controls are actually available.`
       : status === 'failed'
         ? 'The documented application context could not be inspected safely.'
         : status === 'skipped'
-          ? 'Browser reconnaissance evidence is unavailable for this restored design.'
-          : 'Browser context inspection will start after source preparation.';
+          ? 'The application pages were not inspected for this saved design.'
+          : 'After reading the files, I’ll open the documented pages and check their current controls.';
   return makeActivity(scope, {
     type: 'browser_context',
     status,
@@ -194,14 +195,14 @@ function gapActivity(scope, owner) {
   const status = failed ? 'failed' : waiting ? 'waiting' : completed ? 'completed'
     : owner?.status === 'analyzing' ? 'running' : 'pending';
   const summary = waiting
-    ? `${unresolved.length || gaps.length} requirement decision${(unresolved.length || gaps.length) === 1 ? '' : 's'} need QA input.`
+    ? `${unresolved.length || gaps.length} detail${(unresolved.length || gaps.length) === 1 ? '' : 's'} need your answer before I can write reliable checks.`
     : completed
       ? gaps.length
         ? `${gaps.length} requirement gap${gaps.length === 1 ? '' : 's'} resolved or bounded.`
-        : 'No blocking requirement gaps were found.'
+        : 'The requirements are clear enough to propose test cases.'
       : failed
-        ? 'Requirement gaps could not be validated.'
-        : status === 'running' ? 'Checking confirmed requirements for ambiguity.' : 'Gap analysis is pending.';
+        ? 'I could not determine whether any requirement details are missing.'
+        : status === 'running' ? 'I’m checking whether the requirements leave any user-visible behavior unclear.' : 'I’ll check for missing behavior details after reading the sources.';
   return makeActivity(scope, {
     type: 'gap_analysis',
     status,
@@ -225,12 +226,14 @@ function gapActivity(scope, owner) {
 function strategyActivity(scope, owner, cases) {
   const analysis = owner?.analysis || {};
   const hasStrategy = (analysis.coverageIntent || []).length > 0 || cases.length > 0;
+  const strategyReady = ['awaiting_layer_selection', 'generating_cases', 'waiting_for_confirmation', 'reviewing_cases', 'preflighting', 'preparation_complete', 'validation_complete', 'preparing_plan', 'certifying', 'converting', 'converted'].includes(owner?.status)
+    || analysis.status === 'ready';
   const running = owner?.status === 'generating_cases' && !cases.length;
-  const status = hasStrategy ? 'completed' : running ? 'running' : 'pending';
+  const status = strategyReady && hasStrategy ? 'completed' : running ? 'running' : 'pending';
   const coverage = analysis.coverageIntent || [];
   const summary = hasStrategy
-    ? `Defined coverage from ${coverage.length || cases.length} confirmed behavior${(coverage.length || cases.length) === 1 ? '' : 's'}.`
-    : running ? 'Mapping confirmed requirements to executable coverage.' : 'Test strategy is pending requirement analysis.';
+    ? `I mapped ${coverage.length || cases.length} confirmed behavior${(coverage.length || cases.length) === 1 ? '' : 's'} to specific user actions and outcomes.`
+    : running ? 'I’m turning the confirmed requirements into distinct user flows to test.' : 'I’ll map the confirmed behavior to test cases next.';
   return makeActivity(scope, {
     type: 'test_strategy',
     status,
@@ -247,7 +250,9 @@ function strategyActivity(scope, owner, cases) {
 
 function generationActivity(scope, owner, cases) {
   const running = owner?.status === 'generating_cases';
-  const completed = cases.length > 0;
+  const completed = cases.length > 0
+    && owner?.status !== 'generating_cases'
+    && owner?.analysis?.status === 'ready';
   const failed = owner?.analysis?.status === 'failed';
   const status = failed ? 'failed' : completed ? 'completed' : running ? 'running' : 'pending';
   const riskCounts = cases.reduce((counts, testCase) => {
@@ -256,9 +261,9 @@ function generationActivity(scope, owner, cases) {
     return counts;
   }, {});
   const summary = completed
-    ? `Generated ${cases.length} grounded candidate test case${cases.length === 1 ? '' : 's'}.`
-    : running ? 'Generating risk-ranked test cases from confirmed evidence.'
-      : failed ? 'Test-case generation did not produce a valid proposal.' : 'Test-case generation is pending.';
+    ? `I drafted ${cases.length} test case${cases.length === 1 ? '' : 's'} from the confirmed user flows.`
+    : running ? 'I’m drafting cases for the confirmed actions, including their expected results.'
+      : failed ? 'I could not create a usable test proposal from the available information.' : 'I’ll draft the test cases after the requirements are confirmed.';
   return makeActivity(scope, {
     type: 'test_generation',
     status,
@@ -273,19 +278,22 @@ function generationActivity(scope, owner, cases) {
 
 function testDesignReviewActivity(scope, owner) {
   const review = owner?.analysis?.testDesignReview || null;
-  const running = owner?.status === 'generating_cases' && review?.status !== 'completed';
+  const generationComplete = owner?.analysis?.status === 'ready'
+    && owner?.status !== 'generating_cases'
+    && proposalCases(owner).length > 0;
+  const running = review?.status === 'running';
   const status = review?.status === 'completed'
     ? 'completed'
-    : ['failed', 'unavailable', 'stale'].includes(review?.status) && review?.scopeHash
+    : generationComplete && ['failed', 'unavailable', 'stale'].includes(review?.status) && review?.scopeHash
       ? 'skipped'
       : running ? 'running' : 'pending';
   const summary = status === 'completed'
     ? `Reviewed ${review.findings?.length || 0} advisory coverage finding${review.findings?.length === 1 ? '' : 's'}.`
     : status === 'skipped'
-      ? 'The advisory local-model review is unavailable; the generated proposal remains valid.'
+      ? 'The optional review of coverage and overlap was unavailable; the generated proposal remains available for your review.'
       : status === 'running'
-        ? 'Reviewing the behavioral strength, gaps, and overlap in the proposed coverage.'
-        : 'Design Review begins after test-case generation.';
+        ? 'Checking whether the proposed cases cover the important behavior without unnecessary duplication.'
+        : 'After case generation, this optional review checks coverage and overlap. It does not run tests or change the cases.';
   return makeActivity(scope, {
     type: 'test_design_review',
     status,
@@ -303,7 +311,7 @@ function testDesignReviewActivity(scope, owner) {
 }
 
 function proposalReviewActivity(scope, owner, cases) {
-  const approved = owner?.analysis?.proposalStatus === 'approved'
+  const approved = ['approved', 'confirmed'].includes(owner?.analysis?.proposalStatus)
     || !!owner?.preflight || !!owner?.certification || owner?.status === 'converted';
   const waiting = cases.length > 0 && ['waiting_for_confirmation', 'reviewing_cases'].includes(owner?.status);
   const status = approved ? 'completed' : waiting ? 'waiting' : 'pending';
@@ -343,23 +351,29 @@ function casePreparationActivity(scope, owner, selected) {
       && ['preparation_error', 'selector_issue', 'automation_unresolved'].includes(issue.type))
     : relevant.filter(record => record.compilation?.status === 'failed');
   const preparationProgress = preflight?.preparationProgress;
+  const total = preparationProgress?.totalCases || preflight?.totalCases || selected.length;
+  const storedProcessed = preparationProgress?.completedPreparations
+    ?? preparationProgress?.completedCases
+    ?? compiled;
+  const processed = ['prepared', 'passed', 'needs_review'].includes(preflight?.status)
+    ? Math.max(storedProcessed, total)
+    : storedProcessed;
   const running = !!preflight && (
     ['queued', 'preparing'].includes(preflight.status)
-    || Number(preparationProgress?.completedPreparations || 0) < Number(preparationProgress?.totalCases || 0)
+    || preflight.status === 'running' && processed < total
   ) || owner?.status === 'preflighting' && preflight?.activity?.phase === 'preparing_preflight';
   const completed = !running && (
-    (!!preflight && Number(preparationProgress?.completedPreparations || 0) >= Number(preparationProgress?.totalCases || 0)
+    (!!preflight && processed >= total
       && ['running', 'prepared', 'passed', 'needs_review', 'blocked'].includes(preflight.status))
     || (!!owner?.certification && relevant.length > 0 && compiled === relevant.length)
   );
   const failed = compilationFailures.length > 0 && !running;
   const status = failed ? 'failed' : completed ? 'completed' : running ? 'running' : 'pending';
-  const total = preflight?.preparationProgress?.totalCases || preflight?.totalCases || selected.length;
   const summary = failed
-    ? `${compilationFailures.length} case${compilationFailures.length === 1 ? '' : 's'} could not be compiled into valid browser steps.`
-    : completed ? `${compiled} of ${total} selected case${total === 1 ? '' : 's'} have structurally validated browser steps.`
-      : running ? `Compiling ${total} selected case${total === 1 ? '' : 's'} into validated browser steps.`
-        : 'Case preparation starts after proposal approval.';
+    ? `${compilationFailures.length} case${compilationFailures.length === 1 ? '' : 's'} need attention because I couldn’t match every step to a control on the page. The other prepared cases are kept.`
+    : completed ? `I prepared browser actions and expected-result checks for ${compiled} of ${total} selected case${total === 1 ? '' : 's'}.`
+      : running ? `I’m matching each selected case’s actions and expected results to controls on the application page (${processed} of ${total}).`
+        : 'After you approve the cases, I’ll prepare the browser actions and checks for each one.';
   return makeActivity(scope, {
     type: 'case_preparation',
     status,
@@ -372,7 +386,7 @@ function casePreparationActivity(scope, owner, selected) {
     completedAt: completed ? preflight?.updatedAt || owner?.updatedAt : null,
     updatedAt: preflight?.activity?.at || preflight?.updatedAt || owner?.updatedAt,
     progress: {
-      current: preflight?.preparationProgress?.completedCases ?? compiled,
+      current: processed,
       total,
     },
     evidence: {
@@ -406,26 +420,26 @@ function preflightActivity(scope, owner, selected) {
     .map(result => String(result.caseId))).size;
   const total = preflight?.executionProgress?.totalCases || preflight?.totalCases || selected.length;
   const summary = status === 'running'
-    ? preflight?.mode === 'compile_only'
-      ? `Compiling and validating browser steps for ${total} case${total === 1 ? '' : 's'}; no application tests are running yet.`
-      : `Running reset-sandbox validation for ${total} case${total === 1 ? '' : 's'}.`
+      ? preflight?.mode === 'compile_only'
+        ? `I’m checking that the browser actions and expected results are valid for ${total} case${total === 1 ? '' : 's'}. No application tests have run yet.`
+        : `I’m checking ${total} case${total === 1 ? '' : 's'} against a clean starting state before final approval.`
     : status === 'completed'
       ? preflight?.mode === 'compile_only'
-        ? `${preflight.preparedPlans?.length || 0} case${(preflight.preparedPlans?.length || 0) === 1 ? '' : 's'} have structurally validated browser steps; application certification has not run yet.`
-        : `${passed} case${passed === 1 ? '' : 's'} passed sandbox validation.`
+        ? `The browser actions and expected-result checks are ready for ${preflight.preparedPlans?.length || 0} case${(preflight.preparedPlans?.length || 0) === 1 ? '' : 's'}. The application has not been tested yet.`
+        : `${passed} case${passed === 1 ? '' : 's'} passed the clean-start application check.`
       : status === 'waiting'
-        ? `${unresolved.length || 1} preflight issue${(unresolved.length || 1) === 1 ? '' : 's'} need QA review.`
-        : status === 'failed' ? 'The test environment could not complete preflight validation.'
-          : 'Preflight validation starts after browser steps are compiled.';
+        ? `${unresolved.length || 1} case${(unresolved.length || 1) === 1 ? '' : 's'} need a decision before final verification. Passed cases are kept.`
+        : status === 'failed' ? 'I could not check the cases because the application test environment was unavailable.'
+          : 'After I prepare the browser actions, I’ll check them against a clean application state.';
   return makeActivity(scope, {
     type: 'preflight_validation',
     status,
-    title: preflight?.mode === 'compile_only' ? 'Browser Step Validation' : 'Sandbox Preflight',
+    title: preflight?.mode === 'compile_only' ? 'Browser Step Check' : 'Clean-start Application Check',
     summary,
     commentary: status === 'running'
-      ? `${summary} Passed cases are preserved while each remaining case is checked.`
+      ? `${summary} I’ll keep completed cases while checking the rest.`
       : status === 'waiting'
-        ? `${summary} The workflow is paused for a decision, not stuck.`
+        ? `${summary} Choose an action on the case shown in chat to continue.`
         : summary,
     startedAt: preflight?.startedAt,
     completedAt: status === 'completed' ? preflight?.completedAt || preflight?.updatedAt : null,
@@ -452,7 +466,7 @@ function validationApprovalActivity(scope, owner, selected) {
   const status = completed ? 'completed' : waiting ? 'waiting' : 'pending';
   const summary = completed
     ? `${selected.length} validated case${selected.length === 1 ? '' : 's'} approved for certification.`
-    : waiting ? 'Browser steps are ready. Approve to run the application certification once.'
+    : waiting ? 'Select Approve & create to run the approved tests in the application and save the Test Design.'
       : 'Certification approval follows browser-step preparation.';
   return makeActivity(scope, {
     type: 'validation_approval',
@@ -481,10 +495,10 @@ function certificationActivity(scope, owner, selected) {
   const total = certification?.totalCases || selected.length;
   const current = certification?.completedCases || 0;
   const summary = status === 'running'
-    ? certification?.status === 'final_sweep'
-      ? `Running final verification for ${total} approved case${total === 1 ? '' : 's'}.`
-      : `Certifying ${total} approved case${total === 1 ? '' : 's'}.`
-    : status === 'completed' ? `${total} approved case${total === 1 ? '' : 's'} passed final certification.`
+      ? certification?.status === 'final_sweep'
+      ? `I’m running the final clean-state check for ${total} approved case${total === 1 ? '' : 's'}.`
+      : `I’m running ${total} approved case${total === 1 ? '' : 's'} in the application now.`
+    : status === 'completed' ? `All ${total} approved case${total === 1 ? '' : 's'} passed the final application check.`
       : status === 'waiting' ? 'An automation repair passed and requires QA approval.'
         : status === 'failed' ? 'Certification stopped with evidence that requires QA review.'
           : 'Certification starts after validation approval.';
@@ -518,11 +532,11 @@ function automaticExecutionActivity(scope, session, run) {
   const total = run?.total || run?.summary?.total || session?.finalIncludedCaseIds?.length || 0;
   const current = run?.completed ?? (TERMINAL_STATUSES.has(status) ? total : 0);
   const summary = status === 'running'
-    ? `The approved executable plan is running automatically (${current} of ${total} complete).`
-    : status === 'completed' ? 'The initial approved execution completed.'
-      : status === 'failed' ? 'The initial approved execution stopped and needs review.'
-      : applicable ? 'The initial approved execution is queued.' : scope.type === 'intake'
-        ? 'Certification already ran the approved cases. The created plan will not be run a second time automatically.'
+    ? `I’m running your approved tests in the application (${current} of ${total} complete).`
+    : status === 'completed' ? 'The automatic application run is complete. Open Run to see each result.'
+      : status === 'failed' ? 'The automatic application run stopped. Open Run to see what happened.'
+      : applicable ? 'Your approved tests are queued to run in the application.' : scope.type === 'intake'
+        ? 'The approved cases were checked during certification; a separate application run was not started.'
         : 'Run this plan when you are ready.';
   return makeActivity(scope, {
     type: 'automatic_execution',
@@ -688,6 +702,25 @@ export function projectTestDesignActivity({ intake = null, session = null, plan 
   activities.push(...recoveryActivities(scope, owner, activities));
   const bounded = activities.slice(0, TEST_DESIGN_ACTIVITY_LIMIT);
   const currentId = currentActivityId(bounded);
+  const recordedProcessStart = [
+    owner.certification?.startedAt,
+    owner.preflight?.startedAt,
+    owner.analysis?.startedAt,
+    owner.initialAutoRun?.claimedAt,
+    run?.startedAt,
+    ...activities
+      .filter(activity => ['running', 'completed', 'failed'].includes(activity.status))
+      .map(activity => activity.startedAt),
+  ].filter(Boolean).sort((left, right) => Date.parse(left) - Date.parse(right))[0] || null;
+  const timerStart = intake ? recordedProcessStart : (
+    owner.initialAutoRun?.claimedAt || run?.startedAt || recordedProcessStart
+  );
+  const processIsRunning = activities.some(activity => activity.status === 'running');
+  const timerStop = processIsRunning ? null : activities
+    .filter(activity => activity.status !== 'pending' && activity.updatedAt)
+    .map(activity => activity.updatedAt)
+    .sort()
+    .at(-1) || null;
   return {
     schemaVersion: TEST_DESIGN_ACTIVITY_SCHEMA_VERSION,
     entity: scope,
@@ -697,6 +730,7 @@ export function projectTestDesignActivity({ intake = null, session = null, plan 
     updatedAt: bounded.map(activity => activity.updatedAt).filter(Boolean).sort().at(-1) || owner.updatedAt || null,
     planId: plan?.id || session?.planId || null,
     runId: run?.id || session?.initialAutoRun?.runId || null,
+    processTimer: timerStart ? { startedAt: timerStart, stoppedAt: timerStop, running: processIsRunning } : null,
   };
 }
 
@@ -713,6 +747,7 @@ const EVENT_ACTIVITY_TYPES = Object.freeze({
   refining_cases: 'proposal_review',
   queued: 'case_preparation',
   preparing: 'case_preparation',
+  preparing_steps: 'case_preparation',
   preparing_preflight: 'case_preparation',
   prepared: 'case_preparation',
   preflighting: 'preflight_validation',
@@ -738,6 +773,31 @@ export function projectTestDesignActivityEvent({ intake = null, session = null, 
   const type = EVENT_ACTIVITY_TYPES[event.phase];
   const activity = timeline.activities.find(candidate => candidate.type === type);
   if (!activity) return timeline;
+  const completeBefore = {
+    checking_requirements: ['preparation', 'browser_context'],
+    generating_cases: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy'],
+    reviewing_test_design: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation'],
+    test_design_review_completed: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation'],
+    test_design_review_unavailable: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation'],
+    queued: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
+    preparing: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
+    preparing_steps: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
+    prepared: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
+    preflighting: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review', 'case_preparation'],
+    running: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review', 'case_preparation', 'preflight_validation', 'validation_approval'],
+    final_sweep: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review', 'case_preparation', 'preflight_validation', 'validation_approval'],
+    converting: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review', 'case_preparation', 'preflight_validation', 'validation_approval', 'certification'],
+    completed: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review', 'case_preparation', 'preflight_validation', 'validation_approval', 'certification'],
+  }[event.phase] || [];
+  const completedAt = event.at || timeline.updatedAt || null;
+  for (const priorType of completeBefore) {
+    const prior = timeline.activities.find(candidate => candidate.type === priorType);
+    if (!prior || prior.activityId === activity.activityId || ['failed', 'waiting', 'skipped'].includes(prior.status)) continue;
+    prior.status = 'completed';
+    prior.completedAt = prior.completedAt || completedAt;
+    prior.updatedAt = completedAt || prior.updatedAt;
+    prior.collapsedByDefault = true;
+  }
   const terminal = ['completed', 'prepared', 'preflight_passed', 'recovery_completed', 'test_design_review_completed', 'test_design_review_unavailable'].includes(event.phase);
   const waiting = ['preflight_blocked', 'preflight_needs_review', 'awaiting_repair_review'].includes(event.phase);
   const failed = event.phase === 'blocked';
@@ -747,8 +807,12 @@ export function projectTestDesignActivityEvent({ intake = null, session = null, 
   activity.summary = event.message || event.label || activity.summary;
   activity.updatedAt = event.at || timeline.updatedAt || null;
   activity.completedAt = terminal ? activity.updatedAt : null;
-  activity.progress = number(event.totalCases) > 0
-    ? { current: Math.min(number(event.completedCases), number(event.totalCases)), total: number(event.totalCases) }
+  const completed = type === 'case_preparation'
+    ? event.completedPreparations ?? event.preparationProgress?.completedPreparations ?? event.completedCases
+    : event.completedCases;
+  const total = event.totalCases || event.preparationProgress?.totalCases;
+  activity.progress = number(total) > 0
+    ? { current: Math.min(number(completed), number(total)), total: number(total) }
     : activity.progress;
   activity.requiresUser = waiting || failed;
   activity.collapsedByDefault = terminal;

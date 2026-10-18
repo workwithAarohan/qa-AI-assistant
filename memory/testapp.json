@@ -32,7 +32,7 @@
         "value": "http://localhost:4000/dashboard"
       }
     ],
-    "savedAt": "2026-07-29T21:28:19.694Z"
+    "savedAt": "2026-10-18T10:14:24.477Z"
   },
   "login__invalid_password": {
     "id": "invalid_password",
@@ -41,6 +41,8 @@
     "testCaseId": "login__invalid_password",
     "version": 1,
     "definitionHash": "a171bb4438bfd79ac1313d3d243ccbff05e5f2313bfaaa85095fc0e89278e253",
+    "groundingVersion": null,
+    "preparationContextHash": null,
     "steps": [
       {
         "action": "navigate",
@@ -65,7 +67,7 @@
         "selector": "#error"
       }
     ],
-    "savedAt": "2026-07-21T09:49:16.839Z"
+    "savedAt": "2026-10-18T10:14:27.011Z"
   },
   "dashboard__dashboard_loads": {
     "id": "dashboard_loads",
@@ -74,6 +76,8 @@
     "testCaseId": "dashboard__dashboard_loads",
     "version": 1,
     "definitionHash": "56042dcfddb01734057dc520f66270d44322a4714a2dea6752d8fe828b0ae25c",
+    "groundingVersion": null,
+    "preparationContextHash": null,
     "steps": [
       {
         "action": "navigate",
@@ -114,7 +118,7 @@
         "selector": "#welcome-msg"
       }
     ],
-    "savedAt": "2026-07-26T14:53:32.212Z"
+    "savedAt": "2026-10-18T10:16:35.750Z"
   },
   "dashboard__navigate_to_projects": {
     "id": "navigate_to_projects",
@@ -223,6 +227,8 @@
     "testCaseId": "navigation__logout_flow",
     "version": 1,
     "definitionHash": "ebf6dac2897e0c7dc986d6320ca6ee14735e2cda3c373117e1f145abcd05000a",
+    "groundingVersion": null,
+    "preparationContextHash": null,
     "steps": [
       {
         "action": "navigate",
@@ -265,7 +271,7 @@
         "selector": "#username"
       }
     ],
-    "savedAt": "2026-07-20T05:21:18.411Z"
+    "savedAt": "2026-10-18T10:14:33.205Z"
   },
   "profile__view_profile": {
     "id": "view_profile",
@@ -274,6 +280,8 @@
     "testCaseId": "profile__view_profile",
     "version": 1,
     "definitionHash": "ce64d48b03fbbeba1a860231f16fd5049f87944aeef8617340523ab01781bcf6",
+    "groundingVersion": null,
+    "preparationContextHash": null,
     "steps": [
       {
         "action": "navigate",
@@ -309,7 +317,7 @@
         "selector": "#profile-name"
       }
     ],
-    "savedAt": "2026-07-20T05:21:23.269Z"
+    "savedAt": "2026-10-18T10:14:36.851Z"
   },
   "profile__save_profile": {
     "id": "save_profile",
@@ -759,6 +767,8 @@
     "testCaseId": "login__empty_fields",
     "version": 1,
     "definitionHash": "61c56df07b0059b6c8213c1c626ff9d7a89d9e7ea325cb466a7028d8e37c1783",
+    "groundingVersion": null,
+    "preparationContextHash": null,
     "steps": [
       {
         "action": "navigate",
@@ -773,7 +783,7 @@
         "selector": "#error"
       }
     ],
-    "savedAt": "2026-07-25T15:55:28.720Z"
+    "savedAt": "2026-10-18T10:14:29.493Z"
   },
   "add_team_invitation_feature__stable_snake_case_id_1": {
     "id": "stable_snake_case_id_1",

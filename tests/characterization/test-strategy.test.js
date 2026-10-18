@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createUiTestRepository, normalizeDraftCase } from '../../scripts/ui-testing/repository.js';
 import { createFeatureSessionService } from '../../scripts/ui-testing/feature-session-service.js';
 import { captureRouteEvidence } from '../../scripts/ui-testing/browser-reconnaissance.js';
+import { testingScopeExplanation } from '../../public/assets/js/features/testing-scope-explanation.js';
 import {
   buildDeterministicTestStrategy,
   isMeasurablePerformanceTarget,
@@ -23,6 +24,66 @@ test('a UI-only feature recommends UI without padding unsupported layers', () =>
   assert.deepEqual(strategy.selectedLayers, ['UI']);
   assert.equal(strategy.needsPerformanceDecision, true);
   assert.equal(strategy.recommendations.some(item => item.type === 'PERFORMANCE'), false);
+});
+
+test('the intake renders only evidence-backed layer recommendations in a single column', () => {
+  const app = fs.readFileSync(new URL('../../public/assets/js/app.js', import.meta.url), 'utf8');
+  const styles = fs.readFileSync(new URL('../../public/assets/styles/app.css', import.meta.url), 'utf8');
+  const start = app.indexOf('const strategyLayers =');
+  const end = app.indexOf('const activePreflightIssue =', start);
+  const renderer = app.slice(start, end);
+
+  assert.match(renderer, /testStrategy\.recommendations\s*\|\|\s*\[\]/);
+  assert.match(renderer, /item\.evidenceIds\.length\s*&&\s*item\.reason/);
+  assert.doesNotMatch(renderer, /No direct evidence currently supports this layer/);
+  assert.match(renderer, /testingScopeExplanation\(item, intake\)/);
+  assert.doesNotMatch(renderer, /Evidence:\s*\$\{/);
+  assert.doesNotMatch(renderer, /Confidence:\s*\$\{/);
+  assert.doesNotMatch(app, /Approve automatic fix/);
+  assert.match(app, /Approve &amp; create/);
+  assert.match(app, /preparationProgress\?\.completedPreparations/);
+  assert.match(styles, /\.intake-test-strategy-options\{display:grid;grid-template-columns:minmax\(0,1fr\)/);
+});
+
+test('testing scope explains observed page controls without exposing internal evidence IDs', () => {
+  const recommendation = {
+    type: 'UI',
+    evidenceIds: ['browser:route:1', 'browser:element:1:1', 'browser:element:1:2'],
+  };
+  const intake = { reconnaissance: { browserEvidence: [
+    { id: 'browser:route:1', kind: 'route', text: 'http://localhost:4000/team loaded as "Team access".' },
+    { id: 'browser:element:1:1', kind: 'element', text: 'input #invite-email labelled "Work email".' },
+    { id: 'browser:element:1:2', kind: 'element', text: 'select #invite-role labelled "Role" with options Viewer, Editor, Admin.' },
+  ] } };
+  const explanation = testingScopeExplanation(recommendation, intake);
+  assert.match(explanation.reason, /Browser tests can check/);
+  assert.match(explanation.basis, /Team access/);
+  assert.match(explanation.basis, /Work email/);
+  assert.match(explanation.basis, /Role/);
+  assert.doesNotMatch(JSON.stringify(explanation), /browser:|#invite-/);
+});
+
+test('testing scope uses plain requirements language when browser evidence is unavailable', () => {
+  const explanation = testingScopeExplanation({ type: 'UI', evidenceIds: ['source:requirement:1'] }, {});
+  assert.match(explanation.basis, /requirements describe a page or form/i);
+  assert.doesNotMatch(JSON.stringify(explanation), /source:requirement:1/);
+});
+
+test('testing scope acknowledges an observed route without exposing its URL', () => {
+  const explanation = testingScopeExplanation({ type: 'UI', evidenceIds: ['browser:route:1'] }, {
+    reconnaissance: { browserEvidence: [{ id: 'browser:route:1', kind: 'route', text: 'http://localhost:4000/team loaded as "http://localhost:4000/team".' }] },
+  });
+  assert.match(explanation.basis, /opened the feature page/i);
+  assert.doesNotMatch(explanation.basis, /localhost|browser:/);
+});
+
+test('chat readability overrides increase the small testing-scope and composer text', () => {
+  const styles = fs.readFileSync(new URL('../../public/assets/styles/chat-readability.css', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../../public/index.html', import.meta.url), 'utf8');
+  assert.match(styles, /#assistant-panel \.intake-test-strategy-option details p,\s*#assistant-panel \.intake-preflight-issue p\s*\{[^}]*font-size: 13px/s);
+  assert.match(styles, /#assistant-panel \.intake-test-strategy > header span,/);
+  assert.match(styles, /#assistant-panel #chat-input\s*\{[^}]*font-size: 13px/s);
+  assert.match(html, /chat-readability\.css/);
 });
 
 test('observed same-origin API traffic recommends API and cites the request evidence', () => {

@@ -79,6 +79,7 @@ import {
 } from '../ui-testing/test-design-activity.js';
 import { createTestDesignCommentaryService } from '../ui-testing/test-design-commentary.js';
 import { createIntakePreflightService } from '../ui-testing/preflight-service.js';
+import { createPostApprovalAutoRunService } from '../ui-testing/post-approval-auto-run.js';
 import { createBrowserReconnaissanceService } from '../ui-testing/browser-reconnaissance.js';
 import { createTestEnvironmentAdapterRegistry } from '../applications/test-environment-adapters.js';
 import { createExecutionLeaseManager } from '../execution/execution-lease.js';
@@ -159,6 +160,7 @@ async function prepareIntakePlans({ appId, intake, selectedCases, context, runti
       strictGrounding: true,
       targetUrl: targetRoute,
       browserContext,
+      validationFeedback: runtime.validationFeedback || '',
     });
     preparedPlans[index] = { ...prepared, draftCaseId: testCase.id };
     completedCount += 1;
@@ -272,6 +274,8 @@ const certificationService = createIntakeCertificationService({
   getApplication: appId => getApp(appId),
   classifyFailure,
   onEvent: event => broadcastCertificationEvent(event),
+  onCompleted: ({ appId, session, plan }) => startApprovedDesignRun(appId, session, plan),
+  onCompletedError: ({ appId, session, plan, error }) => reportPostApprovalAutoRunFailure(appId, session, plan, error),
   executePlan: executeIntakePlan,
   repairPlan: repairIntakePlan,
 });
@@ -501,6 +505,15 @@ function testDesignIntakePayload(appId, intake, event = null) {
       ? projectTestDesignActivityEvent({ intake, event })
       : projectTestDesignActivity({ intake }),
   };
+}
+
+function sendDesignIntakeState(client, appId, intake, extra = {}) {
+  if (!intake) return;
+  send(client, 'design_intake_state', {
+    ...testDesignIntakePayload(appId, intake),
+    artifacts: uiTestRepository.listArtifacts(appId, intake.id),
+    ...extra,
+  });
 }
 
 function testDesignSessionPayload(appId, session, { plan = null, run = null } = {}) {
@@ -893,7 +906,7 @@ async function getPlan(scenario, app, ws = null, options = {}) {
   if (ws) send(ws, 'log', { text: 'Asking LLM to generate test steps...', level: 'info' });
 
   let plan = null;
-  let validationFeedback = '';
+  let validationFeedback = options.validationFeedback || '';
   for (let attempt = 0; attempt < 2; attempt++) {
     let batch;
     try {
@@ -1286,7 +1299,7 @@ async function launchApprovedTestDesignExecution({ appId, session, plan, runId, 
             preparationContextHash: item.preparationContextHash || null,
             steps: item.steps,
           };
-          browser = await launchChromium({ headless: false });
+          browser = await launchChromium({ headless: true });
           const { result, healCount, healMeta } = await executeScenario(
             ws,
             preparedPlan,
@@ -1421,15 +1434,78 @@ function broadcastPostApprovalAutoRunResult(appId, sessionId, planId, result) {
       });
     }
     if (plan) send(client, 'ui_plan_state', { plan, executionPlan: uiPlanToExecutionPlan(plan) });
-    if (result?.reason === 'launch_failed') {
+    if (['launch_failed', 'handoff_failed'].includes(result?.reason)) {
       send(client, 'ui_testing_error', {
-        message: `The approved Test Design could not start automatically: ${result.error}`,
+        message: `The Test Design was created, but its automatic run could not start: ${result.error || 'The execution service did not respond.'}`,
         area: 'execution',
       });
       send(client, 'agent_state', 'idle');
     }
   }
   if (session) broadcastSessionActivity(appId, session.id, run);
+}
+
+const postApprovalAutoRunService = createPostApprovalAutoRunService({
+  repository: uiTestRepository,
+  launchExecution: launchApprovedTestDesignExecution,
+  isExecutionActive: applicationExecutionIsActive,
+  onStarted: ({ appId, sessionId, planId }) => {
+    broadcastPostApprovalAutoRunResult(appId, sessionId, planId, null);
+  },
+});
+
+async function startApprovedDesignRun(appId, session, plan) {
+  const result = await postApprovalAutoRunService.start({
+    appId,
+    sessionId: session.id,
+    planId: plan.id,
+    certificationId: session.certification.id,
+  });
+  if (!result.started && !['already_claimed', 'launch_failed'].includes(result.reason)) {
+    const blockerMessage = result.readModel?.blockers?.[0]?.message;
+    const explanation = result.reason === 'execution_active'
+      ? 'Another test run is still using this application, so these approved tests will wait. Once that run finishes, retry the automatic run from Run.'
+      : blockerMessage
+        ? `The Test Design is ready, but I did not start its run because ${blockerMessage} Resolve that item before running the approved tests.`
+        : result.reason === 'stale_scope'
+          ? 'The approved test steps changed during the final check, so I stopped before running a different version. Review the Test Design and approve the current steps again.'
+          : `The Test Design is ready, but its automatic run did not start (${String(result.reason || 'readiness check did not pass').replaceAll('_', ' ')}). Review the plan before running it.`;
+    const messageId = `auto-run:${session.certification.id}:blocked`;
+    if (!uiTestRepository.getSession(appId, session.id)?.conversation?.some(message => message.id === messageId)) {
+      uiTestRepository.addConversation(appId, session.id, 'agent', {
+        id: messageId,
+        kind: 'process_milestone',
+        text: explanation,
+        structured: {
+          phase: 'auto_run_blocked',
+          reason: result.reason || 'unknown',
+          blocker: result.readModel?.blockers?.[0] || null,
+        },
+      });
+    }
+  }
+  broadcastPostApprovalAutoRunResult(appId, session.id, plan.id, result);
+  return result;
+}
+
+function reportPostApprovalAutoRunFailure(appId, session, plan, error) {
+  const latest = uiTestRepository.getSession(appId, session.id);
+  const certificationId = session.certification?.id || 'unknown';
+  const messageId = `auto-run:${certificationId}:handoff-failed`;
+  const message = `The Test Design was created, but I could not hand it to the automatic runner: ${error?.message || 'the execution service failed unexpectedly'}. No application run started. Review the plan, then start it from Run.`;
+  if (!latest?.conversation?.some(item => item.id === messageId)) {
+    uiTestRepository.addConversation(appId, session.id, 'agent', {
+      id: messageId,
+      kind: 'process_milestone',
+      text: message,
+      structured: { phase: 'auto_run_handoff_failed', error: error?.message || null },
+    });
+  }
+  broadcastPostApprovalAutoRunResult(appId, session.id, plan.id, {
+    started: false,
+    reason: 'handoff_failed',
+    error: error?.message || 'Automatic execution handoff failed.',
+  });
 }
 
 // ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -1500,10 +1576,7 @@ wss.on('connection', ws => {
             'unrelated_question',
           );
           if (superseded) {
-            send(ws, 'design_intake_state', {
-              ...superseded,
-              artifacts: uiTestRepository.listArtifacts(currentApp.id, superseded.id),
-            });
+            sendDesignIntakeState(ws, currentApp.id, superseded);
           }
         }
         type = 'chat';
@@ -1649,7 +1722,7 @@ wss.on('connection', ws => {
           text: response.reply,
           messageId: intake.conversation?.at(-1)?.id || null,
         });
-        send(ws, 'design_intake_state', intake);
+        sendDesignIntakeState(ws, currentApp.id, intake);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'INTAKE',
@@ -1679,10 +1752,7 @@ wss.on('connection', ws => {
           persistent: false,
         });
         const intake = await featureSessionService.analyzeIntake(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
       } finally {
@@ -1701,10 +1771,7 @@ wss.on('connection', ws => {
           persistent: false,
         });
         const intake = await featureSessionService.resolveIntakeGap(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_gap' });
       } finally {
@@ -1716,10 +1783,7 @@ wss.on('connection', ws => {
     if (type === 'update_design_intake_gap_drafts') {
       try {
         const intake = featureSessionService.updateIntakeGapDrafts(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', {
           message: error.message,
@@ -1735,10 +1799,7 @@ wss.on('connection', ws => {
         const intake = data?.generateCases
           ? await featureSessionService.generateIntakeCases(currentApp.id, data?.intakeId, data || {})
           : featureSessionService.updateIntakeTestStrategy(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_strategy' });
       }
@@ -1759,10 +1820,7 @@ wss.on('connection', ws => {
           data?.intakeId,
           data || {},
         );
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', {
           message: error.message,
@@ -1778,10 +1836,7 @@ wss.on('connection', ws => {
     if (type === 'update_design_intake_cases') {
       try {
         const intake = featureSessionService.updateIntakeCases(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_cases' });
       }
@@ -1794,10 +1849,7 @@ wss.on('connection', ws => {
           throw new Error('Wait for the active application execution to finish before starting sandbox validation.');
         }
         const intake = featureSessionService.confirmIntakeCases(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_confirmation' });
       }
@@ -1807,10 +1859,7 @@ wss.on('connection', ws => {
     if (type === 'undo_design_intake_change') {
       try {
         const response = featureSessionService.undoIntakeChange(currentApp.id, data?.intakeId, data?.changeId);
-        send(ws, 'design_intake_state', {
-          ...response.intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, response.intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, response.intake);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'INTAKE',
@@ -1834,16 +1883,10 @@ wss.on('connection', ws => {
           ws,
           onProgress: progress => {
             const preparingIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
-            send(ws, 'design_intake_state', {
-              ...preparingIntake,
-              artifacts: uiTestRepository.listArtifacts(currentApp.id, preparingIntake.id),
-              preparationProgress: progress,
-            });
+            sendDesignIntakeState(ws, currentApp.id, preparingIntake, { preparationProgress: progress });
           },
         });
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        sendDesignIntakeState(ws, currentApp.id, intake, {
           ...(intake.convertedSession ? {
             convertedSession: {
               ...intake.convertedSession,
@@ -1854,10 +1897,7 @@ wss.on('connection', ws => {
       } catch (error) {
         const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
         if (intake) {
-          send(ws, 'design_intake_state', {
-            ...intake,
-            artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-          });
+          sendDesignIntakeState(ws, currentApp.id, intake);
         }
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_approval' });
       } finally {
@@ -1870,10 +1910,7 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const intake = await featureSessionService.recheckIntakeEnvironment(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_environment' });
       } finally {
@@ -1885,10 +1922,7 @@ wss.on('connection', ws => {
     if (type === 'retry_design_intake_preflight') {
       try {
         const intake = featureSessionService.retryIntakePreflight(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_preflight' });
       }
@@ -1912,10 +1946,7 @@ wss.on('connection', ws => {
           data?.intakeId,
           data || {},
         );
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', {
           message: error.message,
@@ -1929,10 +1960,7 @@ wss.on('connection', ws => {
     if (type === 'resolve_design_intake_defect') {
       try {
         const intake = featureSessionService.resolveIntakeDefect(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_defect' });
       }
@@ -1942,10 +1970,7 @@ wss.on('connection', ws => {
     if (type === 'review_design_intake_repair') {
       try {
         const intake = certificationService.reviewRepair(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
       }
@@ -1955,10 +1980,7 @@ wss.on('connection', ws => {
     if (type === 'resume_design_intake_certification') {
       try {
         const intake = certificationService.resume(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
       }
@@ -1968,10 +1990,7 @@ wss.on('connection', ws => {
     if (type === 'retry_design_intake_case') {
       try {
         const intake = certificationService.retry(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
       }
@@ -1986,10 +2005,7 @@ wss.on('connection', ws => {
           data?.reason || 'context_changed',
         );
         if (intake) {
-          send(ws, 'design_intake_state', {
-            ...intake,
-            artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-          });
+          sendDesignIntakeState(ws, currentApp.id, intake);
         }
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });

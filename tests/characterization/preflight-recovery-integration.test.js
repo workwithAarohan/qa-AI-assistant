@@ -149,13 +149,66 @@ async function run(service, intake, runtime = { skipAutomaticTargetedRecovery: t
   return service.waitForIdle(APP_ID, intake.id);
 }
 
+test('compile-only retry corrects one generated case and preserves prepared neighbors', async t => {
+  const { repository, intake, testCase } = fixture(t);
+  const secondCase = contract('message-replacement');
+  repository.updateIntake(APP_ID, intake.id, {
+    proposedCases: [testCase, secondCase],
+    contracts: [testCase, secondCase],
+    selectedCaseIds: [testCase.id, secondCase.id],
+  });
+  const current = repository.getIntake(APP_ID, intake.id);
+  let secondAttempts = 0;
+  let executions = 0;
+  const { service } = serviceFor(repository, {
+    preparePlans: async ({ selectedCases, runtime }) => {
+      const selected = selectedCases[0];
+      if (selected.id === secondCase.id && ++secondAttempts === 1) {
+        throw new Error('Step 2 action "assertText" has an empty value');
+      }
+      if (selected.id === secondCase.id) assert.match(runtime.validationFeedback, /empty value/);
+      return [preparedPlan(selected)];
+    },
+    executePlan: async () => { executions++; throw new Error('Compile-only retry must not execute Playwright.'); },
+  });
+
+  service.prepare(APP_ID, intake.id, {
+    analysisId: current.analysis.id,
+    proposalRevision: current.proposalRevision,
+  }, { context: 'documented Team behavior' });
+  await service.waitForIdle(APP_ID, intake.id);
+  const partial = repository.getIntake(APP_ID, intake.id);
+  assert.equal(partial.preflight.status, 'needs_review');
+  assert.equal(partial.preflight.preparedPlans.length, 1);
+  assert.equal(partial.preflight.caseIssues[0].type, 'preparation_error');
+  assert.ok(partial.preflight.caseIssues[0].availableActions.includes('retry_case'));
+  assert.equal(partial.preflight.caseIssues[0].maxAttempts, 3);
+  const firstPlan = partial.preflight.preparedPlans[0];
+
+  service.retryCase(APP_ID, intake.id, {
+    analysisId: current.analysis.id,
+    proposalRevision: current.proposalRevision,
+    preflightId: partial.preflight.id,
+    caseId: secondCase.id,
+  }, { context: 'documented Team behavior' });
+  await service.waitForIdle(APP_ID, intake.id);
+  const completed = repository.getIntake(APP_ID, intake.id);
+  assert.equal(completed.preflight.status, 'prepared');
+  assert.equal(completed.preflight.preparedPlans.length, 2);
+  assert.deepEqual(completed.preflight.preparedPlans.find(plan => plan.draftCaseId === testCase.id), firstPlan);
+  assert.equal(completed.preflight.caseIssues.length, 0);
+  assert.equal(secondAttempts, 2);
+  assert.equal(executions, 0);
+});
+
 test('eligible preparation recovery dispatches automatically without exposing a manual Auto Fix', async t => {
   const { repository, intake, testCase } = fixture(t);
   let preparationCalls = 0;
   const { service } = serviceFor(repository, {
-    preparePlans: async () => {
+    preparePlans: async ({ runtime }) => {
       preparationCalls += 1;
       if (preparationCalls === 1) throw new Error('Selector #selector-a was not found');
+      assert.match(runtime.validationFeedback || '', /Selector #selector-a/);
       return [preparedPlan(testCase)];
     },
   });

@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
 import { createIntakeCertificationService } from '../../scripts/ui-testing/certification-service.js';
+import { createPostApprovalAutoRunService } from '../../scripts/ui-testing/post-approval-auto-run.js';
 import { createExecutionLeaseManager } from '../../scripts/execution/execution-lease.js';
 import { STEP_GROUNDING_VERSION } from '../../scripts/ui-testing/step-grounding.js';
 
@@ -173,6 +174,55 @@ test('completed certification invokes the post-approval hook once with the canon
   assert.equal(completions[0].plan.status, 'ready');
   assert.equal(completions[0].plan.preparationStatus, 'ready');
   assert.ok(completions[0].plan.approvedExecutionScopeHash);
+});
+
+test('post-approval handoff errors are reported instead of silently discarded', async t => {
+  const { root, repository, intake } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const failures = [];
+  const service = createService(repository, {
+    onCompleted: async () => { throw new Error('Automatic runner unavailable.'); },
+    onCompletedError: async failure => failures.push(failure),
+  });
+
+  service.start('testapp', intake.id, approval(intake));
+  await service.waitForIdle('testapp', intake.id);
+
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].session.certification.status, 'completed');
+  assert.match(failures[0].error.message, /Automatic runner unavailable/);
+});
+
+test('certification handoff automatically runs the approved plan and persists its result', async t => {
+  const { root, repository, intake } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let launches = 0;
+  const autoRun = createPostApprovalAutoRunService({
+    repository,
+    launchExecution: async ({ plan }) => {
+      launches++;
+      return {
+        status: 'success',
+        summary: { total: plan.items.length, passed: plan.items.length, failed: 0, skipped: 0 },
+        results: plan.items.map(item => ({ scenarioId: item.scenarioId, status: 'success' })),
+      };
+    },
+  });
+  const service = createService(repository, {
+    onCompleted: ({ appId, session, plan }) => autoRun.start({
+      appId, sessionId: session.id, planId: plan.id, certificationId: session.certification.id,
+    }),
+  });
+
+  service.start('testapp', intake.id, approval(intake));
+  await service.waitForIdle('testapp', intake.id);
+
+  const session = repository.listSessions('testapp')[0];
+  assert.equal(launches, 1);
+  assert.equal(session.initialAutoRun.status, 'completed');
+  assert.equal(repository.getRun('testapp', session.initialAutoRun.runId).status, 'success');
+  assert.equal(repository.listRuns('testapp').length, 1);
+  assert.ok(session.conversation.some(message => message.text?.includes('automatically running')));
 });
 
 test('final certification blocks application drift without repairing the approved plan', async t => {

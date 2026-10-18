@@ -5,6 +5,87 @@ function timelineIsComplete(timeline) {
   return activities.length > 0 && activities.every(activity => TERMINAL.has(activity.status));
 }
 
+export function testDesignActivityHasStarted(timeline) {
+  return (timeline?.activities || []).some(activity =>
+    ['running', 'completed', 'failed'].includes(activity.status)
+  );
+}
+
+export function startTestDesignPreparation(timeline, at = new Date().toISOString()) {
+  if (!timeline?.activities?.length) return timeline;
+  const message = 'I’m reading the requirements and test data to understand what the feature should do.';
+  const activities = timeline.activities.map(activity => activity.type !== 'preparation' ? activity : {
+    ...activity,
+    status: 'running',
+    startedAt: activity.startedAt || at,
+    completedAt: null,
+    updatedAt: at,
+    requiresUser: false,
+    summary: message,
+    commentary: { ...activity.commentary, message, timestamp: at },
+  });
+  const current = activities.find(activity => activity.type === 'preparation');
+  return {
+    ...timeline,
+    activities,
+    currentActivityId: current?.activityId || timeline.currentActivityId,
+    processTimer: {
+      ...(timeline.processTimer || {}),
+      startedAt: timeline.processTimer?.startedAt || at,
+      stoppedAt: null,
+      running: true,
+    },
+    commentary: activities.map(activity => activity.commentary).filter(Boolean),
+    updatedAt: at,
+  };
+}
+
+export function startTestDesignCaseGeneration(timeline, at = new Date().toISOString()) {
+  if (!timeline?.activities?.length) return timeline;
+  const completedTypes = new Set(['preparation', 'browser_context', 'gap_analysis', 'test_strategy']);
+  const activities = timeline.activities.map(activity => {
+    if (completedTypes.has(activity.type)) {
+      return {
+        ...activity,
+        status: 'completed',
+        completedAt: activity.completedAt || at,
+        updatedAt: at,
+        requiresUser: false,
+        collapsedByDefault: true,
+      };
+    }
+    if (activity.type === 'test_generation') {
+      const message = 'I’m drafting cases for the confirmed actions, including their expected results.';
+      return {
+        ...activity,
+        status: 'running',
+        startedAt: activity.startedAt || at,
+        completedAt: null,
+        updatedAt: at,
+        requiresUser: false,
+        collapsedByDefault: false,
+        summary: message,
+        commentary: { ...activity.commentary, message, timestamp: at },
+      };
+    }
+    return activity;
+  });
+  const current = activities.find(activity => activity.type === 'test_generation');
+  return {
+    ...timeline,
+    activities,
+    currentActivityId: current?.activityId || timeline.currentActivityId,
+    processTimer: {
+      ...(timeline.processTimer || {}),
+      startedAt: timeline.processTimer?.startedAt || at,
+      stoppedAt: null,
+      running: true,
+    },
+    commentary: activities.map(activity => activity.commentary).filter(Boolean),
+    updatedAt: at,
+  };
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -23,7 +104,8 @@ function isNewer(next, previous) {
 
 function mergeActivity(previous, next) {
   if (!previous) return structuredClone(next);
-  if (!isNewer(next, previous)) return structuredClone(previous);
+  const firstRunningEvent = previous.status === 'pending' && next.status === 'running';
+  if (!firstRunningEvent && !isNewer(next, previous)) return structuredClone(previous);
   const lateRegression = TERMINAL.has(previous.status)
     && !TERMINAL.has(next.status)
     && (!next.startedAt || !previous.completedAt || Date.parse(next.startedAt) <= Date.parse(previous.completedAt));
@@ -63,7 +145,7 @@ function statusIcon(status) {
   if (status === 'failed') return '<path d="M12 8v5M12 17h.01"/><circle cx="12" cy="12" r="9"/>';
   if (status === 'waiting') return '<path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="9"/>';
   if (status === 'skipped') return '<path d="m8 7 5 5-5 5M14 7l5 5-5 5"/>';
-  if (status === 'running') return '<path d="m8 5 11 7-11 7z"/>';
+  if (status === 'running') return '<circle cx="12" cy="12" r="8" stroke-dasharray="34 16"/>';
   return '<circle cx="12" cy="12" r="8"/>';
 }
 
@@ -76,28 +158,21 @@ function progressMarkup(activity) {
   </div>`;
 }
 
-function evidenceMarkup(activity) {
-  if (!activity.evidence && !activity.details) return '';
-  const evidence = activity.evidence ? JSON.stringify(activity.evidence, null, 2) : '';
-  const details = activity.details ? JSON.stringify(activity.details, null, 2) : '';
-  return `<details class="test-design-activity-evidence"><summary>Evidence</summary>
-    ${evidence ? `<pre>${escapeHtml(evidence)}</pre>` : ''}
-    ${details ? `<pre>${escapeHtml(details)}</pre>` : ''}
-  </details>`;
+function elapsedText(milliseconds) {
+  const seconds = Math.max(0, Math.floor(Number(milliseconds || 0) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function commentaryEvidenceMarkup(commentary) {
-  const facts = commentary?.evidence?.packet?.facts;
-  if (!Array.isArray(facts) || !facts.length) return '';
-  return `<details class="test-design-commentary-evidence"><summary>Commentary evidence</summary><ul>${facts
-    .map(fact => `<li><strong>${escapeHtml(String(fact.id || '').replace(/_/g, ' '))}</strong><span>${escapeHtml(fact.text)}</span></li>`)
-    .join('')}</ul></details>`;
+function timerMarkup(timer) {
+  if (!timer?.startedAt) return '';
+  return `<small class="test-design-activity-elapsed">Elapsed <time data-process-elapsed data-started-at="${escapeHtml(timer.startedAt)}" data-stopped-at="${escapeHtml(timer.stoppedAt || '')}">${elapsedText((Date.parse(timer.stoppedAt || new Date().toISOString()) - Date.parse(timer.startedAt)) || 0)}</time></small>`;
 }
 
 function childMarkup(activity) {
   return `<li class="test-design-activity-child ${escapeHtml(activity.status)}">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${statusIcon(activity.status)}</svg>
-    <div><strong>${escapeHtml(activity.title)}</strong><p>${escapeHtml(activity.summary)}</p>${evidenceMarkup(activity)}</div>
+    <div><strong>${escapeHtml(activity.title)}</strong><p>${escapeHtml(activity.summary)}</p></div>
     <span>${escapeHtml(activity.status)}</span>
   </li>`;
 }
@@ -109,7 +184,6 @@ function activityMarkup(activity, children, currentId, openIds) {
     <p>${escapeHtml(activity.summary)}</p>
     ${progressMarkup(activity)}
     ${children.length ? `<ol class="test-design-activity-children">${children.map(childMarkup).join('')}</ol>` : ''}
-    ${evidenceMarkup(activity)}
   </div>`;
   return `<li class="test-design-activity-item ${escapeHtml(activity.status)} ${current ? 'current' : ''}" data-test-design-activity-id="${escapeHtml(activity.activityId)}" ${current ? 'aria-current="step"' : ''}>
     <svg class="test-design-activity-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${statusIcon(activity.status)}</svg>
@@ -143,13 +217,12 @@ export function testDesignActivityMarkup(timeline, { openIds = new Set(), expand
       <summary class="test-design-activity-summary">
         <div><span>Agent activity</span><h3 id="test-design-activity-title">Test Design progress</h3></div>
         <div class="test-design-activity-summary-state ${escapeHtml(current?.status || 'completed')}" data-test-design-current-activity>${escapeHtml(currentLabel)}</div>
-        <small>${completeCount} of ${topLevel.length} complete</small>
+        <div class="test-design-activity-summary-meta"><small>${completeCount} of ${topLevel.length} complete</small>${timerMarkup(timeline.processTimer)}</div>
       </summary>
       <div class="test-design-activity-content">
         ${commentary ? `<div class="test-design-commentary ${escapeHtml(current?.status || '')}" role="status" aria-live="polite" aria-atomic="true">
           <span>${escapeHtml(current?.status === 'waiting' ? 'Waiting for you' : current?.status === 'failed' ? 'Needs attention' : `Current · ${current?.title || 'Activity'}`)}</span>
           <p>${escapeHtml(commentary.message)}</p>
-          ${commentaryEvidenceMarkup(commentary)}
         </div>` : ''}
         <ol class="test-design-activity-list">${topLevel.map(activity => activityMarkup(
           activity,
@@ -160,6 +233,17 @@ export function testDesignActivityMarkup(timeline, { openIds = new Set(), expand
       </div>
     </details>
   </section>`;
+}
+
+export function updateTestDesignActivityTimers(root = document) {
+  const now = Date.now();
+  root.querySelectorAll('[data-process-elapsed]').forEach(timer => {
+    const startedAt = Date.parse(timer.dataset.startedAt || '');
+    if (!Number.isFinite(startedAt)) return;
+    const stoppedAt = Date.parse(timer.dataset.stoppedAt || '');
+    const elapsed = Math.max(0, (Number.isFinite(stoppedAt) ? stoppedAt : now) - startedAt);
+    timer.textContent = elapsedText(elapsed);
+  });
 }
 
 export function renderTestDesignActivity(host, timeline) {

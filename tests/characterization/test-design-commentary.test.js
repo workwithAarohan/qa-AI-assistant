@@ -226,8 +226,9 @@ test('frontend removes stale Auto Fix copy and retains the activity live region'
   const app = fs.readFileSync(new URL('../../public/assets/js/app.js', import.meta.url), 'utf8');
   const activity = fs.readFileSync(new URL('../../public/assets/js/features/test-design-activity.js', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /Auto-fix available/);
-  assert.match(app, /Automatic recovery finished\. Review the evidence/);
+  assert.doesNotMatch(app, /Approve automatic fix/);
   assert.match(activity, /aria-live="polite"/);
   assert.match(activity, /test-design-commentary/);
-  assert.match(activity, /Commentary evidence/);
+  assert.doesNotMatch(activity, /Commentary evidence/);
+  assert.doesNotMatch(activity, /<summary>Evidence<\/summary>/);
 });

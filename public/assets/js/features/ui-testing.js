@@ -2,7 +2,11 @@ import { esc, toast } from '../dom.js';
 import {
   mergeTestDesignActivityTimeline,
   renderTestDesignActivity,
+  startTestDesignPreparation,
+  startTestDesignCaseGeneration,
+  testDesignActivityHasStarted,
   testDesignActivityMarkup,
+  updateTestDesignActivityTimers,
 } from './test-design-activity.js';
 import {
   compactStageNavigationMarkup,
@@ -116,7 +120,9 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     pendingIntakeDecision: null,
     activityFocusId: null,
     activityListNode: null,
+    activityFocusRequest: 0,
     activityManualScrollAt: 0,
+    activityTimer: null,
   };
 
   const base = () => `/api/apps/${encodeURIComponent(state.appId)}/ui-testing`;
@@ -127,8 +133,22 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       : state.activeSession?.activityTimeline || null;
   }
 
+  function syncActivityTimer() {
+    const timer = activeActivityTimeline()?.processTimer;
+    if (timer?.running && !state.activityTimer) {
+      state.activityTimer = setInterval(() => updateTestDesignActivityTimers(), 1000);
+    } else if (!timer?.running && state.activityTimer) {
+      clearInterval(state.activityTimer);
+      state.activityTimer = null;
+    }
+    updateTestDesignActivityTimers();
+  }
+
   function activityTimelineHostMarkup() {
-    return `<div class="test-design-activity-host" data-test-design-activity-host>${testDesignActivityMarkup(activeActivityTimeline())}</div>`;
+    const timeline = activeActivityTimeline();
+    syncActivityTimer();
+    const markup = testDesignActivityHasStarted(timeline) ? testDesignActivityMarkup(timeline) : '';
+    return `<div class="test-design-activity-host" data-test-design-activity-host>${markup}</div>`;
   }
 
   function activeDesignWorkspaceView() {
@@ -166,6 +186,49 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const stateHost = document.querySelector('[data-test-design-state-host]');
     if (stateHost) stateHost.innerHTML = testDesignStateSummaryMarkup(activeDesignWorkspaceView(), esc);
     notifyProcessState();
+    syncActivityTimer();
+  }
+
+  function updateIntakePreparationCount(intake) {
+    const host = document.querySelector(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`);
+    if (!host) return;
+    const progress = intake.preflight?.preparationProgress;
+    const total = Number(progress?.totalCases || intake.preflight?.totalCases || 0);
+    if (!total) return;
+    const current = Math.min(Number(progress?.completedPreparations ?? progress?.completedCases ?? 0), total);
+    const activity = host.querySelector('.assistant-activity');
+    if (!activity) return;
+    let count = activity.querySelector('small');
+    if (!count) {
+      count = document.createElement('small');
+      activity.append(count);
+    }
+    count.textContent = `${current} of ${total}`;
+  }
+
+  function updateActivityProgress(timeline) {
+    const activities = (timeline?.activities || []).filter(item => !item.parentActivityId);
+    const completeCount = activities.filter(item => item.status === 'completed').length;
+    const host = document.querySelector('[data-test-design-activity-host]');
+    if (!host) return;
+    const summaryCount = host.querySelector('.test-design-activity-summary-meta > small');
+    if (summaryCount) summaryCount.textContent = `${completeCount} of ${activities.length} complete`;
+    const activity = activities.find(item => item.type === 'case_preparation');
+    if (!activity) return;
+    const row = host.querySelector(`[data-test-design-activity-id="${CSS.escape(activity.activityId)}"]`);
+    if (!row) return;
+    const copy = row.querySelector('.test-design-activity-body > p');
+    if (copy) copy.textContent = activity.summary;
+    const progress = activity.progress;
+    const progressHost = row.querySelector('.test-design-activity-progress');
+    if (progressHost && progress?.total) {
+      const current = Math.min(progress.current || 0, progress.total);
+      const fill = progressHost.querySelector('span');
+      const label = progressHost.querySelector('small');
+      if (fill) fill.style.width = `${Math.round((current / progress.total) * 100)}%`;
+      if (label) label.textContent = `${current} / ${progress.total}`;
+      progressHost.setAttribute('aria-label', `${current} of ${progress.total} complete`);
+    }
   }
 
   function notifyProcessState() {
@@ -205,16 +268,26 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     const manuallyNavigated = Date.now() - state.activityManualScrollAt < 8000;
     state.activityFocusId = activityId;
+    const focusRequest = ++state.activityFocusRequest;
     if (list && manuallyNavigated && listWasReplaced) list.scrollTop = previousList?.scrollTop || 0;
     state.activityListNode = list;
     if (manuallyNavigated) return;
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-      if (!target.isConnected || !scrollContainer?.isConnected) return;
+      if (focusRequest !== state.activityFocusRequest || !target.isConnected || !scrollContainer?.isConnected) return;
+      if (list?.isConnected && current?.isConnected) {
+        const listRect = list.getBoundingClientRect();
+        const currentRect = current.getBoundingClientRect();
+        list.scrollTo({
+          top: Math.max(0, list.scrollTop + currentRect.top - listRect.top
+            - (list.clientHeight - currentRect.height) / 2),
+          behavior: 'auto',
+        });
+      }
       const scrollRect = scrollContainer.getBoundingClientRect();
       const targetRect = target.getBoundingClientRect();
       const targetTop = scrollContainer.scrollTop + targetRect.top - scrollRect.top
         - (scrollContainer.clientHeight - targetRect.height) / 2;
-      scrollContainer.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      scrollContainer.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' });
     }));
   }
 
@@ -948,6 +1021,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
   function renderSessionDetail() {
     const session = state.activeSession;
     const host = document.getElementById('session-detail');
+    const previousActivityFocusId = state.activityFocusId;
     const workspaceScroll = document.getElementById('workspace-scroll');
     const preservedScrollTop = workspaceScroll?.scrollTop || 0;
     const preservedAnchor = workspaceScroll?.querySelector('[data-test-design-current-activity]') || null;
@@ -965,7 +1039,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       host.className = 'session-detail design-intake-placeholder';
       host.innerHTML = `${stateSummaryHostMarkup()}${activityTimelineHostMarkup()}<div class="design-intake-empty-copy"><span class="eyebrow">Private design intake</span><strong>Working with AEGIS</strong><p>Your understanding, requirement decisions, and proposed cases remain private until validation and approval create the Test Design.</p></div>`;
       focusCurrentActivity();
-      restoreWorkspaceScroll();
+      if (previousActivityFocusId === state.activityFocusId) restoreWorkspaceScroll();
       notifyProcessState();
       return;
     }
@@ -1007,7 +1081,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       updateNewFeatureVisibility();
     }
     focusCurrentActivity();
-    restoreWorkspaceScroll();
+    if (previousActivityFocusId === state.activityFocusId) restoreWorkspaceScroll();
     notifyProcessState();
   }
 
@@ -1151,8 +1225,24 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     [...files].forEach(file => form.append('files', file));
     const result = await request(`${base()}/intakes/${encodeURIComponent(intakeId)}/artifacts`, { method: 'POST', body: form });
     const intake = await request(`${base()}/intakes/${encodeURIComponent(intakeId)}`);
-    state.designIntake = intake;
+    const current = state.designIntake?.id === intakeId ? state.designIntake : null;
+    state.designIntake = current?.status === 'analyzing'
+      ? { ...intake, status: current.status, activityTimeline: current.activityTimeline }
+      : intake;
     return result.artifacts || [];
+  }
+
+  function beginIntakeAnalysis(intakeId) {
+    if (state.designIntake?.id !== intakeId || state.designIntake.status !== 'collecting_context') return false;
+    const at = new Date().toISOString();
+    state.designIntake = {
+      ...state.designIntake,
+      status: 'analyzing',
+      activityTimeline: startTestDesignPreparation(state.designIntake.activityTimeline, at),
+    };
+    onDesignIntake(state.designIntake, { passive: true, workflowOnly: true });
+    renderActivityTimeline();
+    return true;
   }
 
   function approveDesignIntake(intakeId, input = {}) {
@@ -1385,8 +1475,15 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         const selectedLayers = [...(strategy?.querySelectorAll('[data-intake-test-layer]:checked') || [])]
           .map(input => input.dataset.intakeTestLayer);
         if (!selectedLayers.includes('UI')) throw new Error('Select UI testing to generate executable cases.');
+        state.designIntake = {
+          ...state.designIntake,
+          status: 'generating_cases',
+          activityTimeline: startTestDesignCaseGeneration(state.designIntake.activityTimeline),
+        };
         button.disabled = true;
         button.textContent = 'Generating UI cases...';
+        onDesignIntake(state.designIntake, { passive: true, workflowOnly: true });
+        renderActivityTimeline();
         sendCommand('update_design_intake_strategy', {
           intakeId: state.designIntake.id,
           analysisId: state.designIntake.analysis?.id,
@@ -1728,10 +1825,34 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
         state.activeSessionStage = data.openStage === 'plan' && state.sessionPlan ? 'plan' : 'cases';
         localStorage.setItem(sessionStageStorageKey(data.id), state.activeSessionStage);
       }
-      if (data.run?.planId === data.planId) {
-        state.sessionRun = data.run;
+      const autoRunId = data.initialAutoRun?.runId || null;
+      const matchingRun = data.run?.planId === data.planId ? data.run : null;
+      if (matchingRun || autoRunId) {
+        state.sessionRun = matchingRun || {
+          id: autoRunId,
+          planId: data.initialAutoRun?.planId || data.planId,
+          status: data.initialAutoRun?.status === 'completed'
+            ? 'success'
+            : ['launch_failed', 'interrupted'].includes(data.initialAutoRun?.status)
+              ? 'failed'
+              : 'running',
+          executionMode: data.initialAutoRun?.mode || 'automatic_after_approval',
+          startedAt: data.initialAutoRun?.launchedAt || data.initialAutoRun?.claimedAt || null,
+          completed: 0,
+          total: data.finalIncludedCaseIds?.length || data.draftCases?.length || 0,
+          results: [],
+        };
         state.activeSessionStage = 'run';
         localStorage.setItem(sessionStageStorageKey(data.id), 'run');
+        if (!matchingRun && autoRunId) {
+          request(`${base()}/runs/${encodeURIComponent(autoRunId)}`).then(run => {
+            if (state.activeSession?.id !== data.id || state.activeSession?.initialAutoRun?.runId !== autoRunId) return;
+            state.sessionRun = run;
+            state.activeSessionStage = 'run';
+            localStorage.setItem(sessionStageStorageKey(data.id), 'run');
+            renderSessionDetail();
+          }).catch(() => {});
+        }
       }
       if (data.planId && state.sessionPlan?.id !== data.planId) {
         request(`${base()}/plans/${encodeURIComponent(data.planId)}`).then(plan => {
@@ -1754,6 +1875,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
       return true;
     }
     if (type === 'design_intake_state') {
+      const previousIntake = state.designIntake;
       const priorTimeline = state.designIntake?.id === data.id ? state.designIntake.activityTimeline : null;
       state.designIntake = {
         ...data,
@@ -1761,6 +1883,19 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           ? mergeTestDesignActivityTimeline(priorTimeline, data.activityTimeline)
           : priorTimeline,
       };
+      const preparationProgressOnly = previousIntake?.id === data.id
+        && previousIntake.status === 'preflighting'
+        && data.status === 'preflighting'
+        && previousIntake.preflight?.id === data.preflight?.id
+        && data.preflight?.status === 'preparing'
+        && previousIntake.analysis?.id === data.analysis?.id
+        && previousIntake.proposalRevision === data.proposalRevision;
+      if (preparationProgressOnly) {
+        updateIntakePreparationCount(state.designIntake);
+        updateActivityProgress(state.designIntake.activityTimeline);
+        notifyProcessState();
+        return true;
+      }
       document.querySelectorAll(`[data-design-intake-strategy="${CSS.escape(data.id)}"]`).forEach(strategy => {
         const selected = new Set(data.testStrategy?.selectedLayers || ['UI']);
         strategy.querySelectorAll('[data-intake-test-layer]').forEach(input => {
@@ -1819,12 +1954,18 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     }
     if (type === 'test_design_activity') {
       if (data.entity?.type === 'intake' && state.designIntake?.id === data.entity.id) {
+        const previousCurrentActivityId = state.designIntake.activityTimeline?.currentActivityId;
         state.designIntake = {
           ...state.designIntake,
           activityTimeline: mergeTestDesignActivityTimeline(state.designIntake.activityTimeline, data),
         };
-        renderActivityTimeline();
-        onDesignIntake(state.designIntake, { passive: true });
+        if (data.currentActivityId === previousCurrentActivityId
+          && data.activities?.some(item => item.type === 'case_preparation')) {
+          updateActivityProgress(state.designIntake.activityTimeline);
+        } else {
+          renderActivityTimeline();
+        }
+        onDesignIntake(state.designIntake, { passive: true, activityOnly: true });
       } else if (data.entity?.type === 'session' && state.activeSession?.id === data.entity.id) {
         state.activeSession = {
           ...state.activeSession,
@@ -1884,7 +2025,12 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           },
         };
       }
-      onDesignIntake(state.designIntake, { passive: true });
+      onDesignIntake(state.designIntake, {
+        passive: true,
+        // The workflow must replace the layer picker as soon as generation starts.
+        activityOnly: data.persistent !== true && data.phase !== 'generating_cases',
+        workflowOnly: data.phase === 'generating_cases',
+      });
       notifyProcessState();
       return true;
     }
@@ -1935,6 +2081,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     getActiveSessionId: () => state.workspace === 'test_design' ? state.activeSession?.id || null : null,
     getActiveHistoryRunId: () => state.activeHistoryRun?.id || null,
     getEditingPlanId: () => state.editingPlan ? state.activePlan?.id || null : null,
+    beginIntakeAnalysis,
     getPreviewCaseId: () => state.previewedCaseId,
     approveHealById: approveHeal,
     handleRunState,

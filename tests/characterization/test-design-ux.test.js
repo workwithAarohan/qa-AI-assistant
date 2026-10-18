@@ -9,7 +9,10 @@ import {
 import { testDesignActivityMarkup } from '../../public/assets/js/features/test-design-activity.js';
 
 const UI_SOURCE = fs.readFileSync(new URL('../../public/assets/js/features/ui-testing.js', import.meta.url), 'utf8');
-const STYLES = fs.readFileSync(new URL('../../public/assets/styles/app.css', import.meta.url), 'utf8');
+const ACTIVITY_SOURCE = fs.readFileSync(new URL('../../public/assets/js/features/test-design-activity.js', import.meta.url), 'utf8');
+const APP_SOURCE = fs.readFileSync(new URL('../../public/assets/js/app.js', import.meta.url), 'utf8');
+const STYLES = fs.readFileSync(new URL('../../public/assets/styles/app.css', import.meta.url), 'utf8')
+  + fs.readFileSync(new URL('../../public/assets/styles/chat-readability.css', import.meta.url), 'utf8');
 
 function candidate(id, status) {
   const passed = status === 'passed';
@@ -215,9 +218,9 @@ test('15 validation decision provides a specific action', () => {
   assert.notEqual(view.action.label, 'Continue');
 });
 
-test('16 technical evidence remains expandable', () => {
+test('16 activity steps do not expose technical evidence drawers', () => {
   const html = testDesignActivityMarkup(timeline('failed'));
-  assert.match(html, /<details class="test-design-activity-evidence"><summary>Evidence<\/summary>/);
+  assert.doesNotMatch(html, /<summary>Evidence<\/summary>/);
 });
 
 test('17 empty states explain the next meaningful condition', () => {
@@ -233,10 +236,59 @@ test('18 responsive rules prevent primary workflow overflow', () => {
 });
 
 test('Test Design activity centers changed progress and preserves workspace scrolling', () => {
-  assert.match(UI_SOURCE, /scrollContainer\.scrollTo\(\{ top: Math\.max\(0, targetTop\), behavior: 'smooth' \}\)/);
+  assert.match(UI_SOURCE, /scrollContainer\.scrollTo\(\{ top: Math\.max\(0, targetTop\), behavior: 'auto' \}\)/);
+  assert.match(UI_SOURCE, /list\.scrollTo\(\{[\s\S]*currentRect\.top - listRect\.top/);
+  assert.match(UI_SOURCE, /focusRequest !== state\.activityFocusRequest/);
   assert.match(UI_SOURCE, /scrollTop \+ nextAnchor\.getBoundingClientRect\(\)\.top - anchorTop/);
+  assert.match(UI_SOURCE, /previousActivityFocusId === state\.activityFocusId/);
+  assert.match(UI_SOURCE, /testDesignActivityHasStarted\(timeline\)/);
   assert.match(UI_SOURCE, /state\.sessionRun\?\.status \|\| state\.activeSession\?\.run\?\.status/);
   assert.match(UI_SOURCE, /closest\?\.\('\#workspace-scroll, \.test-design-activity-list'\)/);
+});
+
+test('intake workflow updates its existing card and preserves case-list position', () => {
+  const render = APP_SOURCE.slice(APP_SOURCE.indexOf('function renderDesignIntakeWorkflow'));
+  assert.match(render, /const existingWorkflow = messages\.querySelector\(workflowSelector\)/);
+  assert.match(render, /existingWorkflow\.innerHTML = card\.innerHTML/);
+  assert.match(render, /nextCaseList\.scrollTop = caseListScrollTop/);
+  assert.match(STYLES, /intake-case-review-scroll\s*\{\s*max-height:\s*min\(68vh,\s*620px\)/);
+});
+
+test('case preparation progress updates in place without refreshing chat or activity markup', () => {
+  assert.match(UI_SOURCE, /function updateActivityProgress\(timeline\)/);
+  assert.match(UI_SOURCE, /updateIntakePreparationCount\(state\.designIntake\);\s*updateActivityProgress\(state\.designIntake\.activityTimeline\);\s*notifyProcessState\(\);\s*return true;/);
+  assert.match(APP_SOURCE, /if \(options\.activityOnly\)\s*\{\s*if \(activeDesignIntake\?\.id === intake\?\.id\) activeDesignIntake = intake;\s*return;\s*\}/);
+  assert.match(UI_SOURCE, /updateActivityProgress\(state\.designIntake\.activityTimeline\)/);
+  assert.match(APP_SOURCE, /The browser steps are ready\. I’m starting the application checks automatically now\./);
+  assert.match(UI_SOURCE, /const previousCurrentActivityId = state\.designIntake\.activityTimeline\?\.currentActivityId;[\s\S]*?data\.currentActivityId === previousCurrentActivityId/);
+});
+
+test('starting UI case generation replaces the layer picker with live progress without rebuilding chat history', () => {
+  assert.match(UI_SOURCE, /status: 'generating_cases',[\s\S]*?activityTimeline: startTestDesignCaseGeneration\(state\.designIntake\.activityTimeline\)/);
+  assert.match(UI_SOURCE, /onDesignIntake\(state\.designIntake, \{ passive: true, workflowOnly: true \}\);\s*renderActivityTimeline\(\);\s*sendCommand\('update_design_intake_strategy'/);
+  assert.match(UI_SOURCE, /activityOnly: data\.persistent !== true && data\.phase !== 'generating_cases',[\s\S]*?workflowOnly: data\.phase === 'generating_cases'/);
+  assert.match(APP_SOURCE, /if \(options\.workflowOnly\)\s*\{\s*if \(activeDesignIntake\?\.id === intake\?\.id\) activeDesignIntake = intake;\s*if \(activeDesignIntake\?\.id === intake\?\.id\) renderDesignIntakeWorkflow\(intake\);\s*return;\s*\}/);
+  assert.match(APP_SOURCE, /generating_cases: \['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts\.'\]/);
+});
+
+test('elapsed timer starts for restored active timelines and continues ticking', () => {
+  assert.match(UI_SOURCE, /function syncActivityTimer\(\)[\s\S]*?setInterval\(\(\) => updateTestDesignActivityTimers\(\), 1000\)/);
+  assert.match(UI_SOURCE, /function activityTimelineHostMarkup\(\)[\s\S]*?syncActivityTimer\(\)/);
+  assert.match(UI_SOURCE, /function renderActivityTimeline\(\)[\s\S]*?syncActivityTimer\(\)/);
+  assert.match(ACTIVITY_SOURCE, /updateTestDesignActivityTimers\(root = document\)/);
+  assert.match(ACTIVITY_SOURCE, /processTimer:\s*\{[\s\S]*?stoppedAt:\s*null,[\s\S]*?running:\s*true/);
+});
+
+test('initial intake submission immediately starts and renders Preparation activity', () => {
+  assert.match(APP_SOURCE, /uiTesting\?\.beginIntakeAnalysis\?\.\(designIntakeId\)/);
+  assert.match(UI_SOURCE, /function beginIntakeAnalysis\(intakeId\)[\s\S]*?status: 'analyzing',[\s\S]*?startTestDesignPreparation\([\s\S]*?renderActivityTimeline\(\)/);
+  assert.match(UI_SOURCE, /function uploadIntakeFiles[\s\S]*?current\?\.status === 'analyzing'[\s\S]*?activityTimeline: current\.activityTimeline/);
+});
+
+test('running activity uses a rotating ring with reduced-motion support', () => {
+  assert.match(ACTIVITY_SOURCE, /stroke-dasharray="34 16"/);
+  assert.match(STYLES, /test-design-activity-item\.running \.test-design-activity-icon[^\n]*animation:spin/);
+  assert.match(STYLES, /prefers-reduced-motion:reduce\)[^\n]*test-design-activity-item\.running \.test-design-activity-icon[^\n]*animation:none/);
 });
 
 test('assistant chat layout does not inject viewport-height whitespace', () => {

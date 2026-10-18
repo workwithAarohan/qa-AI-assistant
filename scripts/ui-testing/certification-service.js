@@ -37,6 +37,7 @@ export function createIntakeCertificationService({
   executionLeases = null,
   onEvent = () => {},
   onCompleted = () => {},
+  onCompletedError = () => {},
   maxCycles = RECOVERY_BUDGETS.certification.cycles,
   maxRepairs = RECOVERY_BUDGETS.certification.automationRepairs,
 } = {}) {
@@ -208,7 +209,7 @@ export function createIntakeCertificationService({
           classification,
           failedStep: row?.step || null,
           failedIndex: index,
-          error: execution.result?.error || row?.error || 'The application changed after sandbox preflight.',
+          error: execution.result?.error || row?.error || 'The application changed after the clean-start check.',
           evidence: execution.evidence || null,
         },
       };
@@ -473,8 +474,12 @@ export function createIntakeCertificationService({
           if (session && plan) {
             try {
               await onCompleted({ appId, intake, session, plan });
-            } catch {
-              // Conversion remains authoritative if a post-completion integration fails.
+            } catch (error) {
+              try {
+                await onCompletedError({ appId, intake, session, plan, error });
+              } catch {
+                // Conversion remains authoritative if reporting the handoff failure also fails.
+              }
             }
           }
         }
@@ -497,7 +502,7 @@ export function createIntakeCertificationService({
       milestone(
         appId,
         intakeId,
-        `You approved ${approval.selectedCases.length} test case${approval.selectedCases.length === 1 ? '' : 's'}. I will verify the prepared steps in a clean application state before creating the Test Design.`,
+        `I’m checking your ${approval.selectedCases.length} approved test case${approval.selectedCases.length === 1 ? '' : 's'} from a clean application state. If a case needs attention, I’ll show you that case and keep the others.`,
         {
           kind: 'certification_started',
           certificationId,

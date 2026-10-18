@@ -909,6 +909,57 @@ test('grounded state normalization removes incidental page-copy assertions', () 
   assert.equal(plan.steps.some(step => step.selector === '#invite-success'), true);
 });
 
+test('grounded state normalization uses the documented heading instead of an invented selector', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team', scenario: 'open_team', steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'expect', selector: '#invite-heading' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: ['The page heading (#team-heading) is visible.'],
+    browserContext: 'h1 #team-heading "Team access"',
+  });
+  assert.deepEqual(plan.steps[1], { action: 'expect', selector: '#team-heading' });
+  validatePlan(plan);
+  validatePlanGrounding(plan, {
+    applicationBaseUrl: 'http://localhost:4000',
+    targetUrl: 'http://localhost:4000/team',
+    docContent: 'Page heading `#team-heading`',
+    browserContext: 'h1 #team-heading "Team access"',
+    expectedResults: ['The page heading (#team-heading) is visible.'],
+  });
+});
+
+test('empty text assertions become visibility checks only for documented visible outcomes', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team', scenario: 'error_feedback', steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'assertText', selector: '#invite-error', value: '' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: ['The #invite-error message is visible after invalid submission.'],
+    browserContext: 'div #invite-error hidden',
+  });
+  assert.deepEqual(plan.steps[1], { action: 'expect', selector: '#invite-error' });
+  validatePlan(plan);
+});
+
+test('grounding does not turn an unsupported assertion into a passing visibility check', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team', scenario: 'message_replacement', steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'assertText', selector: '#invite-success', value: '' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: ['A later invalid submission replaces an earlier success.'],
+    browserContext: 'div #invite-success hidden',
+  });
+  assert.throws(() => validatePlan(plan), /empty value/);
+});
+
 test('read-only scenarios compile from documented state without an LLM interaction', () => {
   const plan = buildReadOnlyGroundedPlan({
     scenario: {

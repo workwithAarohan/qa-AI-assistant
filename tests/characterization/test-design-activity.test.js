@@ -9,6 +9,9 @@ import {
 } from '../../scripts/ui-testing/test-design-activity.js';
 import {
   mergeTestDesignActivityTimeline,
+  startTestDesignPreparation,
+  startTestDesignCaseGeneration,
+  testDesignActivityHasStarted,
   testDesignActivityMarkup,
 } from '../../public/assets/js/features/test-design-activity.js';
 
@@ -183,6 +186,29 @@ test('5 completed activities are marked collapsed by default', () => {
   assert.equal(byType(timeline, 'preparation').collapsedByDefault, true);
 });
 
+test('preparation is visibly running while an identified analysis is still in progress', () => {
+  const intake = analyzedIntake({
+    status: 'analyzing',
+    analysis: { ...analyzedIntake().analysis, status: 'analyzing' },
+  });
+  const preparation = byType(projectTestDesignActivity({ intake }), 'preparation');
+  assert.equal(preparation.status, 'running');
+  assert.match(preparation.summary, /reading the requirements and test data/i);
+});
+
+test('submitting initial context starts Preparation and its elapsed timer immediately', () => {
+  const initial = projectTestDesignActivity({ intake: analyzedIntake({
+    status: 'collecting_context',
+    analysis: { ...analyzedIntake().analysis, id: null, status: 'not_started' },
+  }) });
+  const started = startTestDesignPreparation(initial, AT);
+  assert.equal(byType(started, 'preparation').status, 'running');
+  assert.equal(started.currentActivityId, byType(started, 'preparation').activityId);
+  assert.equal(started.processTimer.running, true);
+  assert.equal(started.processTimer.startedAt, AT);
+  assert.equal(started.processTimer.stoppedAt, null);
+});
+
 test('6 unresolved requirements project a waiting-for-user activity', () => {
   const intake = analyzedIntake({
     status: 'awaiting_answers',
@@ -213,7 +239,76 @@ test('8 commentary explains action and purpose without an LLM call', () => {
   const intake = analyzedIntake({ status: 'generating_cases', proposedCases: [], analysis: { ...analyzedIntake().analysis, proposedCases: [] } });
   const generation = byType(projectTestDesignActivity({ intake }), 'test_generation');
   assert.equal(generation.status, 'running');
-  assert.match(generation.commentary.message, /confirmed evidence/i);
+  assert.match(generation.commentary.message, /confirmed actions.*expected results/i);
+});
+
+test('case generation remains active until the complete proposal is ready', () => {
+  const intake = analyzedIntake({
+    status: 'generating_cases',
+    analysis: { ...analyzedIntake().analysis, testDesignReview: { status: 'unavailable', scopeHash: 'review-scope' } },
+  });
+  const timeline = projectTestDesignActivity({ intake });
+  assert.equal(byType(timeline, 'test_generation').status, 'running');
+  assert.equal(byType(timeline, 'test_design_review').status, 'pending');
+  assert.match(byType(timeline, 'test_design_review').summary, /optional review checks coverage and overlap/i);
+});
+
+test('generation event completes requirements and strategy before cases start', () => {
+  const intake = analyzedIntake({ status: 'awaiting_layer_selection' });
+  const timeline = projectTestDesignActivityEvent({ intake, event: { phase: 'generating_cases', at: LATER } });
+  assert.equal(byType(timeline, 'gap_analysis').status, 'completed');
+  assert.equal(byType(timeline, 'test_strategy').status, 'completed');
+  assert.equal(byType(timeline, 'test_generation').status, 'running');
+  assert.equal(byType(timeline, 'test_design_review').status, 'pending');
+});
+
+test('clicking Generate UI cases completes gap and strategy steps and focuses generation immediately', () => {
+  const initial = projectTestDesignActivity({ intake: analyzedIntake({ status: 'awaiting_layer_selection' }) });
+  const started = startTestDesignCaseGeneration(initial, LATER);
+  assert.equal(byType(started, 'preparation').status, 'completed');
+  assert.equal(byType(started, 'browser_context').status, 'completed');
+  assert.equal(byType(started, 'gap_analysis').status, 'completed');
+  assert.equal(byType(started, 'test_strategy').status, 'completed');
+  assert.equal(byType(started, 'test_generation').status, 'running');
+  assert.equal(started.currentActivityId, byType(started, 'test_generation').activityId);
+  assert.equal(started.processTimer.running, true);
+  assert.equal(started.processTimer.stoppedAt, null);
+});
+
+test('running activities render a circular loading indicator instead of a play icon', () => {
+  const html = testDesignActivityMarkup({
+    activities: [{ activityId: 'running-1', type: 'gap_analysis', status: 'running', title: 'Identifying Gaps', summary: 'Checking requirements.' }],
+    currentActivityId: 'running-1',
+  });
+  assert.match(html, /<circle cx="12" cy="12" r="8" stroke-dasharray="34 16"\/>/);
+  assert.doesNotMatch(html, /m8 5 11 7-11 7z/);
+});
+
+test('case approval completes Review and Approval and advances focus to test preparation', () => {
+  const intake = analyzedIntake({
+    status: 'preflighting',
+    analysis: { ...analyzedIntake().analysis, proposalStatus: 'confirmed' },
+    preflight: {
+      id: 'preflight-1',
+      status: 'queued',
+      totalCases: 3,
+      preparationProgress: { totalCases: 3, completedPreparations: 0 },
+    },
+  });
+  const timeline = projectTestDesignActivity({ intake });
+  assert.equal(byType(timeline, 'proposal_review').status, 'completed');
+  assert.equal(byType(timeline, 'case_preparation').status, 'running');
+  assert.equal(timeline.currentActivityId, byType(timeline, 'case_preparation').activityId);
+});
+
+test('unavailable design review is skipped only after case generation finishes', () => {
+  const intake = analyzedIntake({ status: 'generating_cases' });
+  const timeline = projectTestDesignActivityEvent({
+    intake,
+    event: { phase: 'test_design_review_unavailable', at: LATER },
+  });
+  assert.equal(byType(timeline, 'test_generation').status, 'completed');
+  assert.equal(byType(timeline, 'test_design_review').status, 'skipped');
 });
 
 test('9 existing evidence is associated with its activity', () => {
@@ -221,6 +316,37 @@ test('9 existing evidence is associated with its activity', () => {
   const browser = byType(timeline, 'browser_context');
   assert.equal(browser.evidence.routeCount, 1);
   assert.deepEqual(browser.evidence.evidenceIds, ['browser:team']);
+});
+
+test('activity panel keeps technical evidence out of the visible step list and shows elapsed time', () => {
+  const session = automaticSession();
+  const timeline = projectTestDesignActivity({ session, run: runningRun() });
+  const markup = testDesignActivityMarkup(timeline);
+  assert.match(markup, /data-process-elapsed/);
+  assert.match(markup, /Elapsed/);
+  assert.doesNotMatch(markup, /<summary>Evidence<\/summary>|Commentary evidence|failureFingerprint/);
+  assert.equal(timeline.processTimer.running, true);
+  assert.equal(timeline.processTimer.startedAt, AT);
+});
+
+test('elapsed time falls back to the earliest recorded activity start and is prominent in the header', () => {
+  const timeline = projectTestDesignActivity({ intake: analyzedIntake() });
+  const markup = testDesignActivityMarkup(timeline);
+  assert.equal(timeline.processTimer.startedAt, AT);
+  assert.match(markup, /class="test-design-activity-elapsed"/);
+  assert.match(markup, /Elapsed/);
+});
+
+test('elapsed process time freezes when the automatic run completes', () => {
+  const session = automaticSession({
+    initialAutoRun: { ...automaticSession().initialAutoRun, status: 'completed', completedAt: LATER },
+  });
+  const timeline = projectTestDesignActivity({
+    session,
+    run: runningRun({ status: 'success', completed: 3, completedAt: LATER }),
+  });
+  assert.equal(timeline.processTimer.running, false);
+  assert.equal(timeline.processTimer.stoppedAt, LATER);
 });
 
 test('10 recovery attempts are bounded children of a real workflow activity', () => {
@@ -319,6 +445,21 @@ test('16 frontend renders a structured activity timeline', () => {
   assert.match(html, /Preparing Test Cases/);
 });
 
+test('activity stays hidden before work starts and appears once a step starts or completes', () => {
+  assert.equal(testDesignActivityHasStarted({ activities: [{ status: 'pending' }, { status: 'waiting' }] }), false);
+  assert.equal(testDesignActivityHasStarted({ activities: [{ status: 'waiting' }, { status: 'skipped' }] }), false);
+  assert.equal(testDesignActivityHasStarted({ activities: [{ status: 'running' }] }), true);
+  assert.equal(testDesignActivityHasStarted({ activities: [{ status: 'completed' }] }), true);
+});
+
+test('a new intake waiting for files has no visible activity timer', () => {
+  const timeline = projectTestDesignActivity({
+    intake: { id: 'intake-new', status: 'awaiting_context', createdAt: AT },
+  });
+  assert.equal(timeline.processTimer, null);
+  assert.equal(testDesignActivityHasStarted(timeline), false);
+});
+
 test('frontend keeps activity expanded while the overall workflow is still running', () => {
   const timeline = projectTestDesignActivity({ session: automaticSession(), run: runningRun() });
   const html = testDesignActivityMarkup(timeline);
@@ -415,4 +556,60 @@ test('live activity event overlays persisted state without changing the owner', 
   assert.equal(byType(timeline, 'preflight_validation').status, 'running');
   assert.equal(byType(timeline, 'preflight_validation').progress.current, 1);
   assert.equal(intake.status, 'preflighting');
+});
+
+test('preparation progress counts completed attempts while prepared plans remain a separate measure', () => {
+  const intake = analyzedIntake({
+    status: 'preflighting',
+    preflight: {
+      id: 'preflight-1',
+      status: 'preparing',
+      completedCases: 4,
+      totalCases: 7,
+      preparedPlans: Array.from({ length: 4 }, (_, index) => ({ draftCaseId: `case-${index + 1}` })),
+      caseIssues: [{ id: 'issue-1', caseId: 'case-5', type: 'preparation_error', status: 'unresolved' }],
+      preparationProgress: {
+        completedCases: 4,
+        completedPreparations: 5,
+        totalCases: 7,
+        currentCaseId: 'case-6',
+      },
+    },
+  });
+  const activity = byType(projectTestDesignActivity({ intake }), 'case_preparation');
+  assert.deepEqual(activity.progress, { current: 5, total: 7 });
+  assert.equal(activity.evidence.compiledCount, 4);
+});
+
+test('preparation activity events use the same processed-case count as persisted progress', () => {
+  const timeline = projectTestDesignActivityEvent({
+    intake: analyzedIntake({ status: 'preflighting' }),
+    event: {
+      phase: 'preparing_preflight',
+      completedCases: 4,
+      preparedCases: 4,
+      completedPreparations: 7,
+      totalCases: 7,
+      message: 'Preparing test cases.',
+    },
+  });
+  assert.deepEqual(byType(timeline, 'case_preparation').progress, { current: 7, total: 7 });
+});
+
+test('first live preparation event activates the step despite a newer pending snapshot timestamp', () => {
+  const intake = analyzedIntake({ status: 'awaiting_layer_selection' });
+  const snapshot = projectTestDesignActivity({ intake });
+  const newerSnapshot = {
+    ...snapshot,
+    activities: snapshot.activities.map(activity => activity.type === 'case_preparation'
+      ? { ...activity, updatedAt: '2026-08-14T10:10:00.000Z' }
+      : activity),
+  };
+  const event = projectTestDesignActivityEvent({
+    intake,
+    event: { phase: 'preparing_preflight', message: 'Compiling browser steps.', completedPreparations: 0, totalCases: 3, at: LATER },
+  });
+  const merged = mergeTestDesignActivityTimeline(newerSnapshot, event);
+  assert.equal(byType(merged, 'case_preparation').status, 'running');
+  assert.equal(merged.currentActivityId, byType(merged, 'case_preparation').activityId);
 });

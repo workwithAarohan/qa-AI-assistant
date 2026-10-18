@@ -378,7 +378,32 @@ test('requirement answers stop at layer selection until QA explicitly generates 
   });
 });
 
-test('proposal approval compiles without running the app; certification performs the single authoritative run', async t => {
+test('approving a proposal automatically starts certification after browser steps compile', async t => {
+  const { repository } = fixture(t);
+  const intake = stageProposal(repository);
+  const preflight = createPreflight(repository);
+  const certification = createCertification(repository);
+  const service = createFeatureService(repository, {
+    preflightService: preflight,
+    certificationService: certification,
+  });
+
+  service.confirmIntakeCases(APP_ID, intake.id, {
+    analysisId: intake.analysis.id,
+    proposalRevision: intake.proposalRevision,
+    action: 'approve',
+    caseIds: [intake.proposedCases[0].id],
+  });
+  await preflight.waitForIdle(APP_ID, intake.id);
+  await certification.waitForIdle(APP_ID, intake.id);
+
+  const completed = repository.getIntake(APP_ID, intake.id);
+  assert.equal(completed.status, 'converted');
+  assert.equal(completed.certification.status, 'completed');
+  assert.equal(completed.certification.caseResults[0].status, 'passed');
+});
+
+test('proposal approval compiles then automatically starts certification without a second approval', async t => {
   const { repository } = fixture(t);
   const proposed = stageProposal(repository);
   let preparationExecutions = 0;
@@ -432,21 +457,12 @@ test('proposal approval compiles without running the app; certification performs
   });
   await preflight.waitForIdle(APP_ID, proposed.id);
   const prepared = repository.getIntake(APP_ID, proposed.id);
-  assert.equal(prepared.status, 'preparation_complete');
+  assert.ok(['preparation_complete', 'preparing_plan', 'certifying', 'converted'].includes(prepared.status));
   assert.equal(prepared.preflight.status, 'prepared');
   assert.deepEqual(prepared.preflight.caseResults.map(result => result.status), ['prepared']);
   assert.equal(preparationExecutions, 0, 'step compilation must not execute the application');
-  assertLifecycle(projectTestDesignLifecycle({ intake: prepared }), {
-    phase: PHASE.VALIDATE,
-    status: STATUS.VALIDATION_COMPLETE,
-    gate: GATE.NEEDS_VALIDATION_APPROVAL,
-    nextAction: ACTION.APPROVE_VALIDATION,
-    waitingFor: WAITING.USER,
-  });
-
-  service.approveIntake(APP_ID, proposed.id, decision);
   await certification.waitForIdle(APP_ID, proposed.id);
-  assert.equal(certificationExecutions, 1, 'certification is the only application test run');
+  assert.equal(certificationExecutions, 1, 'certification runs the approved application check');
   assert.equal(repository.getIntake(APP_ID, proposed.id).status, 'converted');
 });
 

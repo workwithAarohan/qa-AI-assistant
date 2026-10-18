@@ -88,6 +88,7 @@ export function normalizeGroundedPlanState(plan, {
 } = {}) {
   const states = expectedStateBySelector(expectedResults);
   const expectedSelectors = new Set(states.keys());
+  const browserSelectors = extractBrowserSelectors(browserContext);
   const expectedText = (Array.isArray(expectedResults) ? expectedResults : []).join('\n').toLowerCase();
   let targetPath = null;
   try {
@@ -97,8 +98,16 @@ export function normalizeGroundedPlanState(plan, {
   const steps = (plan?.steps || []).map(step => {
       const action = canonicalUiAction(step.action);
       let selector = String(step.selector || '').trim();
+      if (['expect', 'assertText'].includes(action) && selector.startsWith('#')
+        && !browserSelectors.has(selector) && !expectedSelectors.has(selector)) {
+        const suffix = selector.split('-').at(-1);
+        const matches = [...expectedSelectors].filter(candidate =>
+          candidate.split('-').at(-1) === suffix && browserSelectors.has(candidate));
+        if (matches.length === 1) selector = matches[0];
+      }
       if (action === 'assertText' && expectedText
-        && !expectedText.includes(String(step.value || '').trim().toLowerCase())) {
+        && String(step.value || '').trim()
+        && !expectedText.includes(String(step.value).trim().toLowerCase())) {
         return null;
       }
       if (action === 'assertText' && expectedSelectors.size && !expectedSelectors.has(selector)) {
@@ -117,9 +126,15 @@ export function normalizeGroundedPlanState(plan, {
         return { ...step, action, selector, value: state.value };
       }
       if (action === 'assertText' && !String(step.value || '').trim()) {
-        if (state?.value) return { ...step, action, value: state.value };
+        if (state?.value) return { ...step, action, selector, value: state.value };
         if (state?.empty && new RegExp(`\\binput\\s+${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b[^\\n]*placeholder=`, 'i').test(browserContext)) {
           const normalized = { ...step, action: 'expect', selector: `${selector}:placeholder-shown` };
+          delete normalized.value;
+          return normalized;
+        }
+        if (state && /\b(?:visible|displayed|appears?|present)\b/i.test(state.text)
+          && browserSelectors.has(selector)) {
+          const normalized = { ...step, action: 'expect', selector };
           delete normalized.value;
           return normalized;
         }

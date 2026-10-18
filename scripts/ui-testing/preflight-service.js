@@ -160,6 +160,9 @@ export function createIntakePreflightService({
       ...intake.preflight.activity,
       completedCases: intake.preflight.completedCases,
       totalCases: intake.preflight.totalCases,
+      preparedCases: intake.preflight.preparedPlans.length,
+      preparationProgress: intake.preflight.preparationProgress,
+      completedPreparations: intake.preflight.preparationProgress?.completedPreparations,
     });
     return intake;
   }
@@ -1048,21 +1051,24 @@ export function createIntakePreflightService({
   function preparationIssue(testCase, error, previousIssue = null, correctionAttempt = false) {
     const selectorIssue = /selector|element not found|locator|visible/i.test(String(error?.message || error));
     const attempts = Number(previousIssue?.attempts || 0) + (correctionAttempt ? 1 : 0);
-    const correctionAvailable = selectorIssue && attempts < maxRepairs;
+    const correctionAvailable = attempts < maxRepairs;
     return {
       id: previousIssue?.id || crypto.randomUUID(),
       caseId: testCase.id,
       caseTitle: testCase.title,
-      type: correctionAvailable
-        ? 'selector_issue'
-        : selectorIssue ? 'automation_unresolved' : 'preparation_error',
+      type: selectorIssue
+        ? correctionAvailable ? 'selector_issue' : 'automation_unresolved'
+        : 'preparation_error',
       status: 'unresolved',
       attempts,
+      maxAttempts: maxRepairs,
       failedStep: null,
       failedIndex: -1,
       error: String(error?.message || error || 'Browser steps could not be compiled.'),
       evidence: null,
-      availableActions: ['review_manually'],
+      availableActions: correctionAvailable
+        ? [...(selectorIssue ? ['auto_fix'] : []), 'retry_case', 'review_manually']
+        : ['review_manually'],
       recoveryAuthority: correctionAvailable ? 'automatic' : 'human_review',
       recoveryMechanism: correctionAvailable ? 'targeted_auto_fix' : null,
       decision: null,
@@ -1096,7 +1102,7 @@ export function createIntakePreflightService({
         return block(appId, intakeId, {
           type: 'environment_error',
           error: 'No reset adapter is configured for this application.',
-        }, 'Sandbox preflight is unavailable until the application reset adapter is configured.');
+        }, 'I can’t run this check until the application has a configured clean-start test environment.');
       }
       await adapter.healthCheck();
       const allSelectedCases = intake.proposedCases.filter(testCase => intake.selectedCaseIds.includes(testCase.id));
@@ -1108,7 +1114,7 @@ export function createIntakePreflightService({
         return block(appId, intakeId, {
           type: 'preparation_error',
           error: 'No current test case matches this preflight request.',
-        }, 'Sandbox preflight could not find a current test case to validate.');
+        }, 'I couldn’t find the selected test case to check. Refresh the proposal and try again.');
       }
       const preserve = !!runtime.targetCaseId;
       const preservedResults = preserve
@@ -1195,7 +1201,13 @@ export function createIntakePreflightService({
               intake,
               selectedCases: [testCase],
               context: runtime.context || '',
-              runtime: { ...runtime, onProgress: () => {} },
+              runtime: {
+                ...runtime,
+                validationFeedback: runtime.validationFeedback
+                  || (preserve ? previousIssues.get(testCase.id)?.error : '')
+                  || '',
+                onProgress: () => {},
+              },
             });
             const plan = prepared.find(candidate => String(candidate.draftCaseId || candidate.scenario) === testCase.id)
               || prepared[0];
@@ -1295,7 +1307,7 @@ export function createIntakePreflightService({
             },
             caseResults,
             caseIssues,
-          }, { phase: 'running_preflight', message: 'Running each prepared case in the reset sandbox while remaining cases are compiled.' });
+          }, { phase: 'running_preflight', message: 'I’m checking each ready case from a clean application state while the remaining browser steps are prepared.' });
         }
         update(appId, intakeId, {
           status: 'running',
@@ -1455,7 +1467,7 @@ export function createIntakePreflightService({
           message: `${unresolvedIssues.length} test case${unresolvedIssues.length === 1 ? '' : 's'} need QA review. Passed cases were preserved.`,
           suppressSemanticCommentary: !!runtime.recoveryAttempt,
         });
-        repository.addIntakeMilestone(appId, intakeId, 'Sandbox validation preserved passed cases and identified targeted issues for QA review.', {
+        repository.addIntakeMilestone(appId, intakeId, 'Some cases need attention. Cases that passed are saved, and only the unresolved cases are shown for review.', {
           kind: 'preflight',
           passedCases: includedCaseIds.length,
           caseIssues: unresolvedIssues,
@@ -1478,8 +1490,8 @@ export function createIntakePreflightService({
         caseIssues,
         blockedIssue: null,
         completedAt: now(),
-      }, { phase: 'preflight_passed', message: 'Validation complete. Review corrections and possible defects before creating the test plan.' });
-      repository.addIntakeMilestone(appId, intakeId, 'Validation complete. Review the selector corrections and possible defects before creating the test plan.', {
+      }, { phase: 'preflight_passed', message: 'The clean-start application check is complete. Review any automation corrections or possible product issues before creating the Test Design.' });
+      repository.addIntakeMilestone(appId, intakeId, 'The clean-start application check is complete. Review any automation corrections or possible product issues before creating the Test Design.', {
         kind: 'validation_summary',
         passedCases: includedCaseIds.length,
         correctedCases: selectorCorrections.length,
@@ -1494,7 +1506,7 @@ export function createIntakePreflightService({
           ? 'preparation_error'
           : 'environment_error',
         error: error.message,
-      }, `Sandbox preflight could not continue: ${error.message}`);
+      }, `I couldn’t check the cases against the application: ${error.message}`);
     } finally {
       if (runtime.recoveryAttempt) {
         const latest = repository.getIntake(appId, intakeId);
@@ -1548,7 +1560,7 @@ export function createIntakePreflightService({
       throw new Error('The proposed cases changed before preflight started.');
     }
     if (intake.reconnaissance?.status !== 'ready') {
-      throw new Error('Browser reconnaissance must pass before sandbox preflight.');
+      throw new Error('Open and inspect the documented application page before checking the test cases.');
     }
     const selectedCases = intake.proposedCases.filter(testCase => intake.selectedCaseIds.includes(testCase.id));
     if (!selectedCases.length) throw new Error('Select at least one proposed test case.');
@@ -1578,7 +1590,7 @@ export function createIntakePreflightService({
         caseIssues: [],
         recoveryTelemetry: [],
         blockedIssue: null,
-        activity: { phase: 'queued', message: 'Sandbox preflight is queued.', at: now() },
+        activity: { phase: 'queued', message: 'The clean-start application check is queued.', at: now() },
         startedAt: now(),
         updatedAt: now(),
         completedAt: null,
@@ -1641,10 +1653,6 @@ export function createIntakePreflightService({
         resultsByIndex[index] = { caseId: testCase.id, title: testCase.title, status: 'prepared', planHash: groundedPlan.planHash };
       } catch (error) {
         const issue = preparationIssue(testCase, error);
-        issue.type = 'preparation_error';
-        issue.availableActions = ['edit_case', 'exclude_case'];
-        issue.recoveryAuthority = 'human_review';
-        issue.recoveryMechanism = null;
         issuesByIndex[index] = issue;
         resultsByIndex[index] = { caseId: testCase.id, title: testCase.title, status: 'failed', issue, planHash: null };
       }
@@ -1690,9 +1698,9 @@ export function createIntakePreflightService({
       },
       executionProgress: { completedCases: 0, totalCases: selectedCases.length, currentCaseId: null },
       completedAt: now(),
-    }, hasIssues
-      ? { phase: 'preparation_needs_review', label: 'Step preparation needs review', message: `${caseIssues.length} case${caseIssues.length === 1 ? '' : 's'} could not be compiled. Successfully prepared cases were preserved.` }
-      : { phase: 'steps_prepared', label: 'Browser steps ready', message: `All ${preparedPlans.length} selected cases have validated browser steps. Certification will perform the application run after approval.` });
+      }, hasIssues
+      ? { phase: 'preparation_needs_review', label: 'Some cases need attention', message: `${caseIssues.length} case${caseIssues.length === 1 ? '' : 's'} need edits because I couldn’t match every step to a page control or expected result. The other ${preparedPlans.length} prepared case${preparedPlans.length === 1 ? '' : 's'} are kept.` }
+      : { phase: 'steps_prepared', label: 'Tests are ready', message: `The browser actions and expected results are ready for all ${preparedPlans.length} selected cases. Approving will run them in the application.` });
     repository.addIntakeMilestone(appId, intakeId, hasIssues
       ? 'Browser-step compilation finished with cases needing review; no application tests were run.'
       : 'Browser-step compilation finished; no application tests were run. Certification is the authoritative application run.', {
@@ -1700,7 +1708,77 @@ export function createIntakePreflightService({
       preparedCases: preparedPlans.length,
       needsReview: caseIssues.map(issue => issue.caseId),
     });
+    if (!hasIssues && typeof runtime.onPrepared === 'function') {
+      try {
+        await runtime.onPrepared(completed);
+      } catch (error) {
+        const message = `Browser steps are ready, but I could not start the approved application checks: ${error.message}`;
+        repository.addIntakeMilestone(appId, intakeId, message, { kind: 'automatic_certification_handoff_error' });
+        update(appId, intakeId, { status: 'preparation_complete' }, {
+          phase: 'prepared',
+          label: 'Tests ready, approval handoff needs attention',
+          message,
+        });
+      }
+    }
     return completed;
+  }
+
+  async function retryCompiledCase(appId, intakeId, input, runtime) {
+    const intake = repository.getIntake(appId, intakeId);
+    const testCase = intake.proposedCases.find(candidate => candidate.id === input.caseId);
+    const previousIssue = intake.preflight.caseIssues.find(candidate => candidate.caseId === input.caseId);
+    update(appId, intakeId, {
+      status: 'preparing',
+      currentCaseId: testCase.id,
+    }, { phase: 'preparing_steps', label: `Retrying ${testCase.title}`, message: `Correcting generated browser steps for ${testCase.title} using the documented outcomes and target page.` });
+    let plan = null;
+    let issue = null;
+    try {
+      const plans = await preparePlans({
+        appId,
+        intake,
+        selectedCases: [testCase],
+        context: runtime.context || '',
+        runtime: { ...runtime, validationFeedback: previousIssue.error, onProgress: () => {} },
+      });
+      const prepared = plans.find(candidate => String(candidate.draftCaseId || candidate.scenario) === testCase.id) || plans[0];
+      if (!prepared) throw new Error('No validated browser-step plan was returned for this case.');
+      plan = { ...prepared, planHash: planHash(prepared, { intake, testCase }) };
+    } catch (error) {
+      issue = preparationIssue(testCase, error, previousIssue, true);
+    }
+    const current = repository.getIntake(appId, intakeId);
+    if (current.preflight?.id !== input.preflightId
+      || current.analysis?.id !== input.analysisId
+      || current.proposalRevision !== Number(input.proposalRevision)) return current;
+    const preparedPlans = current.preflight.preparedPlans.filter(candidate =>
+      String(candidate.draftCaseId || candidate.scenario) !== testCase.id);
+    if (plan) preparedPlans.push(plan);
+    const caseResults = current.preflight.caseResults.filter(candidate => candidate.caseId !== testCase.id);
+    caseResults.push(plan
+      ? { caseId: testCase.id, title: testCase.title, status: 'prepared', planHash: plan.planHash }
+      : { caseId: testCase.id, title: testCase.title, status: 'failed', issue, planHash: null });
+    const caseIssues = current.preflight.caseIssues.filter(candidate => candidate.caseId !== testCase.id);
+    if (issue) caseIssues.push(issue);
+    return update(appId, intakeId, {
+      status: caseIssues.length ? 'needs_review' : 'prepared',
+      currentCaseId: null,
+      completedCases: preparedPlans.length,
+      preparedPlans,
+      caseResults,
+      caseIssues,
+      blockedIssue: caseIssues[0] || null,
+      preparationProgress: {
+        completedCases: preparedPlans.length,
+        completedPreparations: current.preflight.totalCases,
+        totalCases: current.preflight.totalCases,
+        currentCaseId: null,
+      },
+      completedAt: now(),
+    }, issue
+      ? { phase: 'preparation_needs_review', label: 'One case still needs attention', message: `${testCase.title} still has a step that does not match the application page. Other prepared cases are kept.` }
+      : { phase: 'steps_prepared', label: 'Browser steps ready', message: `${testCase.title} now has validated browser steps. Other prepared cases were preserved.` });
   }
 
   function prepare(appId, intakeId, input = {}, runtime = {}) {
@@ -1753,7 +1831,7 @@ export function createIntakePreflightService({
   function retry(appId, intakeId, input = {}, runtime = {}) {
     const intake = repository.getIntake(appId, intakeId);
     if (!intake?.preflight || !['blocked', 'needs_review'].includes(intake.preflight.status)) {
-      throw new Error('Sandbox preflight is not waiting for a retry.');
+      throw new Error('The clean-start application check is not waiting for a retry.');
     }
     return start(appId, intakeId, {
       analysisId: input.analysisId || intake.analysis.id,
@@ -1858,8 +1936,8 @@ export function createIntakePreflightService({
       String(issue.caseId) === String(caseId) && issue.status !== 'resolved'
         ? {
             ...issue,
-            availableActions: recoveryStopped
-              ? (issue.availableActions || []).filter(action => action !== 'auto_fix')
+            availableActions: recoveryNeedsReview
+              ? (issue.availableActions || []).filter(action => !['auto_fix', 'retry_case'].includes(action))
               : issue.availableActions,
             recoveryAuthority: recoveryNeedsReview ? 'human_review' : issue.recoveryAuthority,
             recoveryPolicy: coordinated.policy || null,
@@ -2108,7 +2186,7 @@ export function createIntakePreflightService({
   function retryCase(appId, intakeId, input = {}, runtime = {}) {
     const intake = repository.getIntake(appId, intakeId);
     if (!intake?.preflight || !['blocked', 'needs_review'].includes(intake.preflight.status)) {
-      throw new Error('Sandbox preflight is not waiting for a targeted retry.');
+      throw new Error('This case is not waiting for a targeted retry.');
     }
     if (input.preflightId !== intake.preflight.id) throw new Error('This preflight result is stale.');
     if (input.analysisId !== intake.analysis?.id) throw new Error('The source analysis changed before retry.');
@@ -2121,6 +2199,21 @@ export function createIntakePreflightService({
       throw new Error('This test case requires a QA decision and cannot be retried as an automation correction.');
     }
     if (!intake.selectedCaseIds.includes(caseId)) throw new Error('This test case is no longer selected.');
+    if (intake.preflight.mode === 'compile_only') {
+      if (!['preparation_error', 'selector_issue'].includes(issue.type)
+        || (!issue.availableActions?.some(action => ['auto_fix', 'retry_case'].includes(action))
+          && Number(issue.attempts || 0) >= maxRepairs)) {
+        throw new Error('This preparation issue has no safe automatic retry available.');
+      }
+      const key = jobKey(appId, intakeId);
+      if (!jobs.has(key)) {
+        const job = Promise.resolve()
+          .then(() => retryCompiledCase(appId, intakeId, input, runtime))
+          .finally(() => jobs.delete(key));
+        jobs.set(key, job);
+      }
+      return repository.getIntake(appId, intakeId);
+    }
     if (runtime.coordinatorDispatch === true) {
       launch(appId, intakeId, {
         ...runtime,

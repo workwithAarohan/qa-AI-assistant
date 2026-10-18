@@ -1266,6 +1266,17 @@ Return only JSON:
       proposalRevision: intake.proposalRevision,
     }, {
       context: sessionContext(repository, appId, intake),
+      onPrepared: completed => {
+        if (!certificationService
+          || completed.status !== 'preparation_complete'
+          || completed.preflight?.status !== 'prepared'
+          || completed.analysis?.proposalStatus !== 'confirmed') return;
+        return approveIntake(appId, intakeId, {
+          analysisId: completed.analysis.id,
+          proposalRevision: completed.proposalRevision,
+          caseIds: completed.selectedCaseIds,
+        }, { context: sessionContext(repository, appId, completed) });
+      },
     });
   }
 
@@ -1859,7 +1870,6 @@ Return only JSON:
     }
     const analysis = { ...intake.analysis, status: 'generating_cases', error: null };
     intake = repository.updateIntake(appId, intakeId, { status: 'generating_cases', analysis });
-    emitIntakeActivity(appId, intakeId, 'generating_cases', 'Generating UI test cases');
     try {
       return await generateCases(appId, intake, analysis, 'intake');
     } catch (error) {
