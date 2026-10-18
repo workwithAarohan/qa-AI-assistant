@@ -137,6 +137,9 @@ export async function captureRouteEvidence(url, { launchBrowser } = {}) {
   const page = await browser.newPage();
   const consoleErrors = [];
   const networkFailures = [];
+  const networkRequests = [];
+  const observedRequests = new Map();
+  const routeOrigin = new URL(url).origin;
   page.on('console', message => {
     if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 500));
   });
@@ -145,6 +148,30 @@ export async function captureRouteEvidence(url, { launchBrowser } = {}) {
       url: request.url(),
       error: request.failure()?.errorText || 'Request failed',
     });
+  });
+  page.on('request', request => {
+    if (!['xhr', 'fetch'].includes(request.resourceType())) return;
+    let requestUrl;
+    try {
+      const parsed = new URL(request.url());
+      requestUrl = `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      return;
+    }
+    const record = {
+      url: requestUrl,
+      method: request.method(),
+      resourceType: request.resourceType(),
+      sameOrigin: new URL(request.url()).origin === routeOrigin,
+      status: null,
+      trigger: 'documented_route_load',
+    };
+    observedRequests.set(request, record);
+    networkRequests.push(record);
+  });
+  page.on('response', response => {
+    const record = observedRequests.get(response.request());
+    if (record) record.status = response.status();
   });
 
   try {
@@ -221,6 +248,7 @@ export async function captureRouteEvidence(url, { launchBrowser } = {}) {
       ok: response ? response.ok() : true,
       consoleErrors,
       networkFailures,
+      networkRequests,
       error: null,
     };
   } catch (error) {
@@ -235,6 +263,7 @@ export async function captureRouteEvidence(url, { launchBrowser } = {}) {
       ok: false,
       consoleErrors,
       networkFailures,
+      networkRequests,
       error: error.message,
     };
   } finally {
@@ -347,6 +376,17 @@ export function createBrowserReconnaissanceService({
           text: `${element.tag}${element.selector ? ` ${element.selector}` : ''}${element.label ? ` labelled "${element.label}"` : ''}${element.text ? ` containing "${element.text}"` : ''}${element.options?.length ? ` with options ${element.options.map(option => option.label).join(', ')}` : ''}.`,
         });
         return { ...element, evidenceId };
+      });
+      route.networkRequests = (route.networkRequests || []).map((request, requestIndex) => {
+        const evidenceId = `browser:request:${routeIndex + 1}:${requestIndex + 1}`;
+        browserEvidence.push({
+          id: evidenceId,
+          kind: 'network_request',
+          route: route.requestedUrl,
+          ...request,
+          text: `${request.method} ${request.url} (${request.resourceType}, ${request.status ?? 'no response'}), observed during documented route load.`,
+        });
+        return { ...request, evidenceId };
       });
     });
 

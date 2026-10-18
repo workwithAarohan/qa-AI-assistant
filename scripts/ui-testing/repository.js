@@ -32,6 +32,7 @@ import {
   normalizeTestDesignReview,
   testDesignReviewScopeHash,
 } from './test-design-review.js';
+import { emptyTestStrategy, normalizeTestStrategy } from './test-strategy.js';
 
 const SCHEMA_VERSION = 1;
 const CANDIDATE_CASE_STATE_VERSION = 1;
@@ -41,6 +42,7 @@ const INTAKE_STATUSES = new Set([
   'collecting_context',
   'analyzing',
   'awaiting_answers',
+  'awaiting_layer_selection',
   'generating_cases',
   'waiting_for_confirmation',
   'reviewing_cases',
@@ -109,6 +111,7 @@ function emptyAnalysis() {
     requirementIntelligence: emptyRequirementIntelligence(),
     semanticCoverage: emptySemanticCoverage(),
     testDesignReview: emptyTestDesignReview(),
+    testStrategy: emptyTestStrategy(),
     riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
     proposedCases: [],
     proposalStatus: null,
@@ -301,6 +304,7 @@ function normalizeSession(session) {
   if (!session) return null;
   const storedAnalysis = session.analysis || {};
   const analysis = { ...emptyAnalysis(), ...storedAnalysis };
+  const reconnaissance = normalizeReconnaissance(session.reconnaissance);
   analysis.requirementIntelligence = normalizeRequirementIntelligence(storedAnalysis.requirementIntelligence, {
     sourceEvidenceIds: (analysis.facts || []).map(fact => fact.id),
     conflictEvidenceIds: (analysis.conflicts || []).map(conflict => conflict.id),
@@ -323,11 +327,21 @@ function normalizeSession(session) {
     analysis,
     analysis.proposedCases,
   );
+  analysis.testStrategy = normalizeTestStrategy(storedAnalysis.testStrategy, {
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+  });
+  const testStrategy = normalizeTestStrategy({
+    ...analysis.testStrategy,
+    ...(session.testStrategy || {}),
+    recommendations: analysis.testStrategy.recommendations,
+  }, { allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance) });
   analysis.proposalStatus = storedAnalysis.proposalStatus
     || (analysis.status === 'ready' && draftCases.length ? 'approved' : null);
   return {
     ...session,
     analysis,
+    reconnaissance,
+    testStrategy,
     analysisStatus: session.analysisStatus || 'not_started',
     clarificationQuestions: Array.isArray(session.clarificationQuestions) ? session.clarificationQuestions : [],
     artifactIds: Array.isArray(session.artifactIds) ? session.artifactIds : [],
@@ -384,6 +398,14 @@ function normalizeIntake(intake) {
     analysis.proposedCases,
     reconnaissance,
   );
+  analysis.testStrategy = normalizeTestStrategy(staleAnalysis ? null : storedAnalysis.testStrategy, {
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+  });
+  const testStrategy = normalizeTestStrategy({
+    ...analysis.testStrategy,
+    ...(intake.testStrategy || {}),
+    recommendations: analysis.testStrategy.recommendations,
+  }, { allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance) });
   const normalized = {
     ...intake,
     status: staleAnalysis
@@ -395,6 +417,7 @@ function normalizeIntake(intake) {
     artifactIds: Array.isArray(intake.artifactIds) ? intake.artifactIds : [],
     conversation: Array.isArray(intake.conversation) ? intake.conversation : [],
     analysis,
+    testStrategy,
     proposedCases: !staleAnalysis && Array.isArray(intake.proposedCases)
       ? normalizeCasesForAnalysis(intake.proposedCases, analysis, reconnaissance).cases
       : analysis.proposedCases,
@@ -461,6 +484,9 @@ function normalizeDraftCase(input, index = 0) {
     expectedResults: Array.isArray(input.expectedResults) ? input.expectedResults.map(String).filter(Boolean) : [],
     dependencies: Array.isArray(input.dependencies) ? input.dependencies.map(String).filter(Boolean) : [],
     priority: ['low', 'medium', 'high', 'critical'].includes(input.priority) ? input.priority : 'medium',
+    layer: ['UI', 'API', 'DATA_VALIDATION', 'PERFORMANCE'].includes(String(input.layer || '').toUpperCase())
+      ? String(input.layer).toUpperCase()
+      : 'UI',
     route: input.route || null,
     requirementEvidenceIds: Array.isArray(input.requirementEvidenceIds)
       ? input.requirementEvidenceIds.map(String).filter(Boolean)
@@ -1064,6 +1090,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       draftCases: [],
       caseRevision: 0,
       pendingCaseInstruction: null,
+      testStrategy: emptyTestStrategy(),
+      reconnaissance: emptyReconnaissance(),
       caseChangeHistory: [],
       candidateCases: [],
       finalIncludedCaseIds: [],
@@ -1094,6 +1122,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       artifactIds: [],
       conversation: [],
       analysis: emptyAnalysis(),
+      testStrategy: emptyTestStrategy(),
+      reconnaissance: emptyReconnaissance(),
       proposedCases: [],
       candidateCases: [],
       proposalRevision: 0,
@@ -1167,6 +1197,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       'status', 'artifactIds', 'conversation', 'expiresAt', 'analysis', 'proposedCases', 'proposalRevision',
       'selectedCaseIds', 'caseChangeHistory', 'pendingCaseInstruction', 'activeQuestionGapId',
       'draftGapAnswers',
+      'testStrategy',
       'reconnaissance', 'contracts', 'preflight', 'certification',
       'convertedSessionId', 'supersededAt', 'supersededReason',
     ]) {
@@ -1282,6 +1313,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         : { featureName: intake.featureTarget?.name || intake.title }),
       recoveryAttempts: intake.recoveryAttempts,
       recoveryDecisionEvaluations: intake.recoveryDecisionEvaluations,
+      testStrategy: intake.testStrategy,
+      reconnaissance: intake.reconnaissance,
     };
     let session = null;
     const artifactSnapshot = readDocument(appId, 'artifacts');
@@ -1309,6 +1342,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         artifactIds: ownedArtifacts.map(artifact => artifact.id),
         conversation: intake.conversation,
         analysis: intake.analysis,
+        testStrategy: intake.testStrategy,
+        reconnaissance: intake.reconnaissance,
         analysisStatus: 'ready',
         draftCases: intake.proposedCases,
         candidateCases: intake.candidateCases,
@@ -1693,7 +1728,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const allowed = [
       'status', 'analysisStatus', 'clarificationQuestions', 'analysis', 'draftCases', 'planId', 'runIds',
       'promotedDraftCaseIds', 'artifactIds', 'conversation', 'caseRevision', 'pendingCaseInstruction', 'caseChangeHistory',
-      'candidateCases', 'finalIncludedCaseIds', 'certification',
+      'candidateCases', 'finalIncludedCaseIds', 'certification', 'testStrategy', 'reconnaissance',
       'initialAutoRun',
     ];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];

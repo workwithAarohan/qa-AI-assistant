@@ -1730,6 +1730,21 @@ wss.on('connection', ws => {
       return;
     }
 
+    if (type === 'update_design_intake_strategy') {
+      try {
+        const intake = data?.generateCases
+          ? await featureSessionService.generateIntakeCases(currentApp.id, data?.intakeId, data || {})
+          : featureSessionService.updateIntakeTestStrategy(currentApp.id, data?.intakeId, data || {});
+        send(ws, 'design_intake_state', {
+          ...intake,
+          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
+        });
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_strategy' });
+      }
+      return;
+    }
+
     if (type === 'submit_design_intake_gap_answers') {
       try {
         send(ws, 'agent_state', 'thinking');

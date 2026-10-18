@@ -12,6 +12,7 @@ export const TEST_DESIGN_STATUSES = Object.freeze({
   ANALYZING_REQUIREMENTS: 'ANALYZING_REQUIREMENTS',
   SEARCHING_BROWSER_CONTEXT: 'SEARCHING_BROWSER_CONTEXT',
   REQUIREMENTS_NEED_INPUT: 'REQUIREMENTS_NEED_INPUT',
+  SELECTING_TESTING_LAYERS: 'SELECTING_TESTING_LAYERS',
   GENERATING_PROPOSAL: 'GENERATING_PROPOSAL',
   PROPOSAL_READY: 'PROPOSAL_READY',
   AWAITING_PROPOSAL_APPROVAL: 'AWAITING_PROPOSAL_APPROVAL',
@@ -54,6 +55,7 @@ export const TEST_DESIGN_NEXT_ACTIONS = Object.freeze({
   WAIT_FOR_ANALYSIS: 'WAIT_FOR_ANALYSIS',
   WAIT_FOR_BROWSER_CONTEXT: 'WAIT_FOR_BROWSER_CONTEXT',
   RESOLVE_REQUIREMENT_GAPS: 'RESOLVE_REQUIREMENT_GAPS',
+  SELECT_TESTING_LAYERS: 'SELECT_TESTING_LAYERS',
   WAIT_FOR_TEST_CASES: 'WAIT_FOR_TEST_CASES',
   REVIEW_TEST_CASES: 'REVIEW_TEST_CASES',
   APPROVE_TEST_CASES: 'APPROVE_TEST_CASES',
@@ -256,6 +258,9 @@ function projectIntake(intake) {
   if (status === 'awaiting_answers') {
     return state(DECIDE, STATUS.REQUIREMENTS_NEED_INPUT, GATE.NEEDS_REQUIREMENT_DECISION, ACTION.RESOLVE_REQUIREMENT_GAPS, WAITING.USER);
   }
+  if (status === 'awaiting_layer_selection') {
+    return state(DECIDE, STATUS.SELECTING_TESTING_LAYERS, GATE.NONE, ACTION.SELECT_TESTING_LAYERS, WAITING.USER);
+  }
   if (status === 'analyzing') {
     if (['inspecting', 'running'].includes(reconnaissanceStatus)) {
       return state(UNDERSTAND, STATUS.SEARCHING_BROWSER_CONTEXT, GATE.NONE, ACTION.WAIT_FOR_BROWSER_CONTEXT, WAITING.SYSTEM);
@@ -329,6 +334,9 @@ function projectSession(session, plan, run) {
   const unresolvedGaps = (session?.analysis?.gaps || []).some(gap => gap.blocking !== false && !gap.selectedOptionId);
   if (unresolvedGaps || analysisStatus === 'awaiting_gap_resolution') {
     return state(DECIDE, STATUS.REQUIREMENTS_NEED_INPUT, GATE.NEEDS_REQUIREMENT_DECISION, ACTION.RESOLVE_REQUIREMENT_GAPS, WAITING.USER);
+  }
+  if (analysisStatus === 'awaiting_layer_selection') {
+    return state(DECIDE, STATUS.SELECTING_TESTING_LAYERS, GATE.NONE, ACTION.SELECT_TESTING_LAYERS, WAITING.USER);
   }
   if (['analyzing', 'generating_cases'].includes(analysisStatus)) {
     return state(

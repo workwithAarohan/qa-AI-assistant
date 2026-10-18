@@ -975,6 +975,8 @@ function renderAttachedAssistantContext() {
   const attachButton = document.getElementById('chat-attach-btn');
   const intakeQuestionActive = context.type === 'test_design_intake'
     && activeDesignIntake?.status === 'awaiting_answers';
+  const intakeLayerChoiceActive = context.type === 'test_design_intake'
+    && activeDesignIntake?.status === 'awaiting_layer_selection';
   if (!intakeQuestionActive) {
     document.querySelectorAll('[data-design-intake-questions]').forEach(question => question.remove());
   }
@@ -993,7 +995,7 @@ function renderAttachedAssistantContext() {
       'converted',
       'superseded',
     ].includes(activeDesignIntake?.status);
-  const composerLocked = intakeQuestionActive || intakeTerminal;
+  const composerLocked = intakeQuestionActive || intakeLayerChoiceActive || intakeTerminal;
   const attachmentsAllowed = ['test_design', 'test_design_intake'].includes(context.type) && !composerLocked;
   if (bar) bar.hidden = !contextual;
   if (label) label.textContent = context.label || context.type.replace(/_/g, ' ');
@@ -1003,8 +1005,8 @@ function renderAttachedAssistantContext() {
   if (sendButton) sendButton.disabled = composerLocked;
   if (attachButton) {
     attachButton.disabled = !attachmentsAllowed;
-    attachButton.title = intakeQuestionActive
-      ? 'Answer the active requirement question before attaching more files'
+    attachButton.title = intakeQuestionActive || intakeLayerChoiceActive
+      ? 'Complete the current Test Design decision before attaching more files'
       : attachmentsAllowed
         ? 'Attach requirements or test data'
         : 'Start or discuss a Test Design to attach files';
@@ -1014,6 +1016,8 @@ function renderAttachedAssistantContext() {
   if (input) {
     input.placeholder = intakeQuestionActive
       ? 'Choose an answer above to continue...'
+      : intakeLayerChoiceActive
+        ? 'Choose testing layers above to continue...'
       : intakeTerminal
         ? (['preparing_plan', 'preflighting'].includes(activeDesignIntake?.status)
           ? 'AEGIS is compiling browser steps...'
@@ -1063,7 +1067,7 @@ function setAssistantOpen(open) {
   renderAssistantState();
   saveCurrentUiWorkspace();
   if (!assistantOpen) return;
-  if (activeDesignIntake?.status === 'awaiting_answers') {
+  if (['awaiting_answers', 'awaiting_layer_selection'].includes(activeDesignIntake?.status)) {
     scrollAssistantToLatest({
       selector: `[data-design-intake-questions="${CSS.escape(activeDesignIntake.id)}"]`,
       force: true,
@@ -1363,6 +1367,9 @@ ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.
 async function sendChat() {
   if (activeDesignIntake?.status === 'awaiting_answers') {
     return toast('Answer the active requirement question before continuing the conversation.');
+  }
+  if (activeDesignIntake?.status === 'awaiting_layer_selection') {
+    return toast('Choose testing layers and generate cases before continuing the conversation.');
   }
   if (['preparing_plan', 'certifying', 'awaiting_repair_review', 'certification_blocked', 'converting'].includes(activeDesignIntake?.status)) {
     return toast('Complete the active Test Design certification step before continuing.');
@@ -2672,7 +2679,7 @@ function intakeSourceDetails(source) {
   return values.slice(0, 5).join(' · ') || source.excerpt || 'Structured source extracted.';
 }
 
-function designIntakeSummaryHtml(message) {
+function designIntakeSummaryHtml(message, intake = null) {
   const structured = message.structured || {};
   const sources = structured.sourceSummaries || [];
   const knowledgeSources = structured.knowledgeSources || [];
@@ -2705,7 +2712,7 @@ function appendDesignIntakeAnalysisMessage(message, intake, { animate = false } 
   wrap.dataset.assistantContextKey = `intake:${intake.id}`;
   wrap.dataset.designIntakeAnalysis = structured.analysisId || '';
   if (!animate) {
-    wrap.innerHTML = designIntakeSummaryHtml(message);
+    wrap.innerHTML = designIntakeSummaryHtml(message, intake);
     wrap.dataset.streamComplete = 'true';
     document.getElementById('chat-msgs').appendChild(wrap);
     return wrap;
@@ -2719,7 +2726,7 @@ function appendDesignIntakeAnalysisMessage(message, intake, { animate = false } 
     wrapClass: 'intake-analysis-message',
     bubbleClass: 'intake-analysis-stream',
     finalize: ({ wrap: target }) => {
-      target.innerHTML = designIntakeSummaryHtml(message);
+      target.innerHTML = designIntakeSummaryHtml(message, activeDesignIntake || intake);
       target.dataset.assistantMessageId = message.id;
       target.dataset.assistantContextKey = `intake:${intake.id}`;
       target.dataset.designIntakeAnalysis = structured.analysisId || '';
@@ -2876,6 +2883,14 @@ function persistDesignIntakeGapDrafts() {
 
 function selectDesignIntakeGapDraft(intakeId, gapId, optionId) {
   if (!activeDesignIntake || activeDesignIntake.id !== intakeId) return;
+  if (gapId === 'performance_scope_target' && optionId === 'performance_include') {
+    const input = document.getElementById(`intake-custom-answer-${gapId}`);
+    if (input) {
+      input.placeholder = 'Enter a target, e.g. P95 under 500 ms';
+      input.focus();
+    }
+    return;
+  }
   activeDesignIntake = {
     ...activeDesignIntake,
     draftGapAnswers: {
@@ -3060,7 +3075,9 @@ function renderDesignIntakeWorkflow(intake) {
   messages.querySelectorAll(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`).forEach(element => element.remove());
   renderDesignIntakeQuestion(intake);
   const activeSummaryStream = messages.querySelector(`[data-design-intake-analysis][data-assistant-context-key="intake:${CSS.escape(intake.id)}"][data-stream-complete="false"]`);
-  if (activeSummaryStream && ['awaiting_answers', 'waiting_for_confirmation'].includes(intake?.status)) {
+  const summaryStreamIsRunning = activeSummaryStream
+    && [...assistantStreams.values()].some(stream => stream.wrap === activeSummaryStream);
+  if (summaryStreamIsRunning && ['awaiting_answers', 'awaiting_layer_selection', 'waiting_for_confirmation'].includes(intake?.status)) {
     return messages.lastElementChild;
   }
   const status = intake.status || 'collecting_context';
@@ -3072,9 +3089,11 @@ function renderDesignIntakeWorkflow(intake) {
   const certification = intake.certification || null;
   const preflight = intake.preflight || null;
   const reconnaissance = intake.reconnaissance || {};
+  const testStrategy = intake.testStrategy || analysis.testStrategy || {};
   const statusCopy = {
     analyzing: ['Reading context', 'AEGIS is extracting requirements and checking for gaps.'],
     awaiting_answers: ['Requirement decisions needed', 'Review every question, then submit all answers together.'],
+    awaiting_layer_selection: ['Choose testing layers', 'Review the recommendations, then choose which runnable layer to generate.'],
     generating_cases: ['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts.'],
     waiting_for_confirmation: ['Test proposal ready', 'Review, approve, or modify the proposed cases. Sandbox validation has not started.'],
     environment_blocked: ['Application alignment blocked', 'The documented requirements do not currently match the configured application environment.'],
@@ -3107,6 +3126,7 @@ function renderDesignIntakeWorkflow(intake) {
     'waiting_for_confirmation',
     'collecting_context',
     'analyzing',
+    'awaiting_layer_selection',
     'generating_cases',
     'environment_blocked',
     'preflighting',
@@ -3125,7 +3145,7 @@ function renderDesignIntakeWorkflow(intake) {
     return messages.lastElementChild;
   }
   const card = document.createElement('article');
-  card.className = ['reviewing_cases', 'waiting_for_confirmation', 'validation_complete', 'preparation_complete'].includes(status)
+  card.className = ['awaiting_layer_selection', 'reviewing_cases', 'waiting_for_confirmation', 'validation_complete', 'preparation_complete'].includes(status)
     ? 'design-intake-workflow'
     : ['awaiting_repair_review', 'certification_blocked', 'preflight_blocked', 'environment_blocked'].includes(status)
       ? 'design-intake-decision'
@@ -3150,7 +3170,7 @@ function renderDesignIntakeWorkflow(intake) {
     return `<div class="intake-risk-group" data-risk="${risk}">
       <header><strong>${esc(risk)}</strong><span>${group.length} case${group.length === 1 ? '' : 's'}</span></header>
       ${group.map(testCase => `<article class="intake-case-card intake-proposal-case" data-design-intake-proposal-case="${esc(testCase.id)}">
-        <input type="checkbox" data-intake-proposal-selected ${selected.has(testCase.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''} aria-label="Include ${esc(testCase.title)}">
+        <input type="checkbox" data-intake-proposal-selected ${selected.has(testCase.id) ? 'checked' : ''} ${disabled || !new Set(testStrategy.selectedLayers || ['UI']).has(testCase.layer || 'UI') ? 'disabled' : ''} aria-label="Include ${esc(testCase.title)}">
         <div class="intake-case-fields">
           <input data-intake-proposal-field="title" value="${esc(testCase.title)}" ${disabled ? 'disabled' : ''} aria-label="Case title">
           <select data-intake-proposal-field="priority" ${disabled ? 'disabled' : ''} aria-label="Priority">${['critical', 'high', 'medium', 'low'].map(value => `<option value="${value}" ${testCase.priority === value ? 'selected' : ''}>${value[0].toUpperCase() + value.slice(1)}</option>`).join('')}</select>
@@ -3160,6 +3180,32 @@ function renderDesignIntakeWorkflow(intake) {
       </article>`).join('')}
     </div>`;
   }).join('');
+  const strategyLayers = [
+    ['UI', 'UI testing'],
+    ['API', 'API testing'],
+    ['DATA_VALIDATION', 'Data validation'],
+    ['PERFORMANCE', 'Performance testing'],
+  ];
+  const strategyRecommendations = new Map((testStrategy.recommendations || []).map(item => [item.type, item]));
+  const selectedLayers = new Set(testStrategy.selectedLayers || ['UI']);
+  const strategyLocked = ['converted', 'superseded', 'preparing_plan', 'certifying', 'awaiting_repair_review', 'converting'].includes(status);
+  const proposalStrategyMarkup = `<section class="intake-test-strategy" data-design-intake-strategy="${esc(intake.id)}" aria-label="Testing layers">
+    <header><strong>Testing layers</strong><span>Recommendations are evidence-based. Only UI cases can run in this Test Design today.</span></header>
+    <div class="intake-test-strategy-options">${strategyLayers.map(([type, label]) => {
+      const item = strategyRecommendations.get(type);
+      const available = type === 'UI';
+      const details = item
+        ? `<small>${esc(item.reason)}</small><small>Confidence: ${esc(item.confidence || 'medium')} · ${esc(item.evidenceTier || 'explicit_requirement').replace(/_/g, ' ')}</small><small>Evidence: ${item.evidenceIds.map(esc).join(', ')}</small>`
+        : '<small>No direct evidence currently supports this layer.</small>';
+      return `<label class="intake-test-strategy-option ${available ? 'available' : 'deferred'}">
+        <input type="checkbox" role="switch" data-intake-test-layer="${type}" ${selectedLayers.has(type) ? 'checked' : ''} ${strategyLocked ? 'disabled' : ''} aria-label="${esc(label)}">
+        <span><strong>${esc(label)}${item ? ' · Recommended' : ''}${item && !available ? ' · Not yet runnable' : ''}</strong>
+          <details><summary>Reason and evidence</summary>${details}</details>
+          ${!available ? '<small class="strategy-prerequisites">Selecting this layer records your preference only; it adds no cases and will not be executed.</small>' : ''}
+        </span>
+      </label>`;
+    }).join('')}</div><small data-intake-strategy-status aria-live="polite">${testStrategy.updatedAt ? 'Saved with this design.' : ''}</small>
+  </section>`;
   const activePreflightIssue = preflightIssues[0] || null;
   const preflightIssueCards = (activePreflightIssue ? [activePreflightIssue] : []).map(issue => {
     const manualDecision = ['functional_defect', 'unknown'].includes(issue.type);
@@ -3218,9 +3264,14 @@ function renderDesignIntakeWorkflow(intake) {
         <footer><button class="btn ghost compact" data-ui-action="edit-blocked-design-intake">Edit test cases</button><button class="btn primary compact" data-ui-action="${certification?.status === 'interrupted' ? 'resume-design-intake-certification' : 'retry-design-intake-case'}">${certification?.status === 'interrupted' ? 'Resume certification' : 'Retry after application fix'}</button></footer>`
     : status === 'failed'
       ? `<span>Analysis paused</span><p>${esc(statusCopy[1])}</p>${analysis.technicalError ? `<details><summary>Technical details</summary><pre>${esc(analysis.technicalError)}</pre></details>` : ''}<button class="btn primary compact" data-ui-action="retry-design-intake-analysis">Retry analysis</button>`
+    : status === 'awaiting_layer_selection'
+      ? `<header><span>Testing scope</span><strong>Choose what to generate</strong><p>Only selected UI testing can generate cases and run today. Other selected layers are saved as recommendations, but will not create or execute cases.</p></header>
+        ${proposalStrategyMarkup}
+        <footer><button class="btn primary compact" data-ui-action="generate-design-intake-cases" ${selectedLayers.has('UI') ? '' : 'disabled'}>Generate UI cases</button></footer>`
     : ['waiting_for_confirmation', 'reviewing_cases'].includes(status)
       ? `<header><span>Test proposal</span><strong>${cases.length} cases proposed</strong><p>${status === 'reviewing_cases' ? 'Update these fields directly or describe the change in chat. Nothing will run until you approve the selection.' : 'Edit the proposed coverage directly, exclude cases with their checkboxes, or use Modify for conversational changes.'}</p></header>
         <section class="intake-proposal-counts">${['critical', 'high', 'medium', 'low'].map(risk => `<div><span>${risk[0].toUpperCase() + risk.slice(1)}</span><strong>${cases.filter(testCase => testCase.priority === risk).length}</strong></div>`).join('')}</section>
+        ${proposalStrategyMarkup}
         ${designReviewMarkup(analysis.testDesignReview)}
         <section class="intake-case-review" data-intake-case-review>
           <div class="intake-case-review-scroll" data-intake-case-review-scroll>
@@ -3280,7 +3331,7 @@ function upgradeStreamedIntakeSummary(existing, message, intake) {
   existing.dataset.assistantContextKey = `intake:${intake.id}`;
   existing.dataset.designIntakeAnalysis = message.structured?.analysisId || intake.analysis?.id || '';
   existing.dataset.streamComplete = 'true';
-  existing.innerHTML = designIntakeSummaryHtml(message);
+  existing.innerHTML = designIntakeSummaryHtml(message, intake);
   streamedAssistantMessageIds.add(message.id);
   return existing;
 }
@@ -3531,6 +3582,7 @@ function discussFeatureSession(session) {
 
 function triggerSessionAttachment() {
   if (activeDesignIntake?.status === 'awaiting_answers') return toast('Answer the active requirement question before attaching more files.');
+  if (activeDesignIntake?.status === 'awaiting_layer_selection') return toast('Choose testing layers before attaching more files.');
   if (['preparing_plan', 'certifying', 'awaiting_repair_review', 'certification_blocked', 'converting'].includes(activeDesignIntake?.status)) {
     return toast('Complete the active Test Design certification step before attaching more files.');
   }

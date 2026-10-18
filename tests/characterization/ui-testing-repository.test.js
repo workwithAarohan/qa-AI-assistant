@@ -371,34 +371,45 @@ test('intake chat analyzes context and proposes cases without creating a canonic
     },
   });
 
-  const result = await service.chatIntake(
+  const intakeResult = await service.chatIntake(
     'testapp',
     intake.id,
     'Test team invitations and verify that a successful invite appears in the pending member list.',
   );
-  assert.equal(result.readyForCreation, false);
-  assert.equal(result.intake.title, 'Team invitations');
-  assert.equal(result.intake.status, 'waiting_for_confirmation');
-  assert.equal(result.intake.proposedCases.length, 1);
+  assert.equal(intakeResult.intake.status, 'awaiting_answers');
+  const performanceGap = intakeResult.intake.analysis.gaps.find(gap => gap.id === 'performance_scope_target');
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
+    analysisId: intakeResult.intake.analysis.id,
+    answers: [{ gapId: performanceGap.id, optionId: 'performance_skip' }],
+  });
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  assert.equal(layerSelection.proposedCases.length, 0);
+  const result = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
+  assert.equal(result.status, 'waiting_for_confirmation');
+  assert.equal(result.title, 'Team invitations');
+  assert.equal(result.proposedCases.length, 1);
   assert.equal(preflightStarts, 0);
   assert.equal(repository.listSessions('testapp').length, 0);
-  assert.match(result.reply, /prepared 1 grounded test case/i);
-  const sourceSummaryIndex = result.intake.conversation.findIndex(message => message.kind === 'source_summary');
-  const proposalSummaryIndex = result.intake.conversation.findIndex(message => message.kind === 'proposal_summary');
+  assert.match(result.conversation.find(message => message.kind === 'proposal_summary').text, /prepared 1 grounded test case/i);
+  const sourceSummaryIndex = result.conversation.findIndex(message => message.kind === 'source_summary');
+  const proposalSummaryIndex = result.conversation.findIndex(message => message.kind === 'proposal_summary');
   assert.ok(sourceSummaryIndex >= 0);
   assert.ok(proposalSummaryIndex > sourceSummaryIndex);
-  assert.ok(result.intake.conversation[sourceSummaryIndex].structured.summaryBullets.length >= 3);
-  assert.deepEqual(result.intake.conversation[proposalSummaryIndex].structured.riskCounts, {
+  assert.ok(result.conversation[sourceSummaryIndex].structured.summaryBullets.length >= 3);
+  assert.deepEqual(result.conversation[proposalSummaryIndex].structured.riskCounts, {
     critical: 1,
     high: 0,
     medium: 0,
     low: 0,
   });
   const confirmed = service.confirmIntakeCases('testapp', intake.id, {
-    analysisId: result.intake.analysis.id,
-    proposalRevision: result.intake.proposalRevision,
+    analysisId: result.analysis.id,
+    proposalRevision: result.proposalRevision,
     action: 'approve',
-    caseIds: result.intake.selectedCaseIds,
+    caseIds: result.selectedCaseIds,
   });
   assert.equal(preflightStarts, 1);
   assert.equal(confirmed.status, 'preflighting');
@@ -442,7 +453,18 @@ test('file-backed intake derives its testing goal and analyzes without repeating
     generate: async () => ({ response: { text: () => JSON.stringify(responses.shift()) } }),
   });
 
-  const result = await service.analyzeIntake('testapp', intake.id);
+  const awaiting = await service.analyzeIntake('testapp', intake.id);
+  assert.equal(awaiting.status, 'awaiting_answers');
+  const performanceGap = awaiting.analysis.gaps.find(gap => gap.id === 'performance_scope_target');
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
+    analysisId: awaiting.analysis.id,
+    answers: [{ gapId: performanceGap.id, optionId: 'performance_skip' }],
+  });
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  const result = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
 
   assert.equal(result.status, 'waiting_for_confirmation');
   assert.match(result.goal, /documented requirements and observable outcomes/i);
@@ -637,7 +659,18 @@ test('Team Invitation intake summary describes the complete feature and seven di
     generate: async () => ({ response: { text: () => JSON.stringify(responses.shift() || {}) } }),
   });
 
-  const result = await service.analyzeIntake('testapp', intake.id);
+  const analyzed = await service.analyzeIntake('testapp', intake.id);
+  assert.equal(analyzed.status, 'awaiting_answers');
+  const performanceGap = analyzed.analysis.gaps.find(gap => gap.id === 'performance_scope_target');
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
+    analysisId: analyzed.analysis.id,
+    answers: [{ gapId: performanceGap.id, optionId: 'performance_skip' }],
+  });
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  const result = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
   const summary = result.conversation.find(message => message.kind === 'source_summary');
   assert.ok(summary);
   assert.match(summary.structured.understood, /open team access/i);
@@ -1137,9 +1170,9 @@ test('design intake retains blocking questions and generates only after atomic a
   const awaiting = await service.analyzeIntake('testapp', intake.id);
   assert.equal(awaiting.status, 'awaiting_answers');
   assert.equal(awaiting.activeQuestionGapId, 'duplicate_rule');
-  assert.equal(awaiting.analysis.gaps.filter(gap => gap.blocking).length, 2);
+  assert.equal(awaiting.analysis.gaps.filter(gap => gap.blocking).length, 3);
   const sourceSummary = awaiting.conversation.find(message => message.kind === 'source_summary');
-  assert.match(sourceSummary.text, /need 2 requirement decisions from you/i);
+  assert.match(sourceSummary.text, /need 2 requirement decisions and a performance scope choice from you/i);
   assert.doesNotMatch(sourceSummary.text, /Duplicate invitation behavior is unspecified/i);
   assert.doesNotMatch(sourceSummary.text, /What happens after a pending invitation expires/i);
   await assert.rejects(
@@ -1162,19 +1195,26 @@ test('design intake retains blocking questions and generates only after atomic a
   );
   assert.equal(repository.getIntake('testapp', intake.id).proposedCases.length, 0);
 
-  const ready = await service.submitIntakeGapAnswers('testapp', intake.id, {
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
     analysisId: awaiting.analysis.id,
     answers: [
       { gapId: 'duplicate_rule', optionId: 'reject' },
       { gapId: 'expired_rule', customResolution: 'Keep the row and allow QA to resend the invitation.' },
+      { gapId: 'performance_scope_target', optionId: 'performance_skip' },
     ],
   });
-  assert.equal(ready.activeQuestionGapId, null);
+  assert.equal(layerSelection.activeQuestionGapId, null);
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  assert.equal(layerSelection.proposedCases.length, 0);
+  const ready = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
   assert.equal(ready.status, 'waiting_for_confirmation');
   assert.equal(ready.proposedCases.length, 1);
   assert.equal(ready.proposalRevision, 1);
-  assert.equal(ready.conversation.filter(message => message.kind === 'gap_answer').length, 2);
-  assert.ok(ready.conversation.some(message => /applied 2 requirement decisions/i.test(message.text)));
+  assert.equal(ready.conversation.filter(message => message.kind === 'gap_answer').length, 3);
+  assert.ok(ready.conversation.some(message => /applied 2 requirement decisions and the performance scope choice/i.test(message.text)));
   assert.throws(() => service.updateIntakeCases('testapp', intake.id, {
     analysisId: ready.analysis.id,
     proposalRevision: 0,

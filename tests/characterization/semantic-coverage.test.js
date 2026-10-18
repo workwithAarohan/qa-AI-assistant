@@ -195,6 +195,7 @@ test('the existing generation call returns multi-intelligence coverage without a
         objective: 'Confirm an administrator can invite a teammate and see pending access.',
         expectedResults: ['The invitation is shown as pending.'],
         priority: 'high',
+        layer: 'API',
         evidenceIds: [EVIDENCE_ID],
         coverage: [relationship('interaction', ['admin', 'invite', 'pending'])],
       }],
@@ -216,6 +217,7 @@ test('the existing generation call returns multi-intelligence coverage without a
   assert.match(prompts[1], /smallest strong set of cases/);
   assert.match(prompts[1], /One case may cover several intelligence items/);
   assert.equal(result.analysis.proposedCases.length, 1);
+  assert.equal(result.analysis.proposedCases[0].layer, 'UI', 'the current intake runner must not accept a model-selected non-runnable layer');
   assert.deepEqual(result.analysis.proposedCases[0].coverage[0].intelligenceIds, ['admin', 'invite', 'pending']);
   assert.equal(result.analysis.semanticCoverage.status, 'ready');
   assert.equal(result.analysis.semanticCoverage.structuralFacts.referencedItems, 3);

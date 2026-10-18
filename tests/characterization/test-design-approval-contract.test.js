@@ -278,7 +278,7 @@ test('missing context remains at the context gate and analysis does not skip it'
   assert.equal(analyzed.proposedCases.length, 0);
 });
 
-test('requirement gaps wait for every answer and advance atomically to proposal review', async t => {
+test('requirement answers stop at layer selection until QA explicitly generates cases', async t => {
   const { repository } = fixture(t);
   const created = stageProposal(repository, [], {
     status: 'awaiting_answers',
@@ -342,12 +342,25 @@ test('requirement gaps wait for every answer and advance atomically to proposal 
   assert.equal(stillWaiting.status, 'awaiting_answers');
   assert.equal(stillWaiting.proposedCases.length, 0);
 
-  const proposed = await service.submitIntakeGapAnswers(APP_ID, created.id, {
+  const layerSelection = await service.submitIntakeGapAnswers(APP_ID, created.id, {
     analysisId: created.analysis.id,
     answers: [
       { gapId: 'gap-role', optionId: 'viewer' },
       { gapId: 'gap-status', optionId: 'pending' },
     ],
+  });
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  assert.equal(layerSelection.proposedCases.length, 0);
+  assertLifecycle(projectTestDesignLifecycle({ intake: layerSelection }), {
+    phase: PHASE.DECIDE,
+    status: STATUS.SELECTING_TESTING_LAYERS,
+    gate: GATE.NONE,
+    nextAction: ACTION.SELECT_TESTING_LAYERS,
+    waitingFor: WAITING.USER,
+  });
+  const proposed = await service.generateIntakeCases(APP_ID, created.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
   });
   assert.equal(
     proposed.status,

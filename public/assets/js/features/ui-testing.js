@@ -180,7 +180,7 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           : null;
     if (!processState && state.designIntakeMode) {
       if (['analyzing', 'reconnaissance', 'generating_cases', 'preparing_plan', 'preflighting', 'certifying', 'converting'].includes(status)) processState = 'running';
-      else if (['awaiting_answers', 'waiting_for_confirmation', 'awaiting_repair_review'].includes(status)) processState = 'waiting';
+      else if (['awaiting_answers', 'awaiting_layer_selection', 'waiting_for_confirmation', 'awaiting_repair_review'].includes(status)) processState = 'waiting';
       else if (['failed', 'preflight_blocked', 'certification_blocked', 'environment_blocked'].includes(status)) processState = 'failed';
     }
     if (!processState && ['starting', 'running', 'launching'].includes(String(status || '').toLowerCase())) processState = 'running';
@@ -901,8 +901,11 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     const autoRunActive = ['claimed', 'launching', 'running'].includes(String(autoRunStatus || '').toLowerCase());
     const autoRunCompleted = autoRunStatus === 'completed';
     const autoRunFailed = ['launch_failed', 'interrupted'].includes(String(autoRunStatus || '').toLowerCase());
+    const selectedStrategy = (session?.testStrategy?.recommendations || [])
+      .filter(item => (session?.testStrategy?.selectedLayers || []).includes(item.type));
     return `<div class="session-stage-content" data-session-content="plan">
       <div class="session-stage-heading"><div><span>Plan</span><h3>What will run</h3><p>${plan.items.length} ordered tests · ${plan.items.reduce((total, item) => total + (item.steps?.length || 0), 0)} browser steps</p></div><span class="readiness ${ready ? 'ready' : 'needs_preparation'}">${ready ? 'Ready' : esc(humanStatus(plan.preparationStatus))}</span></div>
+      ${selectedStrategy.length ? `<aside class="session-test-strategy-note"><strong>Recommended testing scope</strong><span>${selectedStrategy.map(item => esc(item.label || item.type)).join(' · ')}</span><small>This plan runs browser/UI cases. Other selected layers are strategy recommendations and need their own layer plan.</small></aside>` : ''}
       <div class="session-plan-list">${plan.items.map((item, index) => `<article class="session-plan-row">
         <span class="session-plan-order">${index + 1}</span><div><strong>${esc(item.title)}</strong><p>${item.autoAdded ? 'Dependency added · ' : ''}${esc(item.objective)}</p></div><span class="readiness ${item.steps?.length ? 'ready' : 'needs_preparation'}">${item.steps?.length ? `${item.steps.length} steps · Ready` : 'Needs preparation'}</span>
         ${item.steps?.length ? `<button class="icon-command" data-ui-action="preview-session-plan-case" data-id="${esc(item.draftCaseId || item.scenarioId)}" aria-label="Preview steps for ${attr(item.title)}" title="Preview steps">${icon('preview')}</button>` : '<span></span>'}
@@ -1375,6 +1378,22 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           intakeId: state.designIntake.id,
         });
       }
+      else if (action === 'generate-design-intake-cases') {
+        if (!state.designIntake?.id) throw new Error('No Test Design intake is available.');
+        const strategy = button.closest('[data-design-intake-workflow]')
+          ?.querySelector('[data-design-intake-strategy]');
+        const selectedLayers = [...(strategy?.querySelectorAll('[data-intake-test-layer]:checked') || [])]
+          .map(input => input.dataset.intakeTestLayer);
+        if (!selectedLayers.includes('UI')) throw new Error('Select UI testing to generate executable cases.');
+        button.disabled = true;
+        button.textContent = 'Generating UI cases...';
+        sendCommand('update_design_intake_strategy', {
+          intakeId: state.designIntake.id,
+          analysisId: state.designIntake.analysis?.id,
+          selectedLayers,
+          generateCases: true,
+        });
+      }
       else if (action === 'save-design-intake-cases') {
         const cards = [...document.querySelectorAll('[data-design-intake-case]')];
         const cases = cards.map(card => ({
@@ -1520,6 +1539,25 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
     if (button) handleAction(button);
   });
   document.addEventListener('change', event => {
+    if (event.target.matches('[data-intake-test-layer]')) {
+      const strategy = event.target.closest('[data-design-intake-strategy]');
+      const intake = state.designIntake;
+      if (!strategy || !intake?.id || strategy.dataset.designIntakeStrategy !== intake.id) return;
+      const selectedLayers = [...strategy.querySelectorAll('[data-intake-test-layer]:checked')]
+        .map(input => input.dataset.intakeTestLayer);
+      const generateButton = strategy.closest('[data-design-intake-workflow]')
+        ?.querySelector('[data-ui-action="generate-design-intake-cases"]');
+      if (generateButton) generateButton.disabled = true;
+      strategy.querySelectorAll('[data-intake-test-layer]').forEach(input => { input.disabled = true; });
+      const status = strategy.querySelector('[data-intake-strategy-status]');
+      if (status) status.textContent = 'Saving your choices...';
+      sendCommand('update_design_intake_strategy', {
+        intakeId: intake.id,
+        analysisId: intake.analysis?.id,
+        selectedLayers,
+      });
+      return;
+    }
     if (event.target.matches('[data-ui-select-case]')) {
       if (event.target.checked) state.selectedCases.add(event.target.dataset.uiSelectCase);
       else state.selectedCases.delete(event.target.dataset.uiSelectCase);
@@ -1723,6 +1761,20 @@ export function initUiTesting({ getApp, sendCommand, onPlan, onRun, onPreview, o
           ? mergeTestDesignActivityTimeline(priorTimeline, data.activityTimeline)
           : priorTimeline,
       };
+      document.querySelectorAll(`[data-design-intake-strategy="${CSS.escape(data.id)}"]`).forEach(strategy => {
+        const selected = new Set(data.testStrategy?.selectedLayers || ['UI']);
+        strategy.querySelectorAll('[data-intake-test-layer]').forEach(input => {
+          input.checked = selected.has(input.dataset.intakeTestLayer);
+          input.disabled = ['converted', 'superseded', 'preparing_plan', 'certifying', 'awaiting_repair_review', 'converting'].includes(data.status);
+        });
+        const generateButton = strategy.closest('[data-design-intake-workflow]')
+          ?.querySelector('[data-ui-action="generate-design-intake-cases"]');
+        if (generateButton && data.status === 'awaiting_layer_selection') {
+          generateButton.disabled = !selected.has('UI');
+        }
+        const status = strategy.querySelector('[data-intake-strategy-status]');
+        if (status) status.textContent = data.testStrategy?.updatedAt ? 'Saved with this design.' : '';
+      });
       const pendingDecision = state.pendingIntakeDecision;
       const shouldContinueDecision = pendingDecision
         && data.id === pendingDecision.intakeId

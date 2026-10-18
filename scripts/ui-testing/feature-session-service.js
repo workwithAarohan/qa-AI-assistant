@@ -23,6 +23,7 @@ import {
   createTestDesignReviewService,
   emptyTestDesignReview,
 } from './test-design-review.js';
+import { buildDeterministicTestStrategy, isMeasurablePerformanceTarget, normalizeTestStrategy, testStrategyLayerTypes } from './test-strategy.js';
 
 const MAX_CONTEXT_CHARS = 80_000;
 const MAX_MODEL_JSON_CHARS = 200_000;
@@ -210,7 +211,12 @@ function sourceReadingSummary(analysis) {
 function clarificationSummary(analysis) {
   const gaps = (analysis.gaps || []).filter(gap => gap.blocking && !gap.selectedOptionId);
   if (!gaps.length) return '';
-  return `Before I generate the cases, I need ${gaps.length === 1 ? 'one requirement decision' : `${gaps.length} requirement decisions`} from you.`;
+  const scopeChoices = gaps.filter(gap => gap.id === 'performance_scope_target').length;
+  const requirementCount = gaps.length - scopeChoices;
+  const parts = [];
+  if (requirementCount) parts.push(`${requirementCount} requirement ${requirementCount === 1 ? 'decision' : 'decisions'}`);
+  if (scopeChoices) parts.push('a performance scope choice');
+  return `Before I generate the cases, I need ${naturalList(parts)} from you.`;
 }
 
 function normalizeFeatureSummary(value) {
@@ -506,6 +512,7 @@ function buildContracts(cases, analysis, reconnaissance) {
     const boundRows = bindTestDataRows(testCase, analysis.sourceSummaries || []);
     return {
       ...testCase,
+      layer: 'UI',
       route,
       requirementEvidenceIds: testCase.requirementEvidenceIds?.length
         ? testCase.requirementEvidenceIds
@@ -839,10 +846,15 @@ export function createFeatureSessionService({
     const read = sourceReadingSummary(analysis);
     const needs = clarificationSummary(analysis);
     const browserNote = documentsOnly ? 'Browser context is unavailable, so I used the documents only.' : '';
+    const testStrategy = currentIntake?.testStrategy || analysis.testStrategy;
+    const recommendedLayers = (testStrategy?.recommendations || []).map(item => item.label || item.type);
+    const strategyLine = recommendedLayers.length
+      ? `Based on the available evidence, ${recommendedLayers.join(' and ')} ${recommendedLayers.length === 1 ? 'looks' : 'look'} relevant; only browser/UI cases can run in this Test Design today.`
+      : 'This Test Design can execute browser/UI cases today, but the supplied evidence does not support an additional testing-layer recommendation.';
     const knowledgeNote = analysis.knowledgeWarning
       ? 'I could not load the application knowledge base, so I continued with the supplied sources and browser evidence.'
       : '';
-    const text = [understood, [read, browserNote, knowledgeNote].filter(Boolean).join(' '), needs].filter(Boolean).join('\n\n');
+    const text = [understood, [read, browserNote, knowledgeNote].filter(Boolean).join(' '), strategyLine, needs].filter(Boolean).join('\n\n');
     return repository.addIntakeConversation(appId, owner.id, 'agent', {
       kind: 'source_summary',
       text,
@@ -873,6 +885,7 @@ export function createFeatureSessionService({
         requirementIntelligence: analysis.requirementIntelligence || emptyRequirementIntelligence(),
         browserContextAvailable: currentIntake?.reconnaissance?.status === 'ready',
         browserContextNote: documentsOnly ? 'Browser context unavailable — using documents only' : null,
+        testStrategy: currentIntake?.testStrategy || analysis.testStrategy,
       },
     });
   }
@@ -1032,6 +1045,7 @@ Rules:
 - Keep every case inside the active application environment.
 - Return test definitions, not browser steps.
 - Every case must have observable expected results.
+- Every generated case belongs to the UI layer. Do not generate API, data-validation, or performance cases; those layers are not runnable in this Test Design flow today.
 - Every case must reference one or more valid evidence IDs from the structured source summary.
 - For intake cases, reference one or more valid browser evidence IDs when browser context is available.
 - Derive feasible actions and visible outcomes from the rendered DOM for the documented feature route.
@@ -1065,6 +1079,7 @@ Return only JSON:
     "preconditions": ["Known setup"],
     "expectedResults": ["Observable expected result"],
     "priority": "critical|high|medium|low",
+    "layer": "UI",
     "evidenceIds": ${JSON.stringify(sourceEvidenceExample ? [sourceEvidenceExample] : [])},
     "browserEvidenceIds": ${JSON.stringify(browserContextAvailable && browserEvidenceExample ? [browserEvidenceExample] : [])},
     "stateEffects": ["Creates one pending invitation"],
@@ -1116,6 +1131,7 @@ Return only JSON:
           }
           return {
             ...testCase,
+            layer: 'UI',
             route: source.route || null,
             browserEvidenceIds: Array.isArray(source.browserEvidenceIds)
               ? source.browserEvidenceIds.map(String).filter(Boolean)
@@ -1470,6 +1486,8 @@ Rules:
 - Each gap must reference one or more valid evidence IDs.
 - Do not claim conflict, contradiction, or inconsistency unless a deterministic conflict ID is supplied above.
 - Treat application knowledge as supporting context. If it differs from an explicit uploaded requirement, preserve the disagreement as unresolved and do not use it to invent an expected result.
+- Do not choose testing layers. The server derives layer signals from source and browser evidence.
+- If a measurable performance target is explicitly stated, preserve the evidence in requirement intelligence. Do not invent a target.
 - Keep question to 24 words, impact to 32 words, details to 120 words, option labels to 12 words, and option resolutions to 32 words.
 - Return no gaps when the supplied behavior is sufficiently explicit.
 
@@ -1528,27 +1546,52 @@ Return only JSON:
           conflictEvidenceIds,
         }),
       }));
-      const gaps = generatedAnalysis.gaps;
+      const testStrategy = buildDeterministicTestStrategy({
+        facts,
+        browserEvidence: reconnaissance?.browserEvidence || [],
+      });
+      let gaps = generatedAnalysis.gaps;
+      if (kind === 'intake' && testStrategy.needsPerformanceDecision && facts.length) {
+        const performanceGap = normalizeGaps({
+          gaps: [{
+            id: 'performance_scope_target',
+            question: 'No performance target is stated. Enter a measurable response-time or load target, or skip performance checks.',
+            impact: 'Without a target, performance results have no pass threshold; the other confirmed cases can still be generated after this scope choice.',
+            details: 'Performance is not recommended without an explicit threshold. This optional scope decision only records a target or excludes performance checks.',
+            classification: 'scope',
+            blocking: true,
+            evidenceIds: (facts.filter(fact => fact.kind === 'requirement').length
+              ? facts.filter(fact => fact.kind === 'requirement')
+              : facts).slice(0, 3).map(fact => fact.id),
+            options: [
+              { id: 'performance_skip', label: 'Skip performance checks', resolution: 'Exclude performance testing from this Test Design.' },
+              { id: 'performance_include', label: 'Set a measurable target', resolution: 'Provide the response-time or load threshold in the Other answer field.' },
+            ],
+          }],
+        }, availableGapEvidenceIds, new Set(conflictEvidenceIds), Infinity)[0];
+        gaps = [...gaps, performanceGap];
+      }
       const awaiting = gaps.some(gap => gap.blocking);
       const analysis = {
         ...baseAnalysis,
         featureSummary: generatedAnalysis.featureSummary || featureUnderstanding(owner, baseAnalysis),
         requirementIntelligence: generatedAnalysis.requirementIntelligence,
-        status: awaiting ? 'awaiting_gap_resolution' : 'generating_cases',
+        testStrategy,
+        status: awaiting ? 'awaiting_gap_resolution' : 'awaiting_layer_selection',
         gaps,
         analyzedAt: new Date().toISOString(),
       };
       storeAnalysis(appId, owner.id, analysis, kind === 'intake'
         ? {
-            status: awaiting ? 'awaiting_answers' : 'generating_cases',
+            status: awaiting ? 'awaiting_answers' : 'awaiting_layer_selection',
             draftGapAnswers: {},
+            testStrategy,
           }
         : {}, kind);
       if (kind === 'intake') appendSourceSummaryMessage(appId, owner, analysis);
       if (awaiting) return appendAnalysisMessage(appId, owner.id, analysis, [], kind);
-      const currentOwner = kind === 'intake'
-        ? repository.getIntake(appId, owner.id)
-        : repository.getSession(appId, owner.id);
+      if (kind === 'intake') return repository.getIntake(appId, owner.id);
+      const currentOwner = repository.getSession(appId, owner.id);
       return await generateCases(appId, currentOwner, analysis, kind);
     } catch (error) {
       if (kind === 'intake') {
@@ -1639,15 +1682,20 @@ Return only JSON:
       ? { ...candidate, options, selectedOptionId: optionId }
       : candidate);
     const unresolved = gaps.find(candidate => candidate.blocking && !candidate.selectedOptionId);
+    const performanceDecision = applyPerformanceScopeDecision(analysis, gaps, {
+      ...intake.draftGapAnswers,
+      [gap.id]: selectedOption.custom ? { customResolution: selectedOption.resolution } : { optionId },
+    }, intake.testStrategy, intake.reconnaissance?.browserEvidence || []);
     const updatedAnalysis = {
-      ...analysis,
-      gaps,
-      status: unresolved ? 'awaiting_gap_resolution' : 'generating_cases',
+      ...performanceDecision.analysis,
+      testStrategy: performanceDecision.testStrategy,
+      status: unresolved ? 'awaiting_gap_resolution' : 'awaiting_layer_selection',
       error: null,
     };
     repository.updateIntake(appId, intakeId, {
       analysis: updatedAnalysis,
-      status: unresolved ? 'awaiting_answers' : 'generating_cases',
+      testStrategy: performanceDecision.testStrategy,
+      status: unresolved ? 'awaiting_answers' : 'awaiting_layer_selection',
       activeQuestionGapId: unresolved?.id || null,
     });
     intake = repository.addIntakeConversation(appId, intakeId, 'user', {
@@ -1663,7 +1711,7 @@ Return only JSON:
     const remainingCount = gaps.filter(candidate => candidate.blocking && !candidate.selectedOptionId).length;
     const transitionText = unresolved
       ? `I will use "${selectedOption.label}" for this requirement. ${remainingCount} decision${remainingCount === 1 ? '' : 's'} ${remainingCount === 1 ? 'remains' : 'remain'} before I can generate the cases.`
-      : `I will use "${selectedOption.label}" for this requirement. All blocking decisions are resolved, so I am generating the grounded test-case proposal now.`;
+      : `I will use "${selectedOption.label}" for this requirement. The summary is complete; choose the testing layers you want before I generate cases.`;
     intake = repository.addIntakeConversation(appId, intakeId, 'agent', {
       kind: 'gap_transition',
       text: transitionText,
@@ -1674,13 +1722,7 @@ Return only JSON:
         remainingCount,
       },
     });
-    if (unresolved) return repository.getIntake(appId, intakeId);
-    emitIntakeActivity(appId, intakeId, 'generating_cases', 'Generating test cases');
-    try {
-      return await generateCases(appId, intake, updatedAnalysis, 'intake');
-    } catch (error) {
-      return appendAnalysisFailureMessage(appId, intakeId, updatedAnalysis, error);
-    }
+    return repository.getIntake(appId, intakeId);
   }
 
   function normalizeGapDrafts(analysis, input = {}) {
@@ -1710,6 +1752,45 @@ Return only JSON:
     return drafts;
   }
 
+  function applyPerformanceScopeDecision(analysis, gaps, drafts, currentStrategy, browserEvidence = []) {
+    const performanceGap = gaps.find(gap => gap.id === 'performance_scope_target');
+    if (!performanceGap || !drafts[performanceGap.id]) {
+      return { analysis: { ...analysis, gaps }, testStrategy: currentStrategy };
+    }
+    const draft = drafts[performanceGap.id];
+    if (draft.optionId === 'performance_skip') {
+      const selectedLayers = (currentStrategy?.selectedLayers || ['UI']).filter(layer => layer !== 'PERFORMANCE');
+      return {
+        analysis: { ...analysis, gaps },
+        testStrategy: buildDeterministicTestStrategy({
+          facts: analysis.facts || [], browserEvidence, selectedLayers, performanceDecision: 'skipped',
+        }),
+      };
+    }
+    const target = String(draft.customResolution || '').trim();
+    if (draft.optionId === 'performance_include' || !isMeasurablePerformanceTarget(target)) {
+      const error = new Error('Enter a measurable response-time, load, scale, or throughput target, or choose Skip performance checks.');
+      error.gapId = performanceGap.id;
+      throw error;
+    }
+    const evidenceId = `qa:performance-target:${analysis.id}`;
+    const targetEvidence = {
+      id: evidenceId,
+      kind: 'qa_confirmation',
+      performanceTarget: true,
+      sourceName: 'QA clarification',
+      text: `QA confirmed performance target: ${target}`,
+    };
+    const facts = [...(analysis.facts || []).filter(fact => fact.id !== evidenceId), targetEvidence];
+    const selectedLayers = [...new Set([...(currentStrategy?.selectedLayers || ['UI']), 'PERFORMANCE'])];
+    return {
+      analysis: { ...analysis, facts, gaps },
+      testStrategy: buildDeterministicTestStrategy({
+        facts, browserEvidence, selectedLayers, performanceTarget: target, performanceDecision: 'included',
+      }),
+    };
+  }
+
   function updateIntakeGapDrafts(appId, intakeId, input = {}) {
     const intake = repository.assertIntakeMutable(appId, intakeId);
     if (intake.status !== 'awaiting_answers' || !intake.analysis?.id
@@ -1723,6 +1804,67 @@ Return only JSON:
       draftGapAnswers,
       activeQuestionGapId: firstUnanswered?.id || blockingGaps[0]?.id || null,
     });
+  }
+
+  function updateIntakeTestStrategy(appId, intakeId, input = {}) {
+    const intake = repository.assertIntakeMutable(appId, intakeId);
+    if (!intake.analysis?.id || intake.analysis.id !== input.analysisId) {
+      throw new Error('The test strategy belongs to an outdated analysis. Refresh and try again.');
+    }
+    const allowed = new Set(testStrategyLayerTypes());
+    const selectedLayers = [...new Set((Array.isArray(input.selectedLayers) ? input.selectedLayers : [])
+      .map(value => String(value).toUpperCase()))];
+    if (selectedLayers.some(type => !allowed.has(type))) {
+      throw new Error('Choose a supported testing layer.');
+    }
+    const priorLayers = intake.testStrategy?.selectedLayers || ['UI'];
+    const wasUiSelected = priorLayers.includes('UI');
+    const isUiSelected = selectedLayers.includes('UI');
+    const currentCaseIds = new Set(intake.selectedCaseIds || []);
+    const selectedCaseIds = intake.proposedCases
+      .filter(testCase => {
+        const layer = testCase.layer || 'UI';
+        if (!selectedLayers.includes(layer)) return false;
+        return currentCaseIds.has(testCase.id) || (!wasUiSelected && isUiSelected && layer === 'UI');
+      })
+      .map(testCase => testCase.id);
+    const strategy = normalizeTestStrategy({
+      ...intake.testStrategy,
+      selectedLayers,
+      acceptedLayers: selectedLayers,
+      updatedAt: new Date().toISOString(),
+    }, {
+      allowedEvidenceIds: [
+        ...(intake.analysis.facts || []),
+        ...(intake.analysis.conflicts || []),
+        ...(intake.reconnaissance?.browserEvidence || []),
+      ].map(item => item.id),
+    });
+    return repository.updateIntake(appId, intakeId, { testStrategy: strategy, selectedCaseIds });
+  }
+
+  async function generateIntakeCases(appId, intakeId, input = {}) {
+    let intake = repository.assertIntakeMutable(appId, intakeId);
+    if (intake.status !== 'awaiting_layer_selection'
+      || !intake.analysis?.id
+      || intake.analysis.id !== input.analysisId) {
+      throw new Error('The analysis is not waiting for a testing-layer decision. Refresh and try again.');
+    }
+    intake = updateIntakeTestStrategy(appId, intakeId, input);
+    if (!intake.testStrategy.selectedLayers.includes('UI')) {
+      throw new Error('UI testing is the only runnable layer today. Select UI testing to generate executable cases.');
+    }
+    if ((intake.analysis.gaps || []).some(gap => gap.blocking && !gap.selectedOptionId)) {
+      throw new Error('Resolve all blocking questions before generating test cases.');
+    }
+    const analysis = { ...intake.analysis, status: 'generating_cases', error: null };
+    intake = repository.updateIntake(appId, intakeId, { status: 'generating_cases', analysis });
+    emitIntakeActivity(appId, intakeId, 'generating_cases', 'Generating UI test cases');
+    try {
+      return await generateCases(appId, intake, analysis, 'intake');
+    } catch (error) {
+      return appendAnalysisFailureMessage(appId, intakeId, analysis, error);
+    }
   }
 
   async function submitIntakeGapAnswers(appId, intakeId, input = {}) {
@@ -1765,10 +1907,17 @@ Return only JSON:
       resolvedAnswers.set(gap.id, selectedOption);
       return { ...gap, options, selectedOptionId: optionId };
     });
-    const updatedAnalysis = {
-      ...analysis,
+    const performanceDecision = applyPerformanceScopeDecision(
+      analysis,
       gaps,
-      status: 'generating_cases',
+      drafts,
+      intake.testStrategy,
+      intake.reconnaissance?.browserEvidence || [],
+    );
+    const updatedAnalysis = {
+      ...performanceDecision.analysis,
+      testStrategy: performanceDecision.testStrategy,
+      status: 'awaiting_layer_selection',
       error: null,
     };
     const answeredAt = new Date().toISOString();
@@ -1788,11 +1937,16 @@ Return only JSON:
         at: answeredAt,
       };
     });
+    const performanceScopeAnswered = blockingGaps.some(gap => gap.id === 'performance_scope_target');
+    const requirementDecisionCount = blockingGaps.length - Number(performanceScopeAnswered);
+    const transitionText = performanceScopeAnswered
+      ? `${requirementDecisionCount ? `I applied ${requirementDecisionCount} requirement decision${requirementDecisionCount === 1 ? '' : 's'} and ` : 'I recorded '}the performance scope choice. Choose the testing layers you want before I generate cases.`
+      : `I applied ${requirementDecisionCount} requirement decision${requirementDecisionCount === 1 ? '' : 's'}. The summary is complete; choose the testing layers you want before I generate cases.`;
     const transitionMessage = {
       id: crypto.randomUUID(),
       role: 'agent',
       kind: 'gap_transition',
-      text: `I applied ${blockingGaps.length} requirement decision${blockingGaps.length === 1 ? '' : 's'}. I am generating the grounded test-case proposal now.`,
+      text: transitionText,
       structured: {
         analysisId: analysis.id,
         answeredGapIds: blockingGaps.map(gap => gap.id),
@@ -1802,17 +1956,13 @@ Return only JSON:
     };
     intake = repository.updateIntake(appId, intakeId, {
       analysis: updatedAnalysis,
-      status: 'generating_cases',
+      testStrategy: performanceDecision.testStrategy,
+      status: 'awaiting_layer_selection',
       activeQuestionGapId: null,
       draftGapAnswers: {},
       conversation: [...intake.conversation, ...answerMessages, transitionMessage].slice(-100),
     });
-    emitIntakeActivity(appId, intakeId, 'generating_cases', 'Generating test cases');
-    try {
-      return await generateCases(appId, intake, updatedAnalysis, 'intake');
-    } catch (error) {
-      return appendAnalysisFailureMessage(appId, intakeId, updatedAnalysis, error);
-    }
+    return intake;
   }
 
   function updateIntakeCases(appId, intakeId, input = {}) {
@@ -2308,6 +2458,8 @@ Respond in no more than 120 words.`;
     undoIntakeChange,
     undoCaseChange: caseModificationService.undo,
     updateIntakeGapDrafts,
+    updateIntakeTestStrategy,
+    generateIntakeCases,
     updateIntakeCases,
   };
 }
