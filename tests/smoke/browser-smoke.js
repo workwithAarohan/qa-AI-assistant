@@ -1,6 +1,7 @@
 import { chromium } from 'playwright';
 import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
 import { STEP_GROUNDING_VERSION } from '../../scripts/ui-testing/step-grounding.js';
+import { deriveTestDesignProcessState } from '../../public/assets/js/features/test-design-workspace.js';
 
 const baseUrl = process.env.TEST_BASE_URL || 'http://localhost:4000';
 const browser = await chromium.launch({ headless: true });
@@ -16,6 +17,7 @@ await page.addInitScript(() => {
   };
 });
 const errors = [];
+const intakeFrames = [];
 let smokeSessionId = null;
 let mobileSmokeSessionId = null;
 let smokeIntakeId = null;
@@ -25,6 +27,41 @@ page.on('console', message => {
   if (message.type() === 'error') errors.push(message.text());
 });
 page.on('pageerror', error => errors.push(error.message));
+page.on('websocket', socket => socket.on('framereceived', frame => {
+  try {
+    const message = JSON.parse(frame.payload);
+    if (['design_intake_state', 'test_design_activity', 'design_intake_activity', 'agent_state', 'ui_testing_error'].includes(message.type)) {
+      intakeFrames.push(`${message.type}:${message.data?.status || message.data?.phase || message.data?.currentActivityId || message.data?.area || message.data || ''}`);
+      if (intakeFrames.length > 30) intakeFrames.shift();
+    }
+  } catch {}
+}));
+page.on('websocket', socket => socket.on('framesent', frame => {
+  try {
+    const message = JSON.parse(frame.payload);
+    if (['assistant_message', 'analyze_design_intake'].includes(message.type)) intakeFrames.push(`sent:${message.type}`);
+  } catch {}
+}));
+
+async function waitForIntakeState(intakeId, predicate, { timeout = 30_000, stableMs = 0 } = {}) {
+  const deadline = Date.now() + timeout;
+  let matchedAt = null;
+  let lastIntake = null;
+  while (Date.now() < deadline) {
+    const response = await page.request.get(`${baseUrl}/api/apps/testapp/ui-testing/intakes/${intakeId}`);
+    if (response.ok()) {
+      lastIntake = await response.json();
+      if (predicate(lastIntake)) {
+        matchedAt ??= Date.now();
+        if (Date.now() - matchedAt >= stableMs) return lastIntake;
+      } else {
+        matchedAt = null;
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error(`Intake did not reach the expected state: ${lastIntake?.status || 'unavailable'}/${lastIntake?.analysis?.status || 'unavailable'}`);
+}
 
 try {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
@@ -57,7 +94,8 @@ try {
   if (!await page.locator('#overview-panel').isVisible()) throw new Error('Overview is not the default workspace');
   await page.locator('#ask-context-btn').click();
   if (await page.locator('#assistant-title').innerText() !== 'AEGIS QA Assistant') throw new Error('General assistant identity changes with the current workspace');
-  if (!/application/i.test(await page.locator('#chat-input').getAttribute('placeholder') || '')) throw new Error('General assistant placeholder is unavailable');
+  const generalAssistantPlaceholder = await page.locator('#chat-input').getAttribute('placeholder') || '';
+  if (!generalAssistantPlaceholder.trim() || /choose testing layers/i.test(generalAssistantPlaceholder)) throw new Error('General assistant placeholder is unavailable');
   await page.locator('#ask-context-btn').click();
   await page.locator('.workspace-tab[data-workspace-tab="test_assets"]').click();
   await page.waitForFunction(() => document.querySelector('#workspace-title')?.textContent === 'Test Library');
@@ -173,36 +211,29 @@ try {
   await page.waitForSelector('.pending-chat-file', { state: 'visible' });
   await page.locator('#chat-input').fill('Browser smoke feature: verify that submission shows an observable success confirmation.');
   await page.locator('#send-btn').click();
-  await page.waitForFunction(async id => {
-    const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
-    if (!response.ok) return false;
-    return (await response.json()).artifacts?.some(artifact => artifact.name === 'smoke-requirements.txt');
-  }, smokeIntakeId);
-  await page.waitForFunction(() => ['idle', 'waiting'].includes(document.querySelector('#status-label')?.textContent));
-  await page.waitForFunction(async id => {
-    const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
-    if (!response.ok) return false;
-    const intake = await response.json();
+  await waitForIntakeState(smokeIntakeId, intake => intake.artifacts?.some(artifact => artifact.name === 'smoke-requirements.txt'));
+  const settledIntake = await waitForIntakeState(smokeIntakeId, intake => {
     const userMessage = intake.conversation?.find(message => message.role === 'user'
       && message.text?.startsWith('Browser smoke feature:'));
     const agentResponded = !!userMessage && intake.conversation?.some(message => message.role === 'agent'
       && Date.parse(message.at || 0) >= Date.parse(userMessage.at || 0));
-    const settled = agentResponded
+    return agentResponded
       && !!intake.analysis?.id
       && !['analyzing', 'generating_cases'].includes(intake.status)
       && !['analyzing', 'generating_cases'].includes(intake.analysis.status)
       && !intake.transientActivity;
-    if (!settled) {
-      window.__aegisSmokeIntakeStable = null;
-      return false;
-    }
-    const signature = `${intake.status}:${intake.analysis.id}:${intake.updatedAt || ''}`;
-    if (window.__aegisSmokeIntakeStable?.signature !== signature) {
-      window.__aegisSmokeIntakeStable = { signature, since: Date.now() };
-      return false;
-    }
-    return Date.now() - window.__aegisSmokeIntakeStable.since >= 1500;
-  }, smokeIntakeId);
+  }, { timeout: 120_000, stableMs: 1500 });
+  const processState = deriveTestDesignProcessState({ intake: settledIntake, timeline: settledIntake.activityTimeline });
+  const expectedLabel = processState === 'failed' ? 'needs attention' : processState;
+  try {
+    await page.waitForFunction(expected => document.querySelector('#status-label')?.textContent === expected,
+      expectedLabel, { timeout: 10_000 });
+  } catch {
+    const displayed = await page.locator('#status-label').innerText();
+    const activity = await page.locator('[data-test-design-current-activity]').first().innerText().catch(() => 'none');
+    const conversation = (settledIntake.conversation || []).slice(-4).map(message => `${message.role}:${message.kind || ''}:${message.text?.slice(0, 40)}`);
+    throw new Error(`Intake status ${settledIntake.status}/${settledIntake.analysis?.status}/${settledIntake.analysis?.id}; expected ${expectedLabel}, displayed ${displayed}; activity ${activity}; conversation ${conversation.join(' | ')}; frames ${intakeFrames.join(' | ')}`);
+  }
   smokeRepository.updateIntake('testapp', smokeIntakeId, {
     status: 'awaiting_answers',
     title: 'Browser smoke feature',
@@ -525,12 +556,7 @@ try {
   await page.locator('[data-intake-proposal-field="objective"]').fill(editedObjective);
   await page.locator('[data-ui-action="confirm-design-intake-cases"][data-decision="modify"]').click();
   await page.waitForFunction(() => /describe the change in chat/i.test(document.querySelector('.design-intake-workflow>header p')?.textContent || ''));
-  await page.waitForFunction(async id => {
-    const response = await fetch(`/api/apps/testapp/ui-testing/intakes/${id}`);
-    if (!response.ok) return false;
-    const intake = await response.json();
-    return intake.status === 'reviewing_cases' && !intake.transientActivity;
-  }, smokeIntakeId);
+  await waitForIntakeState(smokeIntakeId, intake => intake.status === 'reviewing_cases' && !intake.transientActivity);
   const editedIntake = smokeRepository.getIntake('testapp', smokeIntakeId);
   if (editedIntake.status !== 'reviewing_cases'
     || editedIntake.proposedCases[0].objective !== editedObjective
@@ -583,12 +609,12 @@ try {
   if (await page.locator('#session-context-form').count()) throw new Error('Ready intake rendered the Test Design form before approval');
   if (await page.locator('.session-list-item').count() !== sessionCountBeforeIntake) throw new Error('Ready intake appeared in the Test Design list before approval');
   await page.locator('[data-ui-action="approve-design-intake"]').click();
-  await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="plan"]')?.classList.contains('active'));
+  await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="run"]')?.classList.contains('active'));
   await page.waitForFunction(count => document.querySelectorAll('.session-list-item').length === count + 1, sessionCountBeforeIntake);
-  if (!await page.locator('.session-stage-strip [data-stage="plan"]').getAttribute('class').then(value => /active/.test(value || ''))) {
-    throw new Error('Approved intake did not open the canonical Test Design with a prepared plan');
+  if (!await page.locator('.session-stage-strip [data-stage="run"]').getAttribute('class').then(value => /active/.test(value || ''))) {
+    throw new Error('Approved intake did not open the canonical Test Design automatic run');
   }
-  if (!await page.locator('.design-intake-created').count()) throw new Error('The completed approval action is not permanently labeled');
+  if (!await page.locator('.session-process-summary-message').count()) throw new Error('The completed Test Design summary is not available in chat');
   const canonicalDesignHierarchy = await page.evaluate(() => {
     const detail = document.querySelector('.session-detail');
     const activity = detail?.querySelector('.test-design-activity-host');
@@ -613,20 +639,22 @@ try {
   if (contextActionAlignment === null || Math.abs(contextActionAlignment) > 2) throw new Error('Analyze context still reserves space for the retired floating assistant');
   if (await page.locator('.session-detail').evaluate(element => element.scrollWidth > element.clientWidth)) throw new Error('Constrained Test Design content overflows horizontally with assistant open');
   await page.locator('#ask-context-btn').click();
-  const contextSummariesBeforeDiscuss = await page.locator('.assistant-context-summary').count();
   await page.locator('[data-ui-action="discuss-session"]').click();
-  await page.waitForFunction(count => document.querySelectorAll('.assistant-context-summary').length === count + 1, contextSummariesBeforeDiscuss);
+  await page.waitForFunction(() => [...document.querySelectorAll('.assistant-context-summary strong')]
+    .some(element => element.textContent === 'Browser smoke feature'));
   if (!await page.locator('#chat-msgs').evaluate(element => (
-    element.lastElementChild?.classList.contains('assistant-context-reset-space')
-    && element.lastElementChild?.previousElementSibling?.classList.contains('assistant-context-summary')
+    element.lastElementChild?.classList.contains('assistant-context-summary')
+    && !element.querySelector('.assistant-context-reset-space')
   ))) {
     throw new Error('Discuss reused an old Test Design attachment instead of starting a fresh context boundary');
   }
   await page.waitForFunction(() => {
     const messages = document.querySelector('#chat-msgs');
-    const summary = messages?.querySelector('.assistant-context-reset-space')?.previousElementSibling;
+    const summary = messages?.lastElementChild;
     if (!messages || !summary) return false;
-    return Math.abs(summary.getBoundingClientRect().top - messages.getBoundingClientRect().top - 14) < 18;
+    const item = summary.getBoundingClientRect();
+    const viewport = messages.getBoundingClientRect();
+    return item.bottom > viewport.top && item.top < viewport.bottom;
   });
   await page.locator('#assistant-context-chip').click();
   if (await page.locator('.assistant-context-reset-space').count()) throw new Error('Discuss focus space remained after detaching Test Design context');
@@ -679,6 +707,12 @@ try {
   if (!await page.locator('.case-priority-summary').count()) throw new Error('Test Design Cases does not summarize priority distribution');
   if (await page.locator('.test-design-state-actions .btn.primary').count() !== 1) throw new Error('Cases does not expose one clear primary action');
   if (await page.locator('#session-context-form').count()) throw new Error('Feature Session repeats Context UI inside the Cases step');
+  if (!await page.locator('[data-ui-action="create-session-plan"]').count()) {
+    const primaryAction = await page.locator('.test-design-state-actions .btn.primary').getAttribute('data-ui-action');
+    const currentActivity = await page.locator('[data-test-design-current-activity]').first().innerText().catch(() => 'none');
+    const savedSession = smokeRepository.getSession('testapp', smokeSessionId);
+    throw new Error(`Cases primary action is ${primaryAction}; activity ${currentActivity}; session ${savedSession?.status}/${savedSession?.analysis?.proposalStatus}`);
+  }
   await page.locator('[data-ui-action="create-session-plan"]').click();
   await page.waitForFunction(() => document.querySelector('.session-stage-strip [data-stage="plan"]')?.classList.contains('active'));
   if (!await page.locator('#sessions-panel').isVisible() || await page.locator('#planning-workspace').isVisible()) throw new Error('Feature Session plan escaped into the reusable UI Testing journey');
@@ -764,6 +798,7 @@ try {
   const mobileSessionPanel = await mobile.locator('#assistant-panel').boundingBox();
   if (!mobileSessionPanel || mobileSessionPanel.x < 63) throw new Error('Feature Session chat does not use the mobile shell content area');
   await mobile.locator('#ask-context-btn').click();
+  await mobile.waitForSelector('.design-intake-placeholder', { state: 'visible' });
   if (!await mobile.locator('.design-intake-placeholder').isVisible()) throw new Error('Mobile provisional Test Design state is unavailable after minimizing chat');
   await mobile.locator('#ask-context-btn').click();
   if (!await mobile.locator('#assistant-panel').isVisible()) throw new Error('Mobile Ask AEGIS did not restore the provisional intake conversation');

@@ -71,7 +71,7 @@ test('frontend modules do not generate inline click handlers or global exports',
   assert.match(uiTesting, /function focusCurrentActivity/);
   assert.match(uiTesting, /scrollTo\(\{ top: Math\.max\(0, targetTop\), behavior: 'auto' \}\)/);
   assert.match(uiTesting, /if \(activityId === state\.activityFocusId\)[\s\S]*?list\.scrollTop = previousList\?\.scrollTop \|\| 0/);
-  assert.match(uiTesting, /const automaticRunExists = !!session\.initialAutoRun\?\.runId/);
+  assert.match(uiTesting, /const automaticRunExists = !!\(session\.planId && session\.initialAutoRun\?\.runId[\s\S]*?session\.initialAutoRun\.planId === session\.planId\)/);
   assert.match(app, /Reading uploaded files/);
   assert.match(app, /Reviewing evidence/);
   assert.doesNotMatch(app, /function showTyping/);

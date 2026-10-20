@@ -33,6 +33,8 @@ import {
   testDesignReviewScopeHash,
 } from './test-design-review.js';
 import { emptyTestStrategy, normalizeTestStrategy } from './test-strategy.js';
+import { advanceTestDesignProcessClock } from './test-design-process-clock.js';
+import { buildTestDesignProcessSummary } from './test-design-process-summary.js';
 
 const SCHEMA_VERSION = 1;
 const CANDIDATE_CASE_STATE_VERSION = 1;
@@ -439,6 +441,15 @@ function normalizeIntake(intake) {
     certification: staleAnalysis ? null : normalizeCertification(intake.certification),
     recoveryAttempts: normalizeRecoveryAttempts(intake.recoveryAttempts),
     recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(intake.recoveryDecisionEvaluations),
+    processClock: intake.processClock && typeof intake.processClock === 'object'
+      ? {
+          startedAt: intake.processClock.startedAt || null,
+          elapsedMs: Math.max(0, Number(intake.processClock.elapsedMs) || 0),
+          segmentStartedAt: intake.processClock.segmentStartedAt || null,
+          stoppedAt: intake.processClock.stoppedAt || null,
+          running: intake.processClock.running === true,
+        }
+      : null,
     convertedSessionId: intake.convertedSessionId || null,
     supersededAt: intake.supersededAt || null,
     supersededReason: intake.supersededReason || null,
@@ -1138,6 +1149,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       certification: null,
       recoveryAttempts: [],
       recoveryDecisionEvaluations: [],
+      processClock: null,
       convertedSessionId: null,
       supersededAt: null,
       supersededReason: null,
@@ -1183,6 +1195,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       }
     }
     const previous = normalizeIntake(intake);
+    const previousStatus = intake.status;
     const analysisChanged = changes.analysis !== undefined
       && (changes.analysis?.id || null) !== (intake.analysis?.id || null);
     if (changes.status !== undefined && !INTAKE_STATUSES.has(changes.status)) throw new Error('Invalid Test Design intake status.');
@@ -1204,6 +1217,9 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       if (changes[key] !== undefined) intake[key] = clone(changes[key]);
     }
     intake.updatedAt = now();
+    if (changes.status !== undefined && changes.status !== previousStatus) {
+      intake.processClock = advanceTestDesignProcessClock(intake.processClock, previousStatus, changes.status, intake.updatedAt);
+    }
     intake.candidateCases = projectCandidateCaseRecords(intake, {
       previousRecords: analysisChanged ? [] : previous.candidateCases,
       recordHistory: true,
@@ -1219,12 +1235,12 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       ? {
           id: input.id || crypto.randomUUID(),
           role,
-          text: String(input.text || '').slice(0, 4000),
+          text: String(input.text || ''),
           kind: input.kind || 'text',
           structured: input.structured ? clone(input.structured) : undefined,
           at: input.at || now(),
         }
-      : { id: crypto.randomUUID(), role, text: String(input).slice(0, 4000), kind: 'text', at: now() };
+      : { id: crypto.randomUUID(), role, text: String(input), kind: 'text', at: now() };
     return updateIntake(appId, intakeId, {
       conversation: [...intake.conversation, message].slice(-100),
     });
@@ -1236,7 +1252,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const message = {
       id: crypto.randomUUID(),
       role: 'agent',
-      text: String(text || '').slice(0, 4000),
+      text: String(text || ''),
       kind: 'certification',
       structured: structured ? clone(structured) : undefined,
       at: now(),
@@ -1286,7 +1302,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return true;
   }
 
-  function convertIntake(appId, intakeId, { preparedPlans = [] } = {}) {
+  function convertIntake(appId, intakeId, { preparedPlans = [], executionApproval = null } = {}) {
     const intake = getIntake(appId, intakeId);
     if (!intake) throw new Error('Test design intake not found.');
     if (intake.status === 'converted' && intake.convertedSessionId) {
@@ -1315,6 +1331,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       recoveryDecisionEvaluations: intake.recoveryDecisionEvaluations,
       testStrategy: intake.testStrategy,
       reconnaissance: intake.reconnaissance,
+      sourceIntakeId: intakeId,
     };
     let session = null;
     const artifactSnapshot = readDocument(appId, 'artifacts');
@@ -1339,6 +1356,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       }
       if (ownedArtifacts.length) writeDocument(appId, 'artifacts', artifacts);
       session = updateSession(appId, session.id, {
+        sourceIntakeId: intakeId,
         artifactIds: ownedArtifacts.map(artifact => artifact.id),
         conversation: intake.conversation,
         analysis: intake.analysis,
@@ -1350,6 +1368,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         finalIncludedCaseIds: intake.proposedCases.map(testCase => testCase.id),
         caseRevision: intake.proposalRevision,
         certification: intake.certification,
+        ...(executionApproval ? { executionApproval } : {}),
       });
       const preparedByCaseId = new Map(preparedPlans.map(plan => [String(plan.draftCaseId || plan.scenario), plan]));
       const plan = createSessionPlan(appId, session.id, {
@@ -1389,12 +1408,38 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         certification: intake.certification,
         approvedExecutionScopeHash: testDesignPlanScopeHash(approvedPlan),
       });
-      session = getSession(appId, session.id);
+      if (executionApproval) {
+        session = updateSession(appId, session.id, {
+          executionApproval: {
+            ...executionApproval,
+            planId: preparedPlan.id,
+            scopeHash: preparedPlan.approvedExecutionScopeHash,
+          },
+        });
+      }
       updateIntake(appId, intakeId, {
         status: 'converted',
         convertedSessionId: session.id,
         activeQuestionGapId: null,
       }, { allowTerminal: true });
+      const completedIntake = getIntake(appId, intakeId);
+      const processSummary = buildTestDesignProcessSummary(completedIntake);
+      const summaryMessageId = `process-summary:${intakeId}`;
+      const summaryMessage = {
+        id: summaryMessageId,
+        role: 'agent',
+        kind: 'process_summary',
+        text: processSummary.overview,
+        structured: { summary: processSummary },
+        at: processSummary.generatedAt,
+      };
+      const conversation = [...(session.conversation || []).filter(message => message.id !== summaryMessageId), summaryMessage];
+      session = updateSession(appId, session.id, {
+        processClock: completedIntake.processClock,
+        processSummary,
+        conversation,
+      });
+      session = getSession(appId, session.id);
       return { ...session, preparedPlan };
     } catch (error) {
       if (session) {
@@ -1611,6 +1656,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     for (const intake of intakes.intakes) {
       const certification = normalizeCertification(intake.certification);
       if (certification && ['queued', 'preparing', 'running', 'repairing', 'final_sweep'].includes(certification.status)) {
+        const previousStatus = intake.status;
         certification.status = 'interrupted';
         certification.activity = {
           phase: 'interrupted',
@@ -1621,11 +1667,13 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         intake.certification = certification;
         intake.status = 'certification_blocked';
         intake.updatedAt = now();
+        intake.processClock = advanceTestDesignProcessClock(intake.processClock, previousStatus, intake.status, intake.updatedAt);
         changed = true;
         continue;
       }
       const preflight = normalizePreflight(intake.preflight);
       if (preflight && ['queued', 'preparing', 'running', 'repairing'].includes(preflight.status)) {
+        const previousStatus = intake.status;
         preflight.status = 'blocked';
         preflight.blockedIssue = {
           type: 'environment_error',
@@ -1640,6 +1688,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         intake.preflight = preflight;
         intake.status = 'preflight_blocked';
         intake.updatedAt = now();
+        intake.processClock = advanceTestDesignProcessClock(intake.processClock, previousStatus, intake.status, intake.updatedAt);
         changed = true;
       }
     }
@@ -1672,7 +1721,15 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       proposedCases: selectedCases,
       selectedCaseIds: selectedCases.map(testCase => testCase.id),
     });
-    return convertIntake(appId, intakeId, { preparedPlans });
+    return convertIntake(appId, intakeId, {
+      preparedPlans,
+      executionApproval: {
+        id: crypto.randomUUID(),
+        status: 'approved',
+        proposalRevision: intake.proposalRevision,
+        approvedAt,
+      },
+    });
   }
 
   function listSessions(appId, status = null) {
@@ -1730,6 +1787,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       'promotedDraftCaseIds', 'artifactIds', 'conversation', 'caseRevision', 'pendingCaseInstruction', 'caseChangeHistory',
       'candidateCases', 'finalIncludedCaseIds', 'certification', 'testStrategy', 'reconnaissance',
       'initialAutoRun',
+      'processClock', 'processSummary', 'executionApproval', 'sourceIntakeId',
     ];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
     if (contextChanged && changes.analysis === undefined) {
@@ -2064,10 +2122,15 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       return { claimed: false, reason: 'stale_scope', claim: null };
     }
     const certification = normalizeCertification(session.certification);
-    if (!certification
-      || certification.status !== 'completed'
-      || certification.id !== input.certificationId
-      || certification.proposalRevision !== Number(input.proposalRevision)) {
+    const approval = session.executionApproval;
+    const newApprovalMatches = approval?.status === 'approved'
+      && approval.id === (input.approvalId || input.certificationId)
+      && approval.planId === input.planId
+      && Number(approval.proposalRevision) === Number(input.proposalRevision);
+    const legacyCertificationMatches = certification?.status === 'completed'
+      && certification.id === input.certificationId
+      && certification.proposalRevision === Number(input.proposalRevision);
+    if (!newApprovalMatches && !legacyCertificationMatches) {
       return { claimed: false, reason: 'approval_required', claim: null };
     }
     const claim = normalizeInitialAutoRun({

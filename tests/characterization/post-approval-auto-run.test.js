@@ -135,6 +135,39 @@ test('final approval starts one automatic execution', async t => {
   assert.equal(result.run.executionMode, AUTO_RUN_MODE);
 });
 
+test('approved compiled plan starts automatically without a certification record', async t => {
+  const value = fixture(t);
+  const executionApproval = {
+    id: 'case-approval-1',
+    status: 'approved',
+    proposalRevision: 4,
+    planId: value.plan.id,
+    approvedAt: '2026-08-14T10:00:00.000Z',
+  };
+  value.repository.updateSession(APP_ID, value.session.id, {
+    certification: null,
+    executionApproval,
+    caseRevision: 4,
+  });
+  value.repository.updatePlan(APP_ID, value.plan.id, { certification: null });
+  const approvedPlan = value.repository.getPlan(APP_ID, value.plan.id);
+  value.repository.updatePlan(APP_ID, value.plan.id, {
+    approvedExecutionScopeHash: testDesignPlanScopeHash(approvedPlan),
+  });
+  let launches = 0;
+  const result = await service(value.repository, {
+    launchExecution: async () => { launches++; return successfulResult(); },
+  }).start({
+    appId: APP_ID,
+    sessionId: value.session.id,
+    planId: value.plan.id,
+    approvalId: executionApproval.id,
+  });
+  assert.equal(result.started, true, result.reason || JSON.stringify(result.readModel?.blockers || []));
+  assert.equal(launches, 1);
+  assert.equal(value.repository.getSession(APP_ID, value.session.id).initialAutoRun.status, 'completed');
+});
+
 test('semantic readiness blocks a plan that is not executable', async t => {
   const value = fixture(t);
   value.repository.updatePlan(APP_ID, value.plan.id, { status: 'draft', preparationStatus: 'needs_preparation' });

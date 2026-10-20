@@ -2521,7 +2521,9 @@ function runPlan(layerIndex) {
   ws.send(JSON.stringify({ type: 'run_plan', data: { plan: runnablePlan, layerIndex } }));
 }
 
+let testDesignProcessState = 'idle';
 function setAgentState(state) {
+  if (state === 'idle' && testDesignProcessState !== 'idle') state = testDesignProcessState;
   const dot=document.getElementById('status-dot'), lbl=document.getElementById('status-label');
   const map={idle:{c:'var(--green)',l:'idle',cls:''},thinking:{c:'var(--amber)',l:'thinking',cls:'busy'},waiting:{c:'var(--amber)',l:'waiting',cls:'busy'},running:{c:'var(--sky)',l:'running',cls:'running'},failed:{c:'var(--red)',l:'needs attention',cls:'failed'}};
   const s=map[state]||map.idle;
@@ -2624,16 +2626,23 @@ function showLibraryPreview(testCase, steps, { runnable = true } = {}) {
 
 function appendFeatureSessionMessage(message, session) {
   if (!message?.id) return;
-  const existing = document.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`);
+  const existing = document.getElementById('chat-msgs')
+    ?.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`);
   if (existing) {
     existing.dataset.assistantContextKey = `session:${session.id}`;
+    if (message.kind === 'process_summary') renderProcessSummaryMessage(existing, message.structured?.summary || session.processSummary);
     renderedSessionMessageIds.add(message.id);
     return;
   }
-  if (renderedSessionMessageIds.has(message.id)) return;
   renderedSessionMessageIds.add(message.id);
   if (message.role === 'agent' && message.kind === 'analysis' && message.structured) {
     appendSessionAnalysisMessage(message, session);
+  } else if (message.role === 'agent' && message.kind === 'process_summary') {
+    const wrap = document.createElement('article');
+    wrap.className = 'session-process-summary-message';
+    wrap.dataset.assistantMessageId = message.id;
+    renderProcessSummaryMessage(wrap, message.structured?.summary || session.processSummary);
+    document.getElementById('chat-msgs').appendChild(wrap);
   } else if (message.role === 'agent' && message.kind === 'case_change' && message.structured) {
     appendSessionCaseChangeMessage(message, session);
   } else if (message.role === 'agent' && message.kind === 'context_update' && message.structured) {
@@ -2647,6 +2656,25 @@ function appendFeatureSessionMessage(message, session) {
   const appended = document.getElementById('chat-msgs').lastElementChild;
   if (appended && !appended.dataset.assistantMessageId) appended.dataset.assistantMessageId = message.id;
   if (appended) appended.dataset.assistantContextKey = `session:${session.id}`;
+}
+
+function renderProcessSummaryMessage(wrap, summary) {
+  if (!summary) return;
+  const elapsedSeconds = Math.floor(Math.max(0, Number(summary.activeElapsedMs) || 0) / 1000);
+  const elapsed = `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
+  const paragraphs = String(summary.overview || '').split(/\n\n+/).filter(Boolean)
+    .map(paragraph => `<p>${esc(paragraph)}</p>`).join('');
+  const issues = (summary.issues || []).map(issue => `<li><strong>${esc(issue.caseTitle)} · ${esc(humanStatus(issue.classification))}</strong>
+    <p>${esc(issue.description)}</p>${issue.failedStep ? `<p>Failed step: ${esc(issue.failedStep)}</p>` : ''}
+    ${issue.functionalDefect ? issue.reproductionSteps?.length
+      ? `<details><summary>Steps to reproduce</summary><ol>${issue.reproductionSteps.map(step => `<li>${esc(step)}</li>`).join('')}</ol></details>`
+      : '<p>Reproduction steps were not recorded for this issue.</p>' : ''}</li>`).join('');
+  const updates = (summary.updates || []).map(update => `<li><time>${esc(update.at ? formatDate(update.at) : 'Time not recorded')}</time><p>${esc(update.text)}</p></li>`).join('');
+  wrap.innerHTML = `<header><span>Test Design summary</span><strong>${summary.outcome === 'completed' ? 'Process complete' : 'Process report'}</strong></header>
+    <div class="session-process-summary-overview">${paragraphs}</div>
+    ${issues ? `<section class="session-process-summary-issues"><h4>Issues and findings</h4><ul>${issues}</ul></section>` : ''}
+    <details class="session-process-history"><summary>All process updates <span>${(summary.updates || []).length} updates · active time ${elapsed}</span></summary>
+      ${updates ? `<ol>${updates}</ol>` : '<p>No process updates were recorded.</p>'}</details>`;
 }
 
 function intakeSourceDetails(source) {
@@ -2785,7 +2813,6 @@ function appendDesignIntakeFailureMessage(message, intake) {
 
 function intakeCommentaryPhase(message) {
   const kind = message.structured?.kind;
-  if (kind === 'validation_summary' || kind === 'certification_summary') return null;
   if (message.structured?.failure || message.structured?.issue) return null;
   if (message.kind !== 'certification') return null;
   return message.structured?.semanticMoment && /prepar|preflight|certif|converting|final/i.test(message.structured.semanticMoment)
@@ -2801,17 +2828,11 @@ function appendDesignIntakeCommentary(message, intake, phase) {
   });
   wrap.classList.add('intake-commentary-message');
   wrap.dataset.intakeCommentaryPhase = phase;
+  wrap.dataset.messageAt = message.at || '';
 }
 
 function collapseDesignIntakeCommentary(intake) {
-  const terminal = new Set([
-    'preflight_blocked',
-    'preparation_complete',
-    'validation_complete',
-    'certification_blocked',
-    'converted',
-    'failed',
-  ]);
+  const terminal = new Set(['converted', 'superseded']);
   if (!terminal.has(intake.status)) return;
   const messages = document.getElementById('chat-msgs');
   messages.querySelectorAll(
@@ -2820,25 +2841,16 @@ function collapseDesignIntakeCommentary(intake) {
   const commentary = [...messages.querySelectorAll(
     `.intake-commentary-message[data-assistant-context-key="intake:${CSS.escape(intake.id)}"]`,
   )];
-  for (const phase of ['Analysis', 'Preparation']) {
-    const allRows = commentary.filter(row => row.dataset.intakeCommentaryPhase === phase);
-    const seen = new Set();
-    const rows = allRows.filter(row => {
-      const text = row.querySelector('.bubble')?.textContent?.trim() || '';
-      if (!text || seen.has(text)) return false;
-      seen.add(text);
-      return true;
-    });
-    allRows.filter(row => !rows.includes(row)).forEach(row => row.remove());
-    if (!rows.length) continue;
-    const section = document.createElement('details');
-    section.className = 'intake-commentary-history';
-    section.dataset.intakeCommentaryId = intake.id;
-    section.dataset.assistantContextKey = `intake:${intake.id}`;
-    section.innerHTML = `<summary>${esc(phase)} <span>${rows.length} update${rows.length === 1 ? '' : 's'}</span></summary><div>${rows.map(row => `<p>${esc(row.querySelector('.bubble')?.textContent || '')}</p>`).join('')}</div>`;
-    rows[0].replaceWith(section);
-    rows.slice(1).forEach(row => row.remove());
-  }
+  if (!commentary.length) return;
+  const section = document.createElement('details');
+  section.className = 'intake-commentary-history';
+  section.dataset.intakeCommentaryId = intake.id;
+  section.dataset.assistantContextKey = `intake:${intake.id}`;
+  const elapsedSeconds = Math.floor(Math.max(0, Number(intake.processClock?.elapsedMs) || 0) / 1000);
+  const elapsedLabel = `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
+  section.innerHTML = `<summary>All process updates <span>${commentary.length} updates · elapsed ${elapsedLabel}</span></summary><div>${commentary.map(row => `<p><time>${esc(row.dataset.messageAt ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(new Date(row.dataset.messageAt)) : '')}</time> ${esc(row.querySelector('.bubble')?.textContent || '')}</p>`).join('')}</div>`;
+  commentary[0].replaceWith(section);
+  commentary.slice(1).forEach(row => row.remove());
 }
 
 function pageDesignIntakeQuestion(intakeId, direction) {
@@ -3060,7 +3072,8 @@ function designReviewMarkup(review) {
 
 function renderDesignIntakeWorkflow(intake) {
   const messages = document.getElementById('chat-msgs');
-  removeAssistantActivity();
+  const transientActivity = document.getElementById('assistant-activity-wrap');
+  if (transientActivity?.dataset.designIntakeWorkflow !== intake.id) transientActivity?.remove();
   const workflowSelector = `[data-design-intake-workflow="${CSS.escape(intake.id)}"]`;
   const existingWorkflow = messages.querySelector(workflowSelector);
   messages.querySelectorAll(workflowSelector).forEach(element => {
@@ -3296,10 +3309,10 @@ function renderDesignIntakeWorkflow(intake) {
           const handoffFailed = [...(intake.conversation || [])].reverse().some(message =>
             message.structured?.kind === 'automatic_certification_handoff_error'
           );
-          return `<header><span>${handoffFailed ? 'Automatic checks need a retry' : 'Starting automatically'}</span><strong>${preflight?.preparedPlans?.length || 0} cases are ready</strong><p>${handoffFailed
-            ? 'The browser steps are ready, but the application checks could not start. Retry them here; you do not need to re-approve the cases.'
-            : 'The approved browser steps are ready. I’m checking them in the application now, then I’ll create the Test Design and start its run automatically.'}</p></header>
-            ${handoffFailed ? `<footer><button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Retry application checks (${selected.size})</button></footer>` : ''}`;
+          return `<header><span>${handoffFailed ? 'Application checks need a retry' : 'Ready for your approval'}</span><strong>${preflight?.preparedPlans?.length || 0} cases are ready</strong><p>${handoffFailed
+            ? 'The browser steps are prepared, but the application checks did not start. Retry the approved cases here; you do not need to review them again.'
+            : 'The browser steps are ready. AEGIS is creating the Test Design and starting the approved application run.'}</p></header>
+            ${handoffFailed ? '<footer><span>The automatic handoff needs attention. Review the Test Design in Run before retrying.</span></footer>' : '<footer><button class="btn primary compact" disabled>Starting automatic run…</button></footer>'}`;
         })()
     : (() => {
       const activity = preflight?.activity || certification?.activity || intake.transientActivity || {};
@@ -3529,7 +3542,13 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
     analyzeButton.title = ready ? 'Analyze the saved design context' : 'Save a meaningful title and testing goal before analysis';
   }
   renderAttachedAssistantContext();
-  (session.conversation || []).slice(-30).forEach(message => appendFeatureSessionMessage(message, session));
+  const summarizedMessages = new Set((session.processSummary?.updates || []).map(update => update.id));
+  (session.conversation || []).slice(-100).filter(message =>
+    message.kind !== 'process_summary'
+      && (message.role !== 'agent' || (!session.processSummary
+        ? !summarizedMessages.has(message.id)
+        : ['case_change', 'context_update'].includes(message.kind)))
+  ).forEach(message => appendFeatureSessionMessage(message, session));
   const introId = `session-intro:${session.id}`;
   if (announce && !(session.conversation || []).length
     && !document.querySelector(`[data-assistant-message-id="${CSS.escape(introId)}"]`)) {
@@ -3540,6 +3559,26 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
   }
   ensureSessionContextSummary(session, { fresh: freshContext });
   focusAssistantContext(`session:${session.id}`, freshContext ? 'start' : 'nearest');
+  if (session.processSummary) {
+    const messages = document.getElementById('chat-msgs');
+    const summaryId = `process-summary:${session.sourceIntakeId || session.id}`;
+    let wrap = [...messages.querySelectorAll('.session-process-summary-message')]
+      .find(item => item.dataset.assistantMessageId === summaryId);
+    if (!wrap) {
+      wrap = document.createElement('article');
+      wrap.className = 'session-process-summary-message';
+      wrap.dataset.assistantMessageId = summaryId;
+      wrap.dataset.assistantContextKey = contextKey;
+      messages.appendChild(wrap);
+    }
+    const history = new Map((session.processSummary.updates || []).map(update => [update.id, update]));
+    (session.conversation || []).filter(message => message.role === 'agent' && message.kind !== 'process_summary')
+      .forEach(message => history.set(message.id, { id: message.id, at: message.at || null, text: message.text || '' }));
+    renderProcessSummaryMessage(wrap, {
+      ...session.processSummary,
+      updates: [...history.values()].filter(update => update.text?.trim()),
+    });
+  }
   document.getElementById('chat-intent-badge').textContent = 'test design';
   saveCurrentUiWorkspace();
 }
@@ -3658,7 +3697,17 @@ uiTesting = initUiTesting({
       return;
     }
     if (options.activityOnly) {
-      if (activeDesignIntake?.id === intake?.id) activeDesignIntake = intake;
+      if (activeDesignIntake?.id === intake?.id) {
+        activeDesignIntake = intake;
+        const activity = intake.transientActivity || intake.preflight?.activity || intake.certification?.activity;
+        if (activity?.label) {
+          const workflow = document.querySelector(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`);
+          const label = workflow?.classList.contains('assistant-activity')
+            ? workflow.querySelector('.assistant-activity-label') : null;
+          if (label) label.textContent = activity.label;
+          else showAssistantActivity(activity.label, { contextKey: `intake:${intake.id}` });
+        }
+      }
       return;
     }
     showDesignIntakeConversation(intake, {
@@ -3667,7 +3716,10 @@ uiTesting = initUiTesting({
     });
     if (options.creation) setAssistantOpen(true);
   },
-  onProcessState: processState => setAgentState(processState),
+  onProcessState: processState => {
+    testDesignProcessState = processState;
+    setAgentState(processState);
+  },
   onExplain: openExplanation,
   onDiscuss: discussFeatureSession,
   onAssistantReady: (_kind, session) => {

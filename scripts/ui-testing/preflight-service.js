@@ -1700,10 +1700,10 @@ export function createIntakePreflightService({
       completedAt: now(),
       }, hasIssues
       ? { phase: 'preparation_needs_review', label: 'Some cases need attention', message: `${caseIssues.length} case${caseIssues.length === 1 ? '' : 's'} need edits because I couldn’t match every step to a page control or expected result. The other ${preparedPlans.length} prepared case${preparedPlans.length === 1 ? '' : 's'} are kept.` }
-      : { phase: 'steps_prepared', label: 'Tests are ready', message: `The browser actions and expected results are ready for all ${preparedPlans.length} selected cases. Approving will run them in the application.` });
+      : { phase: 'steps_prepared', label: 'Tests are ready', message: `The browser actions and expected results are ready for all ${preparedPlans.length} selected cases. I’m creating the Test Design and starting the approved application run.` });
     repository.addIntakeMilestone(appId, intakeId, hasIssues
       ? 'Browser-step compilation finished with cases needing review; no application tests were run.'
-      : 'Browser-step compilation finished; no application tests were run. Certification is the authoritative application run.', {
+      : 'Browser-step compilation finished; I’m creating the approved Test Design and handing the cases to the application runner.', {
       kind: 'step_preparation',
       preparedCases: preparedPlans.length,
       needsReview: caseIssues.map(issue => issue.caseId),

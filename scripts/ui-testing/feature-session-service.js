@@ -319,7 +319,7 @@ function buildCoverageIntent(analysis) {
       });
     }
   }
-  return intent.slice(0, 7);
+  return intent;
 }
 
 function sourceBackedGoal(repository, appId, owner) {
@@ -791,6 +791,7 @@ export function createFeatureSessionService({
   reconnaissanceService = null,
   preflightService = null,
   getApplication = null,
+  onIntakeApproved = async () => {},
   onActivity = () => {},
 } = {}) {
   const caseModificationService = createCaseModificationService({ repository, generate });
@@ -1267,8 +1268,7 @@ Return only JSON:
     }, {
       context: sessionContext(repository, appId, intake),
       onPrepared: completed => {
-        if (!certificationService
-          || completed.status !== 'preparation_complete'
+        if (completed.status !== 'preparation_complete'
           || completed.preflight?.status !== 'prepared'
           || completed.analysis?.proposalStatus !== 'confirmed') return;
         return approveIntake(appId, intakeId, {
@@ -2410,37 +2410,26 @@ Respond in no more than 120 words.`;
   }
 
   async function approveIntake(appId, intakeId, input = {}, runtime = {}) {
-    if (certificationService) {
-      return certificationService.start(appId, intakeId, input, {
-        ...runtime,
-        context: getIntakeContext(appId, intakeId),
-      });
-    }
     const approval = repository.validateIntakeApproval(appId, intakeId, input);
     if (approval.converted) return approval.converted;
-    if (typeof prepareIntakePlans !== 'function') {
-      throw new Error('Browser-step preparation is unavailable for this Test Design approval.');
+    const preflight = approval.intake.preflight;
+    if (!preflight || !['prepared', 'passed'].includes(preflight.status)
+      || preflight.analysisId !== approval.intake.analysis.id
+      || Number(preflight.proposalRevision) !== Number(approval.intake.proposalRevision)) {
+      throw new Error('Browser-step compilation must finish successfully before the approved Test Design can run.');
     }
-    repository.updateIntake(appId, intakeId, { status: 'preparing_plan' });
-    try {
-      const preparedPlans = await prepareIntakePlans({
-        appId,
-        intake: approval.intake,
-        selectedCases: approval.selectedCases,
-        context: sessionContext(repository, appId, approval.intake),
-        runtime,
-      });
-      return repository.approveIntake(appId, intakeId, {
-        ...input,
-        preparedPlans,
-      });
-    } catch (error) {
-      const latest = repository.getIntake(appId, intakeId);
-      if (latest && latest.status === 'preparing_plan') {
-        repository.updateIntake(appId, intakeId, { status: 'validation_complete' });
-      }
-      throw error;
+    const preparedIds = new Set((preflight.preparedPlans || [])
+      .map(plan => String(plan.draftCaseId || plan.scenario || '')));
+    if (approval.selectedCases.some(testCase => !preparedIds.has(String(testCase.id)))) {
+      throw new Error('One or more approved cases do not have compiled browser steps.');
     }
+    const session = repository.approveIntake(appId, intakeId, {
+      ...input,
+      preparedPlans: preflight.preparedPlans,
+    });
+    const plan = session.preparedPlan || repository.getPlan(appId, session.planId);
+    await onIntakeApproved({ appId, session, plan, runtime });
+    return { ...repository.getSession(appId, session.id), preparedPlan: plan };
   }
 
   function supersedeIntake(appId, intakeId, reason = 'context_changed') {

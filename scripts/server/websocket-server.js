@@ -301,6 +301,7 @@ const featureSessionService = createFeatureSessionService({
   reconnaissanceService,
   preflightService,
   getApplication: appId => getApp(appId),
+  onIntakeApproved: ({ appId, session, plan }) => startApprovedDesignRun(appId, session, plan),
   onActivity: ({ appId, intakeId, ...data }) => broadcastCertificationEvent({
     appId,
     intakeId,
@@ -492,8 +493,11 @@ function testDesignSessionContext(appId, sessionId, runOverride = null) {
   const session = uiTestRepository.getSession(appId, sessionId);
   if (!session) return null;
   const plan = session.planId ? uiTestRepository.getPlan(appId, session.planId) : null;
-  const runId = runOverride?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null;
-  const run = runOverride || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  const runId = session.planId
+    ? runOverride?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null
+    : null;
+  const candidateRun = runOverride || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  const run = candidateRun?.planId === session.planId ? candidateRun : null;
   return { session, plan, run };
 }
 
@@ -519,12 +523,23 @@ function sendDesignIntakeState(client, appId, intake, extra = {}) {
 function testDesignSessionPayload(appId, session, { plan = null, run = null } = {}) {
   if (!session) return session;
   const resolvedPlan = plan || (session.planId ? uiTestRepository.getPlan(appId, session.planId) : null);
-  const runId = run?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null;
-  const resolvedRun = run || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  const runId = session.planId
+    ? run?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null
+    : null;
+  const candidateRun = run || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  const resolvedRun = candidateRun?.planId === session.planId ? candidateRun : null;
   return {
     ...session,
     activityTimeline: projectTestDesignActivity({ session, plan: resolvedPlan, run: resolvedRun }),
   };
+}
+
+function sendFeatureSessionState(client, appId, session) {
+  if (!session) return;
+  send(client, 'feature_session_state', {
+    ...testDesignSessionPayload(appId, session),
+    artifacts: uiTestRepository.listArtifacts(appId, session.id),
+  });
 }
 
 function emitTestDesignActivity(clients, timeline) {
@@ -1459,7 +1474,8 @@ async function startApprovedDesignRun(appId, session, plan) {
     appId,
     sessionId: session.id,
     planId: plan.id,
-    certificationId: session.certification.id,
+    approvalId: session.executionApproval?.id || null,
+    certificationId: session.certification?.id || null,
   });
   if (!result.started && !['already_claimed', 'launch_failed'].includes(result.reason)) {
     const blockerMessage = result.readModel?.blockers?.[0]?.message;
@@ -1470,7 +1486,8 @@ async function startApprovedDesignRun(appId, session, plan) {
         : result.reason === 'stale_scope'
           ? 'The approved test steps changed during the final check, so I stopped before running a different version. Review the Test Design and approve the current steps again.'
           : `The Test Design is ready, but its automatic run did not start (${String(result.reason || 'readiness check did not pass').replaceAll('_', ' ')}). Review the plan before running it.`;
-    const messageId = `auto-run:${session.certification.id}:blocked`;
+    const approvalId = session.executionApproval?.id || session.certification?.id || 'unknown';
+    const messageId = `auto-run:${approvalId}:blocked`;
     if (!uiTestRepository.getSession(appId, session.id)?.conversation?.some(message => message.id === messageId)) {
       uiTestRepository.addConversation(appId, session.id, 'agent', {
         id: messageId,
@@ -1680,7 +1697,7 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const session = await featureSessionService.analyze(currentApp.id, data?.sessionId);
-        send(ws, 'feature_session_state', { ...session, artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id) });
+        sendFeatureSessionState(ws, currentApp.id, session);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_analysis' });
       } finally {
@@ -1879,21 +1896,28 @@ wss.on('connection', ws => {
           throw new Error('Wait for the active application execution to finish before starting certification.');
         }
         send(ws, 'agent_state', 'thinking');
-        const intake = await featureSessionService.approveIntake(currentApp.id, data?.intakeId, data || {}, {
+        const approvedSession = await featureSessionService.approveIntake(currentApp.id, data?.intakeId, data || {}, {
           ws,
           onProgress: progress => {
             const preparingIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
             sendDesignIntakeState(ws, currentApp.id, preparingIntake, { preparationProgress: progress });
           },
         });
-        sendDesignIntakeState(ws, currentApp.id, intake, {
-          ...(intake.convertedSession ? {
-            convertedSession: {
-              ...intake.convertedSession,
-              artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.convertedSession.id),
-            },
-          } : {}),
-        });
+        const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+        const session = uiTestRepository.getSession(currentApp.id, approvedSession.id);
+        const plan = session?.planId ? uiTestRepository.getPlan(currentApp.id, session.planId) : null;
+        const run = session?.initialAutoRun?.runId
+          ? uiTestRepository.getRun(currentApp.id, session.initialAutoRun.runId)
+          : null;
+        sendDesignIntakeState(ws, currentApp.id, intake, session ? {
+          convertedSession: {
+            ...testDesignSessionPayload(currentApp.id, session, { plan, run }),
+            artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id),
+            preparedPlan: plan,
+            ...(run ? { run } : {}),
+          },
+          convertedPlan: plan,
+        } : {});
       } catch (error) {
         const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
         if (intake) {
@@ -2016,7 +2040,7 @@ wss.on('connection', ws => {
     if (type === 'approve_feature_session_cases') {
       try {
         const response = featureSessionService.approveProposedCases(currentApp.id, data?.sessionId, data || {});
-        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        sendFeatureSessionState(ws, currentApp.id, response.session);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'SESSION',
@@ -2033,7 +2057,7 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const session = await featureSessionService.resolveGap(currentApp.id, data?.sessionId, data || {});
-        send(ws, 'feature_session_state', { ...session, artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id) });
+        sendFeatureSessionState(ws, currentApp.id, session);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_analysis' });
       } finally {
@@ -2074,7 +2098,7 @@ wss.on('connection', ws => {
           };
         }
         assistantStream.end({ text: response.reply, messageId: replyMessageId });
-        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        sendFeatureSessionState(ws, currentApp.id, response.session);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'SESSION',
@@ -2097,7 +2121,7 @@ wss.on('connection', ws => {
     if (type === 'undo_feature_session_change') {
       try {
         const response = featureSessionService.undoCaseChange(currentApp.id, data?.sessionId, data?.changeId);
-        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        sendFeatureSessionState(ws, currentApp.id, response.session);
         send(ws, 'feature_session_case_change', { sessionId: response.session.id, ...response.change });
         send(ws, 'chat_reply', {
           text: response.reply,
@@ -2592,7 +2616,7 @@ Return ONLY valid JSON:
           const session = uiTestRepository.getSession(runApp.id, storedPlan.featureSessionId);
           uiTestRepository.updateSession(runApp.id, session.id, { runIds: [...new Set([...(session.runIds || []), runRecord.id])] });
           const refreshedSession = uiTestRepository.getSession(runApp.id, session.id);
-          send(ws, 'feature_session_state', { ...refreshedSession, artifacts: uiTestRepository.listArtifacts(runApp.id, session.id) });
+          sendFeatureSessionState(ws, runApp.id, refreshedSession);
         }
         if (!storedPlan?.featureSessionId) send(ws, 'ui_library_state', uiTestRepository.getLibrary(runApp.id));
         send(ws, 'ui_plan_state', { plan: uiTestRepository.getPlan(runApp.id, plan.uiPlanId), executionPlan: plan });

@@ -33,6 +33,14 @@ function statusFromResult(value) {
   return 'pending';
 }
 
+function currentSessionExecution(session, run) {
+  const planId = session?.planId;
+  if (!planId) return { claim: null, run: null };
+  const claim = session.initialAutoRun?.planId && session.initialAutoRun.planId !== planId
+    ? null : session.initialAutoRun || null;
+  return { claim, run: run?.planId === planId ? run : null };
+}
+
 function commentaryKind(status) {
   return ({
     pending: 'progress',
@@ -226,13 +234,16 @@ function gapActivity(scope, owner) {
 function strategyActivity(scope, owner, cases) {
   const analysis = owner?.analysis || {};
   const hasStrategy = (analysis.coverageIntent || []).length > 0 || cases.length > 0;
-  const strategyReady = ['awaiting_layer_selection', 'generating_cases', 'waiting_for_confirmation', 'reviewing_cases', 'preflighting', 'preparation_complete', 'validation_complete', 'preparing_plan', 'certifying', 'converting', 'converted'].includes(owner?.status)
+  const waitingForLayerChoice = owner?.status === 'awaiting_layer_selection';
+  const strategyReady = ['generating_cases', 'waiting_for_confirmation', 'reviewing_cases', 'preflighting', 'preparation_complete', 'validation_complete', 'preparing_plan', 'certifying', 'converting', 'converted'].includes(owner?.status)
     || analysis.status === 'ready';
-  const running = owner?.status === 'generating_cases' && !cases.length;
-  const status = strategyReady && hasStrategy ? 'completed' : running ? 'running' : 'pending';
+  const running = waitingForLayerChoice || owner?.status === 'generating_cases' && !cases.length;
+  const status = waitingForLayerChoice ? 'running' : strategyReady && hasStrategy ? 'completed' : running ? 'running' : 'pending';
   const coverage = analysis.coverageIntent || [];
-  const summary = hasStrategy
-    ? `I mapped ${coverage.length || cases.length} confirmed behavior${(coverage.length || cases.length) === 1 ? '' : 's'} to specific user actions and outcomes.`
+  const summary = waitingForLayerChoice
+    ? 'The requirements and candidate coverage are mapped. I’m waiting for you to choose which runnable testing layer to generate.'
+    : hasStrategy
+      ? `I mapped ${coverage.length || cases.length} confirmed behavior${(coverage.length || cases.length) === 1 ? '' : 's'} to specific user actions and outcomes.`
     : running ? 'I’m turning the confirmed requirements into distinct user flows to test.' : 'I’ll map the confirmed behavior to test cases next.';
   return makeActivity(scope, {
     type: 'test_strategy',
@@ -242,9 +253,10 @@ function strategyActivity(scope, owner, cases) {
     commentary: running
       ? `${summary} Only grounded behavior will enter the proposal.`
       : summary,
-    completedAt: hasStrategy ? owner?.updatedAt : null,
+    completedAt: hasStrategy && !waitingForLayerChoice ? owner?.updatedAt : null,
     updatedAt: owner?.updatedAt,
     evidence: { coverageCount: coverage.length || cases.length },
+    requiresUser: waitingForLayerChoice,
   });
 }
 
@@ -524,24 +536,38 @@ function certificationActivity(scope, owner, selected) {
   });
 }
 
-function automaticExecutionActivity(scope, session, run) {
-  const claim = session?.initialAutoRun;
-  const applicable = !!claim || run?.executionMode === 'automatic_after_approval';
-  const status = applicable ? statusFromResult(run?.status || claim?.status)
+function automaticExecutionActivity(scope, session, run, intake = null) {
+  const execution = currentSessionExecution(session, run);
+  const claim = execution.claim;
+  run = execution.run;
+  const applicable = !!claim || run?.executionMode === 'automatic_after_approval'
+    || session?.executionApproval?.status === 'approved'
+    || intake?.analysis?.proposalStatus === 'confirmed'
+      && ['preparation_complete', 'converting'].includes(intake.status);
+  const status = applicable
+    ? run?.status || claim?.status
+      ? statusFromResult(run?.status || claim?.status)
+      : session?.executionApproval?.status === 'approved'
+        || intake?.analysis?.proposalStatus === 'confirmed' && ['preparation_complete', 'converting'].includes(intake.status)
+        ? 'running' : 'pending'
     : scope.type === 'intake' ? 'skipped' : 'pending';
-  const total = run?.total || run?.summary?.total || session?.finalIncludedCaseIds?.length || 0;
+  const total = run?.total || run?.summary?.total || session?.finalIncludedCaseIds?.length || intake?.selectedCaseIds?.length || 0;
   const current = run?.completed ?? (TERMINAL_STATUSES.has(status) ? total : 0);
   const summary = status === 'running'
     ? `I’m running your approved tests in the application (${current} of ${total} complete).`
     : status === 'completed' ? 'The automatic application run is complete. Open Run to see each result.'
       : status === 'failed' ? 'The automatic application run stopped. Open Run to see what happened.'
-      : applicable ? 'Your approved tests are queued to run in the application.' : scope.type === 'intake'
+      : (session?.executionApproval?.status === 'approved' || intake?.analysis?.proposalStatus === 'confirmed') && !claim
+        ? 'The approved browser steps are ready. I’m creating the Test Design and starting the application run automatically.'
+        : applicable ? 'Your approved tests are queued to run in the application.' : scope.type === 'intake'
         ? 'The approved cases were checked during certification; a separate application run was not started.'
         : 'Run this plan when you are ready.';
   return makeActivity(scope, {
     type: 'automatic_execution',
     status,
-    title: scope.type === 'intake' ? 'Post-certification execution' : 'On-demand Execution',
+    title: session?.executionApproval?.status === 'approved' || intake?.analysis?.proposalStatus === 'confirmed'
+      ? 'Automatic application run'
+      : scope.type === 'intake' ? 'Post-certification execution' : 'On-demand Execution',
     summary,
     commentary: status === 'running'
       ? 'Certification is complete and the approved executable plan is now running automatically.'
@@ -559,7 +585,9 @@ function automaticExecutionActivity(scope, session, run) {
 }
 
 function executionResultsActivity(scope, session, run) {
-  const claim = session?.initialAutoRun;
+  const current = currentSessionExecution(session, run);
+  const claim = current.claim;
+  run = current.run;
   const status = run
     ? statusFromResult(run.status)
     : claim?.status === 'launch_failed' || claim?.status === 'interrupted' ? 'failed' : 'pending';
@@ -682,6 +710,7 @@ export function projectTestDesignActivity({ intake = null, session = null, plan 
     };
   }
   const scope = { type: intake ? 'intake' : 'session', id: owner.id };
+  const currentExecution = currentSessionExecution(session, run);
   const cases = proposalCases(owner);
   const selected = selectedCases(owner, cases);
   const activities = [
@@ -694,9 +723,14 @@ export function projectTestDesignActivity({ intake = null, session = null, plan 
     proposalReviewActivity(scope, owner, cases),
     casePreparationActivity(scope, owner, selected),
     preflightActivity(scope, owner, selected),
-    validationApprovalActivity(scope, owner, selected),
-    certificationActivity(scope, owner, selected),
-    automaticExecutionActivity(scope, session, run),
+    ...(!session?.executionApproval
+      && !(intake && !owner.certification
+        && owner.analysis?.proposalStatus === 'confirmed'
+        && ['preparation_complete', 'converting'].includes(owner.status)) ? [
+      validationApprovalActivity(scope, owner, selected),
+      certificationActivity(scope, owner, selected),
+    ] : []),
+    automaticExecutionActivity(scope, session, run, intake),
     executionResultsActivity(scope, session, run),
   ];
   activities.push(...recoveryActivities(scope, owner, activities));
@@ -706,15 +740,15 @@ export function projectTestDesignActivity({ intake = null, session = null, plan 
     owner.certification?.startedAt,
     owner.preflight?.startedAt,
     owner.analysis?.startedAt,
-    owner.initialAutoRun?.claimedAt,
-    run?.startedAt,
+    currentExecution.claim?.claimedAt,
+    currentExecution.run?.startedAt,
     ...activities
       .filter(activity => ['running', 'completed', 'failed'].includes(activity.status))
       .map(activity => activity.startedAt),
   ].filter(Boolean).sort((left, right) => Date.parse(left) - Date.parse(right))[0] || null;
-  const timerStart = intake ? recordedProcessStart : (
-    owner.initialAutoRun?.claimedAt || run?.startedAt || recordedProcessStart
-  );
+  const timerStart = owner.processClock?.startedAt || (intake ? recordedProcessStart : (
+    currentExecution.claim?.claimedAt || currentExecution.run?.startedAt || recordedProcessStart
+  ));
   const processIsRunning = activities.some(activity => activity.status === 'running');
   const timerStop = processIsRunning ? null : activities
     .filter(activity => activity.status !== 'pending' && activity.updatedAt)
@@ -728,9 +762,19 @@ export function projectTestDesignActivity({ intake = null, session = null, plan 
     commentary: bounded.map(activity => activity.commentary),
     currentActivityId: currentId,
     updatedAt: bounded.map(activity => activity.updatedAt).filter(Boolean).sort().at(-1) || owner.updatedAt || null,
+    analysisId: owner.analysis?.id || null,
+    proposalRevision: owner.proposalRevision || 0,
+    preflightId: owner.preflight?.id || null,
+    certificationId: owner.certification?.id || null,
     planId: plan?.id || session?.planId || null,
-    runId: run?.id || session?.initialAutoRun?.runId || null,
-    processTimer: timerStart ? { startedAt: timerStart, stoppedAt: timerStop, running: processIsRunning } : null,
+    runId: currentExecution.run?.id || currentExecution.claim?.runId || null,
+    processTimer: timerStart ? {
+      startedAt: timerStart,
+      stoppedAt: owner.processClock?.stoppedAt || timerStop,
+      running: owner.processClock ? owner.processClock.running : processIsRunning,
+      elapsedMs: owner.processClock?.elapsedMs,
+      segmentStartedAt: owner.processClock?.segmentStartedAt || null,
+    } : null,
   };
 }
 
@@ -768,6 +812,7 @@ const EVENT_ACTIVITY_TYPES = Object.freeze({
 });
 
 export function projectTestDesignActivityEvent({ intake = null, session = null, plan = null, run = null, event = null } = {}) {
+  const owner = intake || session;
   const timeline = projectTestDesignActivity({ intake, session, plan, run });
   if (!event?.phase || !timeline.entity.id) return timeline;
   const type = EVENT_ACTIVITY_TYPES[event.phase];
@@ -782,6 +827,7 @@ export function projectTestDesignActivityEvent({ intake = null, session = null, 
     queued: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
     preparing: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
     preparing_steps: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
+    preparing_preflight: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
     prepared: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review'],
     preflighting: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review', 'case_preparation'],
     running: ['preparation', 'browser_context', 'gap_analysis', 'test_strategy', 'test_generation', 'test_design_review', 'proposal_review', 'case_preparation', 'preflight_validation', 'validation_approval'],
@@ -830,6 +876,17 @@ export function projectTestDesignActivityEvent({ intake = null, session = null, 
   timeline.currentActivityId = currentActivityId(timeline.activities);
   timeline.commentary = timeline.activities.map(candidate => candidate.commentary);
   timeline.updatedAt = activity.updatedAt;
+  const running = owner.processClock
+    ? owner.processClock.running === true
+    : timeline.activities.some(candidate => candidate.status === 'running');
+  const startedAt = timeline.processTimer?.startedAt || activity.startedAt || (running ? activity.updatedAt : null);
+  timeline.processTimer = startedAt ? {
+    ...(timeline.processTimer || {}),
+    startedAt,
+    stoppedAt: running ? null : owner.processClock?.stoppedAt || activity.updatedAt || timeline.processTimer?.stoppedAt || null,
+    running,
+    segmentStartedAt: running ? timeline.processTimer?.segmentStartedAt || activity.updatedAt : null,
+  } : null;
   return timeline;
 }
 

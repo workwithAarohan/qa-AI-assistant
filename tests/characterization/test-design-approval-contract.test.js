@@ -8,6 +8,7 @@ import { createIntakeCertificationService } from '../../scripts/ui-testing/certi
 import { createFeatureSessionService } from '../../scripts/ui-testing/feature-session-service.js';
 import { createIntakePreflightService } from '../../scripts/ui-testing/preflight-service.js';
 import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
+import { createPostApprovalAutoRunService } from '../../scripts/ui-testing/post-approval-auto-run.js';
 import { STEP_GROUNDING_VERSION } from '../../scripts/ui-testing/step-grounding.js';
 import {
   TEST_DESIGN_GATES as GATE,
@@ -378,14 +379,29 @@ test('requirement answers stop at layer selection until QA explicitly generates 
   });
 });
 
-test('approving a proposal automatically starts certification after browser steps compile', async t => {
+test('approving a proposal automatically starts the application run after browser steps compile', async t => {
   const { repository } = fixture(t);
   const intake = stageProposal(repository);
   const preflight = createPreflight(repository);
   const certification = createCertification(repository);
+  let automaticExecutions = 0;
   const service = createFeatureService(repository, {
     preflightService: preflight,
     certificationService: certification,
+    onIntakeApproved: async ({ appId, session, plan }) => {
+      const result = await createPostApprovalAutoRunService({
+        repository,
+        launchExecution: async () => {
+          automaticExecutions++;
+          return {
+            status: 'success',
+            summary: { total: 1, passed: 1, failed: 0, skipped: 0 },
+            results: [{ scenarioId: 'invite_member', status: 'success' }],
+          };
+        },
+      }).start({ appId, sessionId: session.id, planId: plan.id, approvalId: session.executionApproval.id });
+      assert.equal(result.started, true, result.reason);
+    },
   });
 
   service.confirmIntakeCases(APP_ID, intake.id, {
@@ -395,19 +411,19 @@ test('approving a proposal automatically starts certification after browser step
     caseIds: [intake.proposedCases[0].id],
   });
   await preflight.waitForIdle(APP_ID, intake.id);
-  await certification.waitForIdle(APP_ID, intake.id);
-
   const completed = repository.getIntake(APP_ID, intake.id);
   assert.equal(completed.status, 'converted');
-  assert.equal(completed.certification.status, 'completed');
-  assert.equal(completed.certification.caseResults[0].status, 'passed');
+  assert.equal(completed.certification, null);
+  assert.equal(automaticExecutions, 1);
 });
 
-test('proposal approval compiles then automatically starts certification without a second approval', async t => {
+test('proposal approval compiles then automatically runs without a certification approval', async t => {
   const { repository } = fixture(t);
   const proposed = stageProposal(repository);
   let preparationExecutions = 0;
   let certificationExecutions = 0;
+  let automaticExecutions = 0;
+  let automaticSessionId = null;
   const preflight = createPreflight(repository, {
     executePlan: async () => {
       preparationExecutions++;
@@ -420,7 +436,25 @@ test('proposal approval compiles then automatically starts certification without
       return { result: { status: 'success', results: [] }, evidence: {}, durationMs: 5 };
     },
   });
-  const service = createFeatureService(repository, { preflightService: preflight, certificationService: certification });
+  const service = createFeatureService(repository, {
+    preflightService: preflight,
+    certificationService: certification,
+    onIntakeApproved: async ({ appId, session, plan }) => {
+      automaticSessionId = session.id;
+      const result = await createPostApprovalAutoRunService({
+        repository,
+        launchExecution: async () => {
+          automaticExecutions++;
+          return {
+            status: 'success',
+            summary: { total: 1, passed: 1, failed: 0, skipped: 0 },
+            results: [{ scenarioId: 'invite_member', status: 'success' }],
+          };
+        },
+      }).start({ appId, sessionId: session.id, planId: plan.id, approvalId: session.executionApproval.id });
+      assert.equal(result.started, true, result.reason);
+    },
+  });
   const decision = {
     analysisId: proposed.analysis.id,
     proposalRevision: proposed.proposalRevision,
@@ -461,9 +495,14 @@ test('proposal approval compiles then automatically starts certification without
   assert.equal(prepared.preflight.status, 'prepared');
   assert.deepEqual(prepared.preflight.caseResults.map(result => result.status), ['prepared']);
   assert.equal(preparationExecutions, 0, 'step compilation must not execute the application');
-  await certification.waitForIdle(APP_ID, proposed.id);
-  assert.equal(certificationExecutions, 1, 'certification runs the approved application check');
+  assert.equal(certificationExecutions, 0, 'the separate certification approval path is no longer used');
+  assert.equal(automaticExecutions, 1, 'the approved plan starts one automatic application run');
   assert.equal(repository.getIntake(APP_ID, proposed.id).status, 'converted');
+  const completedSession = repository.getSession(APP_ID, automaticSessionId);
+  assert.equal(completedSession.sourceIntakeId, proposed.id);
+  assert.equal(completedSession.processSummary.outcome, 'completed');
+  assert.match(completedSession.processSummary.overview, /1 of 1 approved cases passed in the automatic application run/);
+  assert.ok(completedSession.processSummary.updates.some(update => /automatic run in the application completed successfully/.test(update.text)));
 });
 
 test('preflight executes ready cases while the next cases are still being prepared', async t => {

@@ -1,6 +1,23 @@
 const PASS_STATUSES = new Set(['success', 'pass', 'passed', 'completed']);
 const ACTIVE_RUN_STATUSES = new Set(['running', 'starting', 'launching']);
 
+export function deriveTestDesignProcessState({ intake = null, session = null, run = null, timeline = null } = {}) {
+  if (session && (!session.planId || run?.planId !== session.planId)) run = null;
+  if (intake?.transientProcessError) return 'failed';
+  const status = String(intake?.status || run?.status || session?.run?.status || '').toLowerCase();
+  if (intake) {
+    if (['analyzing', 'reconnaissance', 'generating_cases', 'preparing_plan', 'preflighting', 'certifying', 'converting'].includes(status)) return 'running';
+    if (['awaiting_answers', 'awaiting_layer_selection', 'waiting_for_confirmation', 'reviewing_cases', 'preflight_blocked', 'preparation_complete', 'validation_complete', 'awaiting_repair_review'].includes(status)) return 'waiting';
+    if (['failed', 'certification_blocked', 'environment_blocked'].includes(status)) return 'failed';
+  } else {
+    if (ACTIVE_RUN_STATUSES.has(status)) return 'running';
+    if (['failed', 'failure', 'error'].includes(status)) return 'failed';
+    if (['success', 'pass', 'passed', 'completed'].includes(status)) return 'idle';
+  }
+  const current = timeline?.activities?.find(item => item.activityId === timeline.currentActivityId);
+  return ['running', 'waiting', 'failed'].includes(current?.status) ? current.status : 'idle';
+}
+
 function countBy(items, predicate) {
   return (Array.isArray(items) ? items : []).filter(predicate).length;
 }
@@ -105,6 +122,7 @@ export function deriveTestDesignWorkspaceView({
   timeline = null,
   stage = 'context',
 } = {}) {
+  if (session && (!session.planId || run?.planId !== session.planId)) run = null;
   const owner = intake || session;
   const counts = candidateCounts(owner, plan, run, timeline);
   if (session && stage === 'cases' && session.draftCases?.length) {

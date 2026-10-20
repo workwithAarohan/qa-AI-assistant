@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { projectTestDesignReadModel } from './test-design-read-model.js';
 import { testDesignPlanScopeHash } from './execution-scope.js';
+import { buildTestDesignProcessSummary } from './test-design-process-summary.js';
 
 export const AUTO_RUN_MODE = 'automatic_after_approval';
 
@@ -61,8 +62,32 @@ export function createPostApprovalAutoRunService({
     };
   }
 
-  async function start({ appId, sessionId, planId, certificationId } = {}) {
-    telemetry('auto_run_initiated', { appId, sessionId, planId, certificationId });
+  function refreshProcessSummary(appId, sessionId, run) {
+    const session = repository.getSession(appId, sessionId);
+    const intake = session?.sourceIntakeId ? repository.getIntake(appId, session.sourceIntakeId) : null;
+    if (!session || !intake) return;
+    const processSummary = buildTestDesignProcessSummary(intake, {
+      run,
+      conversation: session.conversation || [],
+    });
+    const messageId = `process-summary:${intake.id}`;
+    const message = {
+      id: messageId,
+      role: 'agent',
+      kind: 'process_summary',
+      text: processSummary.overview,
+      structured: { summary: processSummary },
+      at: processSummary.generatedAt,
+    };
+    repository.updateSession(appId, sessionId, {
+      processSummary,
+      conversation: [...(session.conversation || []).filter(item => item.id !== messageId), message],
+    });
+  }
+
+  async function start({ appId, sessionId, planId, approvalId, certificationId } = {}) {
+    const approvalIdentity = approvalId || certificationId;
+    telemetry('auto_run_initiated', { appId, sessionId, planId, approvalId: approvalIdentity });
     const session = repository.getSession(appId, sessionId);
     const plan = repository.getPlan(appId, planId);
     if (!session || !plan || session.planId !== plan.id || plan.featureSessionId !== session.id) {
@@ -75,14 +100,19 @@ export function createPostApprovalAutoRunService({
       });
       return { started: false, reason: 'already_claimed', claim: session.initialAutoRun };
     }
+    const approval = session.executionApproval;
     const certification = session.certification;
-    if (!certification
-      || certification.status !== 'completed'
-      || certification.id !== certificationId
-      || plan.certification?.id !== certification.id
-      || plan.certification?.proposalRevision !== certification.proposalRevision
-      || certification.pendingRepair
-      || certification.blockedFailure) {
+    const currentApproval = approval?.status === 'approved'
+      && approval.id === approvalIdentity
+      && approval.planId === plan.id
+      && Number(approval.proposalRevision) === Number(session.caseRevision);
+    const legacyCertification = certification?.status === 'completed'
+      && certification.id === certificationId
+      && plan.certification?.id === certification.id
+      && plan.certification?.proposalRevision === certification.proposalRevision
+      && !certification.pendingRepair
+      && !certification.blockedFailure;
+    if (!currentApproval && !legacyCertification) {
       telemetry('readiness_blocker_prevented_execution', { appId, sessionId, planId, reason: 'approval_required' });
       return { started: false, reason: 'approval_required' };
     }
@@ -94,7 +124,6 @@ export function createPostApprovalAutoRunService({
     }
     const readModel = projectReadModel({ session, plan });
     if (!readModel.readiness.allowedToExecute
-      || !readModel.readiness.certificationComplete
       || readModel.readiness.executionActive
       || readModel.blockers.length) {
       telemetry('readiness_blocker_prevented_execution', {
@@ -112,12 +141,14 @@ export function createPostApprovalAutoRunService({
 
     const claimId = createId();
     const runId = createId();
+    const proposalRevision = approval?.proposalRevision ?? certification?.proposalRevision ?? session.caseRevision;
     const claim = repository.claimInitialAutoRun(appId, sessionId, {
       claimId,
       runId,
       planId,
       certificationId,
-      proposalRevision: certification.proposalRevision,
+      approvalId: approvalIdentity,
+      proposalRevision,
       scopeHash,
       mode: AUTO_RUN_MODE,
     });
@@ -202,6 +233,7 @@ export function createPostApprovalAutoRunService({
           ? `The automatic run in the application completed successfully: ${outcome}. Open Run to review the results; the Test Design is ready for the next step.`
           : `The automatic run in the application has finished and needs review: ${outcome}. Open Run to inspect the results before promoting any cases.`,
         { phase: 'completed', planId, runId, status: storedRun.status, ...counts });
+      refreshProcessSummary(appId, sessionId, storedRun);
       telemetry('auto_run_launch_succeeded', { appId, sessionId, planId, runId, status: storedRun.status });
       return { started: true, run: storedRun, claim: repository.getSession(appId, sessionId).initialAutoRun };
     } catch (error) {

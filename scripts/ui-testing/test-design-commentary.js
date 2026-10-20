@@ -22,8 +22,8 @@ function clone(value) {
   return value === undefined ? undefined : structuredClone(value);
 }
 
-function text(value, limit = 500) {
-  return String(value || '').trim().slice(0, limit);
+function text(value) {
+  return String(value || '').trim();
 }
 
 function latestIssue(intake, event) {
@@ -130,7 +130,7 @@ function parseModelCommentary(result) {
 }
 
 function modelCommentaryIsGrounded(value, packet) {
-  const message = text(value?.message, 480);
+  const message = text(value?.message);
   const evidenceIds = Array.isArray(value?.evidenceIds) ? value.evidenceIds.map(String) : [];
   const allowedIds = new Set(packet.facts.map(item => item.id));
   if (!message || message.length < 20 || !evidenceIds.length) return false;
@@ -147,10 +147,10 @@ function modelCommentaryIsGrounded(value, packet) {
 }
 
 function commentaryPrompt(packet) {
-  return `You write one concise QA-agent commentary message from supplied facts only.
-Describe the observable finding, decision, or next step. Do not expose hidden reasoning.
+  return `You write a complete, useful QA-agent update from supplied facts only.
+Explain what was checked, what the evidence means, what has completed, what remains, and what the user should expect or do next when those facts are available. Preserve relevant details; do not compress the update into a short status line. Do not expose hidden reasoning.
 Do not invent selectors, counts, causes, requirements, outcomes, or actions.
-Return JSON only: {"message":"40-70 words maximum","evidenceIds":["fact_id"]}.
+Return JSON only: {"message":"complete user-facing update","evidenceIds":["fact_id"]}.
 
 Semantic moment: ${packet.semanticMoment}
 Facts:
@@ -206,7 +206,7 @@ export function createTestDesignCommentaryService({ generate = null } = {}) {
     const valid = modelCommentaryIsGrounded(modelValue, packet);
     if (!valid) accounting.invalidModelResponses += 1;
     const result = {
-      message: valid ? text(modelValue.message, 480) : fallback,
+      message: valid ? text(modelValue.message) : fallback,
       semanticMoment: packet.semanticMoment,
       evidence: {
         factIds: valid ? modelValue.evidenceIds.map(String) : packet.facts.map(item => item.id),

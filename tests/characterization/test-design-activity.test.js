@@ -8,6 +8,7 @@ import {
   reduceTestDesignActivityTimeline,
 } from '../../scripts/ui-testing/test-design-activity.js';
 import {
+  canPatchTestDesignPreparation,
   mergeTestDesignActivityTimeline,
   startTestDesignPreparation,
   startTestDesignCaseGeneration,
@@ -337,6 +338,17 @@ test('elapsed time falls back to the earliest recorded activity start and is pro
   assert.match(markup, /Elapsed/);
 });
 
+test('legacy active timelines keep ticking when they do not have an accumulated process clock', () => {
+  const timeline = {
+    activities: [{ activityId: 'legacy-running', type: 'preparation', status: 'running', title: 'Preparation', summary: 'Working.', commentary: { message: 'Working.' } }],
+    currentActivityId: 'legacy-running',
+    processTimer: { startedAt: AT, stoppedAt: null, running: true },
+  };
+  const markup = testDesignActivityMarkup(timeline);
+  assert.match(markup, /data-running="true"/);
+  assert.match(markup, new RegExp(`data-segment-started-at="${AT}"`));
+});
+
 test('elapsed process time freezes when the automatic run completes', () => {
   const session = automaticSession({
     initialAutoRun: { ...automaticSession().initialAutoRun, status: 'completed', completedAt: LATER },
@@ -347,6 +359,25 @@ test('elapsed process time freezes when the automatic run completes', () => {
   });
   assert.equal(timeline.processTimer.running, false);
   assert.equal(timeline.processTimer.stoppedAt, LATER);
+});
+
+test('persisted process clock stays paused even if a live activity event is stale', () => {
+  const intake = analyzedIntake({
+    status: 'awaiting_answers',
+    processClock: {
+      startedAt: AT,
+      elapsedMs: 30_000,
+      segmentStartedAt: null,
+      stoppedAt: LATER,
+      running: false,
+    },
+  });
+  const timeline = projectTestDesignActivityEvent({
+    intake,
+    event: { phase: 'preparing', at: '2026-08-14T10:05:00.000Z', message: 'A delayed activity update.' },
+  });
+  assert.equal(timeline.processTimer.running, false);
+  assert.equal(timeline.processTimer.elapsedMs, 30_000);
 });
 
 test('10 recovery attempts are bounded children of a real workflow activity', () => {
@@ -384,6 +415,25 @@ test('11 reconnect replay preserves terminal state against a late event', () => 
     updatedAt: LATER,
   });
   assert.equal(byType(replayed, 'test_generation').status, 'completed');
+});
+
+test('Test Strategy remains active while the user chooses which layer to generate', () => {
+  const timeline = projectTestDesignActivity({ intake: analyzedIntake({ status: 'awaiting_layer_selection' }) });
+  const strategy = byType(timeline, 'test_strategy');
+  assert.equal(strategy.status, 'running');
+  assert.equal(strategy.requiresUser, true);
+  assert.match(strategy.summary, /waiting for you to choose/i);
+});
+
+test('new approved designs omit the redundant certification approval activities', () => {
+  const session = {
+    ...automaticSession(),
+    executionApproval: { id: 'approval-1', status: 'approved', proposalRevision: 2 },
+  };
+  const timeline = projectTestDesignActivity({ session, run: runningRun() });
+  assert.equal(timeline.activities.some(activity => activity.type === 'validation_approval'), false);
+  assert.equal(timeline.activities.some(activity => activity.type === 'certification'), false);
+  assert.equal(byType(timeline, 'automatic_execution').title, 'Automatic application run');
 });
 
 test('12 Phase 11 automatic execution appears as the current activity', () => {
@@ -612,4 +662,89 @@ test('first live preparation event activates the step despite a newer pending sn
   const merged = mergeTestDesignActivityTimeline(newerSnapshot, event);
   assert.equal(byType(merged, 'case_preparation').status, 'running');
   assert.equal(merged.currentActivityId, byType(merged, 'case_preparation').activityId);
+});
+
+test('preparation event respects approval and resumes elapsed time', () => {
+  const intake = analyzedIntake({ status: 'waiting_for_confirmation' });
+  const premature = projectTestDesignActivityEvent({
+    intake,
+    event: { phase: 'preparing_preflight', at: LATER, completedPreparations: 0, totalCases: 3 },
+  });
+  assert.equal(byType(premature, 'proposal_review').status, 'waiting');
+  const event = projectTestDesignActivityEvent({
+    intake: analyzedIntake({ status: 'preflighting', preflight: {
+      id: 'preflight-1', status: 'preparing', startedAt: AT, totalCases: 3,
+      preparationProgress: { completedPreparations: 0, totalCases: 3 },
+    } }),
+    event: { phase: 'preparing_preflight', at: LATER, completedPreparations: 0, totalCases: 3 },
+  });
+  assert.equal(byType(event, 'proposal_review').status, 'completed');
+  assert.equal(byType(event, 'case_preparation').status, 'running');
+  assert.equal(event.currentActivityId, byType(event, 'case_preparation').activityId);
+  assert.equal(event.processTimer.running, true);
+  assert.equal(event.processTimer.stoppedAt, null);
+});
+
+test('preparation progress patches in place while stage transitions require a redraw', () => {
+  const intake = analyzedIntake({ status: 'preflighting', preflight: {
+    id: 'preflight-1', status: 'preparing', startedAt: AT, totalCases: 3,
+    preparationProgress: { completedPreparations: 0, totalCases: 3 },
+  } });
+  const before = projectTestDesignActivity({ intake });
+  const progress = projectTestDesignActivity({ intake: {
+    ...intake,
+    preflight: { ...intake.preflight, preparationProgress: { completedPreparations: 1, totalCases: 3 } },
+  } });
+  assert.equal(canPatchTestDesignPreparation(before, progress), true);
+  assert.equal(byType(progress, 'case_preparation').progress.current, 1);
+  const failed = projectTestDesignActivity({ intake: {
+    ...intake,
+    status: 'preflight_blocked',
+    preflight: { ...intake.preflight, status: 'needs_review', caseIssues: [{ id: 'issue-1', type: 'preparation_error' }] },
+  } });
+  assert.equal(canPatchTestDesignPreparation(progress, failed), false);
+});
+
+test('merged timeline keeps current activity and timer aligned with accepted step statuses', () => {
+  const intake = analyzedIntake({ status: 'preflighting', preflight: {
+    id: 'preflight-1', status: 'preparing', startedAt: AT, totalCases: 3,
+    preparationProgress: { completedPreparations: 1, totalCases: 3 },
+  } });
+  const current = projectTestDesignActivity({ intake });
+  const stale = projectTestDesignActivity({ intake: analyzedIntake({ status: 'waiting_for_confirmation' }) });
+  stale.updatedAt = AT;
+  stale.activities = stale.activities.map(activity => ({ ...activity, updatedAt: AT }));
+  const merged = mergeTestDesignActivityTimeline(current, stale);
+  assert.equal(merged.currentActivityId, byType(merged, 'case_preparation').activityId);
+  assert.equal(merged.processTimer.running, true);
+  assert.equal(merged.processTimer.stoppedAt, null);
+});
+
+test('new preflight attempt resets preparation progress and status', () => {
+  const intake = analyzedIntake({ status: 'preflight_blocked', preflight: {
+    id: 'preflight-1', status: 'needs_review', startedAt: AT, totalCases: 3,
+    preparationProgress: { completedPreparations: 3, totalCases: 3 },
+    caseIssues: [{ id: 'issue-1', type: 'preparation_error' }],
+  } });
+  const previous = projectTestDesignActivity({ intake });
+  const restarted = projectTestDesignActivity({ intake: {
+    ...intake,
+    status: 'preflighting',
+    updatedAt: '2026-08-14T10:02:00.000Z',
+    preflight: { id: 'preflight-2', status: 'preparing', startedAt: '2026-08-14T10:02:00.000Z', totalCases: 3,
+      preparationProgress: { completedPreparations: 0, totalCases: 3 }, caseIssues: [] },
+  } });
+  const merged = mergeTestDesignActivityTimeline(previous, restarted);
+  assert.equal(merged.preflightId, 'preflight-2');
+  assert.equal(byType(merged, 'case_preparation').status, 'running');
+  assert.equal(byType(merged, 'case_preparation').progress.current, 0);
+});
+
+test('a previous plan run does not make a new case proposal look active', () => {
+  const session = automaticSession({ planId: null });
+  const timeline = projectTestDesignActivity({ session, run: runningRun() });
+  assert.equal(byType(timeline, 'automatic_execution').status, 'pending');
+  assert.equal(byType(timeline, 'execution_results').status, 'pending');
+  assert.equal(timeline.runId, null);
+  assert.equal(timeline.processTimer.running, false);
 });

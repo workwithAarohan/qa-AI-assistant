@@ -14,6 +14,7 @@ import {
   projectTestDesignReview,
   testDesignReviewScopeHash,
 } from './test-design-review.js';
+import { testDesignPlanScopeHash } from './execution-scope.js';
 
 export const TEST_DESIGN_BLOCKERS = Object.freeze({
   MISSING_CONTEXT: 'missing_context',
@@ -141,16 +142,39 @@ export function projectTestDesignReadModel({
   const counts = clone(candidateProjection.counts);
   const ambiguities = [...(lifecycle.ambiguities || [])];
 
+  const approval = session?.executionApproval;
+  const approvedCompiledScope = approval?.status === 'approved'
+    && approval.planId === plan?.id
+    && Number(approval.proposalRevision) === Number(session?.caseRevision)
+    && approval.scopeHash === plan?.approvedExecutionScopeHash
+    && approval.scopeHash === testDesignPlanScopeHash(plan);
+  const compiledPlanCases = approvedCompiledScope && hasCandidateHistory
+    ? planItems(plan).filter(item => candidateProjection.candidateCases.some(record =>
+      record.id === String(item.draftCaseId || item.testCaseId || '')
+      && record.selected
+      && record.compilation.status === 'passed'
+      && (!record.preflight.issue
+        || record.preflight.issue.status === 'resolved'
+        || !!record.decision)
+    ))
+    : [];
+  const finalRunnableCases = compiledPlanCases.length
+    ? compiledPlanCases.map(item => clone(item))
+    : hasCandidateHistory
+      ? candidateProjection.finalRunnableCases
+      : readyPlan
+        ? planItems(plan).map(item => clone(item))
+        : [];
+  if (approvedCompiledScope && compiledPlanCases.length) {
+    counts.finalIncluded = compiledPlanCases.length;
+    counts.runnable = compiledPlanCases.length;
+  }
+
   if (!hasCandidateHistory && planRunnableCount) {
     counts.runnable = planRunnableCount;
     ambiguities.push('Candidate history is unavailable; runnable scope is derived from the immutable ready plan only.');
   }
 
-  const finalRunnableCases = hasCandidateHistory
-    ? clone(candidateProjection.finalRunnableCases)
-    : readyPlan
-      ? planItems(plan).map(item => clone(item))
-      : [];
   const issueCount = unresolvedIssueCount(candidateProjection.candidateCases);
   const blockers = lifecycleBlockers(lifecycle, issueCount);
   const candidatesProcessing = lifecycle.waitingFor === TEST_DESIGN_WAITING_FOR.SYSTEM
@@ -159,7 +183,7 @@ export function projectTestDesignReadModel({
       TEST_DESIGN_PHASES.DECIDE,
       TEST_DESIGN_PHASES.VALIDATE,
     ].includes(lifecycle.phase);
-  const finalRunnableScopeExists = counts.runnable > 0;
+  const finalRunnableScopeExists = finalRunnableCases.length > 0;
   const allowedToExecute = lifecycle.status === TEST_DESIGN_STATUSES.READY_TO_RUN
     && readyPlan
     && finalRunnableScopeExists;

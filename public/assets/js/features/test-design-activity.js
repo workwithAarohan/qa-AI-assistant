@@ -119,6 +119,18 @@ function mergeActivity(previous, next) {
 
 export function mergeTestDesignActivityTimeline(previous, update, limit = 24) {
   if (!update) return previous ? structuredClone(previous) : null;
+  if (!previous) return structuredClone(update);
+  const previousRevision = Number(previous.proposalRevision || 0);
+  const nextRevision = Number(update.proposalRevision || 0);
+  if (nextRevision && previousRevision && nextRevision < previousRevision) return structuredClone(previous);
+  const newLifecycle = (previous.analysisId && update.analysisId && previous.analysisId !== update.analysisId)
+    || (nextRevision && previousRevision && nextRevision !== previousRevision)
+    || (previous.preflightId && update.preflightId && previous.preflightId !== update.preflightId)
+    || (previous.certificationId && update.certificationId && previous.certificationId !== update.certificationId)
+    || (previous.runId && update.runId && previous.runId !== update.runId);
+  if (newLifecycle) {
+    return isNewer(update, previous) ? structuredClone(update) : structuredClone(previous);
+  }
   const incoming = Array.isArray(update.activities) ? update.activities : [update];
   const existing = Array.isArray(previous?.activities) ? previous.activities : [];
   const byId = new Map(existing.map(activity => [activity.activityId, structuredClone(activity)]));
@@ -132,11 +144,79 @@ export function mergeTestDesignActivityTimeline(previous, update, limit = 24) {
     .sort((left, right) => (incomingOrder.get(left.activityId) ?? previousOrder.get(left.activityId) ?? 9999)
       - (incomingOrder.get(right.activityId) ?? previousOrder.get(right.activityId) ?? 9999))
     .slice(-limit);
+  const topLevel = activities.filter(activity => !activity.parentActivityId);
+  const current = ['running', 'waiting', 'failed', 'pending']
+    .map(status => topLevel.find(activity => activity.status === status))
+    .find(Boolean);
+  const running = Number.isFinite(Number(update.processTimer?.elapsedMs))
+    ? update.processTimer.running === true
+    : activities.some(activity => activity.status === 'running');
+  const startedAt = previous.processTimer?.startedAt || update.processTimer?.startedAt || null;
   return {
-    ...structuredClone(previous || {}),
+    ...structuredClone(previous),
     ...structuredClone(update),
     activities,
     commentary: activities.map(activity => activity.commentary).filter(Boolean),
+    currentActivityId: current?.activityId || null,
+    updatedAt: isNewer(update, previous) ? update.updatedAt : previous.updatedAt,
+    processTimer: startedAt ? {
+      ...(previous.processTimer || {}),
+      ...(update.processTimer || {}),
+      startedAt,
+      stoppedAt: running ? null : update.processTimer?.stoppedAt || previous.processTimer?.stoppedAt || update.updatedAt || null,
+      running,
+      segmentStartedAt: running
+        ? update.processTimer?.segmentStartedAt || previous.processTimer?.segmentStartedAt || update.updatedAt
+        : null,
+      elapsedMs: Number.isFinite(Number(update.processTimer?.elapsedMs))
+        ? Number(update.processTimer.elapsedMs)
+        : Number(previous.processTimer?.elapsedMs) || undefined,
+    } : null,
+  };
+}
+
+export function canPatchTestDesignPreparation(previous, next) {
+  if (!previous?.activities || !next?.activities || previous.currentActivityId !== next.currentActivityId) return false;
+  const current = next.activities.find(activity => activity.activityId === next.currentActivityId);
+  if (current?.type !== 'case_preparation' || current.status !== 'running') return false;
+  if (previous.processTimer?.startedAt !== next.processTimer?.startedAt
+    || previous.processTimer?.running !== next.processTimer?.running
+    || previous.processTimer?.stoppedAt !== next.processTimer?.stoppedAt) return false;
+  if (previous.activities.length !== next.activities.length) return false;
+  const prior = new Map(previous.activities.map(activity => [activity.activityId, activity]));
+  return next.activities.every(activity => {
+    const before = prior.get(activity.activityId);
+    if (!before || before.status !== activity.status || before.title !== activity.title) return false;
+    if (activity.activityId === next.currentActivityId) {
+      return before.progress?.total === activity.progress?.total;
+    }
+    return before.summary === activity.summary
+      && before.commentary?.message === activity.commentary?.message;
+  });
+}
+
+export function failTestDesignActivity(timeline, message, at = new Date().toISOString()) {
+  if (!timeline?.activities?.length) return timeline;
+  const current = timeline.activities.find(activity => activity.activityId === timeline.currentActivityId);
+  if (!current) return timeline;
+  const failureMessage = message || 'This step could not finish. Review the error and try again.';
+  const activities = timeline.activities.map(activity => activity.activityId !== current.activityId ? activity : {
+    ...activity,
+    status: 'failed',
+    completedAt: at,
+    updatedAt: at,
+    requiresUser: true,
+    summary: failureMessage,
+    commentary: { ...activity.commentary, message: failureMessage, timestamp: at },
+  });
+  return {
+    ...timeline,
+    activities,
+    commentary: activities.map(activity => activity.commentary).filter(Boolean),
+    processTimer: timeline.processTimer?.startedAt
+      ? { ...timeline.processTimer, stoppedAt: at, running: false }
+      : null,
+    updatedAt: at,
   };
 }
 
@@ -166,7 +246,11 @@ function elapsedText(milliseconds) {
 
 function timerMarkup(timer) {
   if (!timer?.startedAt) return '';
-  return `<small class="test-design-activity-elapsed">Elapsed <time data-process-elapsed data-started-at="${escapeHtml(timer.startedAt)}" data-stopped-at="${escapeHtml(timer.stoppedAt || '')}">${elapsedText((Date.parse(timer.stoppedAt || new Date().toISOString()) - Date.parse(timer.startedAt)) || 0)}</time></small>`;
+  const legacyElapsed = Math.max(0, Date.parse(timer.stoppedAt || new Date().toISOString()) - Date.parse(timer.startedAt));
+  const hasAccumulatedTime = timer.elapsedMs !== undefined && timer.elapsedMs !== null && Number.isFinite(Number(timer.elapsedMs));
+  const elapsed = hasAccumulatedTime ? Number(timer.elapsedMs) : timer.running ? 0 : legacyElapsed;
+  const segmentStartedAt = timer.segmentStartedAt || (timer.running && !hasAccumulatedTime ? timer.startedAt : '');
+  return `<small class="test-design-activity-elapsed">Elapsed <time data-process-elapsed data-started-at="${escapeHtml(timer.startedAt)}" data-stopped-at="${escapeHtml(timer.stoppedAt || '')}" data-elapsed-ms="${elapsed}" data-segment-started-at="${escapeHtml(segmentStartedAt)}" data-running="${timer.running === true}">${elapsedText(elapsed)}</time></small>`;
 }
 
 function childMarkup(activity) {
@@ -238,16 +322,22 @@ export function testDesignActivityMarkup(timeline, { openIds = new Set(), expand
 export function updateTestDesignActivityTimers(root = document) {
   const now = Date.now();
   root.querySelectorAll('[data-process-elapsed]').forEach(timer => {
-    const startedAt = Date.parse(timer.dataset.startedAt || '');
-    if (!Number.isFinite(startedAt)) return;
-    const stoppedAt = Date.parse(timer.dataset.stoppedAt || '');
-    const elapsed = Math.max(0, (Number.isFinite(stoppedAt) ? stoppedAt : now) - startedAt);
+    const segmentStartedAt = Date.parse(timer.dataset.segmentStartedAt || '');
+    const base = Number(timer.dataset.elapsedMs) || 0;
+    const elapsed = timer.dataset.running === 'true' && Number.isFinite(segmentStartedAt)
+      ? base + Math.max(0, now - segmentStartedAt)
+      : base;
     timer.textContent = elapsedText(elapsed);
   });
 }
 
 export function renderTestDesignActivity(host, timeline) {
   if (!host) return;
+  if (!testDesignActivityHasStarted(timeline)) {
+    host.innerHTML = '';
+    host.dataset.testDesignComplete = 'false';
+    return;
+  }
   const complete = timelineIsComplete(timeline);
   const previousComplete = host.dataset.testDesignComplete === 'true';
   const previousDisclosure = host.querySelector('[data-test-design-activity-disclosure]');

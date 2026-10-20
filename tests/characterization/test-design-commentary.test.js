@@ -165,7 +165,21 @@ test('semantic recovery commentary uses the LLM once with the bounded fact packe
   assert.equal(second.message, first.message);
   assert.equal(calls, 1);
   assert.match(prompt, /Do not invent selectors, counts, causes/);
+  assert.match(prompt, /Preserve relevant details/);
+  assert.doesNotMatch(prompt, /concise|40-70 words maximum/);
   assert.equal(service.accounting().deduplicatedRequests, 1);
+});
+
+test('grounded commentary is preserved whole without a forced character cap', async () => {
+  const message = `The recorded issue and next action are clear. ${'The supplied evidence remains available to QA. '.repeat(130)}`;
+  const service = createTestDesignCommentaryService({
+    generate: async () => ({ response: { text: () => JSON.stringify({ message, evidenceIds: ['case', 'failure'] }) } }),
+  });
+  const result = await service.describe({ intake: intakeFixture(), event: escalationEvent });
+  assert.equal(result.llmUsed, true);
+  assert.equal(result.message.length, message.trim().length);
+  assert.ok(result.message.length > 4000);
+  assert.ok(result.message.includes('available to QA'));
 });
 
 test('unsupported model claims fall back to grounded deterministic commentary', async () => {
