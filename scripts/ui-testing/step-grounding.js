@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { canonicalUiAction } from '../../shared/ui-actions.js';
 
-export const STEP_GROUNDING_VERSION = 5;
+export const STEP_GROUNDING_VERSION = 6;
 
 function cleanCandidate(value) {
   return String(value || '').trim().replace(/^[`("' ]+|[`)",.; ]+$/g, '');
@@ -261,6 +261,25 @@ export function validatePlanGrounding(plan, {
       }
       if (!sameOriginUrl(step.value, application)) {
         throw new Error(`Step ${index + 1} navigation leaves the active application origin.`);
+      }
+    }
+  }
+  // Explicit text belongs to its own outcome, not any other requirement.
+  // A visibility check (or a short shared substring) cannot verify that text.
+  for (const result of Array.isArray(expectedResults) ? expectedResults : []) {
+    const selectors = [...extractBrowserSelectors(String(result))];
+    if (selectors.length !== 1) continue; // Do not infer ambiguous text ownership.
+    const selector = selectors[0];
+    const values = [...String(result).matchAll(/`([^`]+)`|'([^']+)'|"([^"]+)"/g)]
+      .map(match => match[1] || match[2] || match[3])
+      .filter(value => value.trim() && !value.startsWith('#') && !value.startsWith('/'));
+    for (const value of values) {
+      const verified = (plan?.steps || []).some(step =>
+        ['expect', 'assertText'].includes(canonicalUiAction(step.action))
+        && String(step.selector || '').trim().replace(/\s+option:checked$/i, '') === selector
+        && String(step.value ?? '').includes(value));
+      if (!verified) {
+        throw new Error(`The generated plan does not verify the documented text "${value}" for ${selector}. A visibility check or partial text is insufficient.`);
       }
     }
   }

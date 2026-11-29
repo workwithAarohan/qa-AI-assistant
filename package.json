@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node scripts/server.js",
     "test": "node --test tests/**/*.test.js",
+    "test:assertions": "node --test tests/characterization/assertion-defect-detection.test.js tests/characterization/outcome-assertion-grounding.test.js",
     "test:api": "node scripts/test-api-runner.js",
     "test:smoke": "node tests/smoke/browser-smoke.js",
     "test:websocket": "node tests/integration/websocket-smoke.js",

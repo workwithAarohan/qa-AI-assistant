@@ -1,3 +1,4 @@
+import { assertRenderedText } from '../execution/text-assertion.js';
 /**
  * runners/ui-runner.js
  *
@@ -129,7 +130,7 @@ async function executeStep(page, step, baseUrl) {
     case 'expect':
     case 'assert':
       if (!await assertSelectedValue(page, step)) {
-        if (step.value) await page.waitForSelector(`${step.selector}:has-text("${step.value}")`, { state: 'visible' });
+        if (step.value !== undefined && step.value !== null) await assertRenderedText(page, step);
         else await page.waitForSelector(step.selector, { state: 'visible' });
       }
       break;
@@ -146,8 +147,7 @@ async function executeStep(page, step, baseUrl) {
     case 'asserttext':
     {
       if (!await assertSelectedValue(page, step)) {
-        const content = await page.textContent(step.selector);
-        if (!content?.includes(step.value)) throw new Error(`Expected "${step.value}" in "${content?.slice(0,60)}"`);
+        await assertRenderedText(page, step);
       }
       break;
     }

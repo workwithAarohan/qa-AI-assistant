@@ -1,3 +1,4 @@
+import { assertRenderedText } from './execution/text-assertion.js';
 /**
  * Canonical Playwright step executor.
  *
@@ -137,7 +138,7 @@ export async function runSteps(steps, {
           }
           case 'expect':
             if (!await assertSelectedValue(page, step)) {
-              if (step.value) await page.waitForSelector(`${step.selector}:has-text("${step.value}")`, { state: 'visible' });
+              if (step.value !== undefined && step.value !== null) await assertRenderedText(page, step);
               else await page.waitForSelector(step.selector, { state: 'visible' });
             }
             break;
@@ -145,12 +146,8 @@ export async function runSteps(steps, {
             await page.waitForLoadState('networkidle', { timeout: 10000 });
             break;
           case 'asserttext': {
-            await page.waitForTimeout(500); // allow time for text to update
             if (!await assertSelectedValue(page, step)) {
-              const content = await page.textContent(step.selector);
-              if (!content.includes(step.value)) {
-                throw new Error(`Text validation failed. Expected "${step.value}" but found "${content}"`);
-              }
+              await assertRenderedText(page, step);
             }
             break;
           }

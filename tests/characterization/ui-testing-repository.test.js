@@ -1163,7 +1163,7 @@ test('feature preparation resolves the documented route and rejects selectors fr
     targetUrl,
     docContent: requirements,
   }).length, 64);
-  assert.equal(STEP_GROUNDING_VERSION, 5);
+  assert.equal(STEP_GROUNDING_VERSION, 6);
 });
 
 test('feature session source URLs are reduced to paths before LLM use', async t => {
