@@ -2,18 +2,17 @@
 
 AEGIS is an application-isolated quality workspace for designing, running, healing, and understanding automated tests. It combines a canonical Test Library, requirements-grounded Test Designs, Playwright execution, deterministic Quality Insights, and a contextual QA copilot.
 
-The app is built as a local Node/Express application with a WebSocket-driven frontend.
+The existing application runs locally on Node/Express with a WebSocket-driven frontend. Enterprise development is proceeding incrementally alongside it.
+
+## Enterprise Foundation
+
+The new [Spring Boot control plane](control-plane/README.md) and [Angular workspace](workspace-ui/README.md) provide authenticated organization, project, application and environment discovery backed by PostgreSQL row-level security. Teams and direct project assignments control visibility. This first slice is read-only and uses separately provisioned catalog data; existing testing workflows still run through the original application.
+
+See the [tenant and authorization contract](architecture/tenant-model-and-authorization.md) and [technology decisions](architecture/technology-decisions.md). Root npm commands continue to operate the existing application. Follow the control-plane setup for the new workspace.
 
 ## Engineering Focus
 
-This project is designed as a portfolio-quality modular monolith. The architecture
-keeps the demo simple to run while separating application discovery, workspace
-state, planning, execution, WebSocket handlers, runners, and browser features.
-
-The current design deliberately avoids adding a frontend framework, database,
-queue, or microservices before those capabilities are required. The extracted
-service boundaries and shared protocol provide clear migration points for those
-production concerns later.
+The enterprise control plane is a modular monolith with explicit tenant and authorization boundaries. Browser execution will remain behind a separate Node.js/Playwright worker contract. The migration preserves existing workflows and verification while introducing authenticated ownership, transactional persistence and durable execution in stages.
 
 ## What It Does
 

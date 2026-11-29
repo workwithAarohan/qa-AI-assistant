@@ -1,3 +1,12 @@
 .env
 node_modules/
 .DS_Store
+
+# Enterprise control plane and workspace
+control-plane/target/
+control-plane/.env
+workspace-ui/node_modules/
+workspace-ui/dist/
+workspace-ui/.angular/
+workspace-ui/coverage/
+workspace-ui/.env

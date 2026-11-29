@@ -1,0 +1,82 @@
+# AEGIS control plane
+
+Spring Boot control plane for the shared SaaS architecture. The first slice provides session authentication and a read-only, tenant-isolated organization/project/application/environment catalog. The original Node application remains available through the root npm commands.
+
+## Requirements
+
+Java 21, Maven 3.8 or newer, and PostgreSQL. The Angular workspace requires a supported Node version; use Node 24 as pinned in workspace-ui/.nvmrc.
+
+## Start a local workspace
+
+1. Copy `.env.example` to `.env` in this directory and replace the passwords. This file is ignored by Git. Local login accepts `alice` or `bob` with `AEGIS_LOCAL_PASSWORD` (at least 12 characters).
+2. From the repository root, start PostgreSQL:
+
+   ```bash
+   docker compose --env-file control-plane/.env -f compose.enterprise.yml up -d
+   ```
+
+3. Export the configuration and start Spring Boot:
+
+   ```bash
+   set -a
+   source control-plane/.env
+   set +a
+   mvn -f control-plane/pom.xml spring-boot:run
+   ```
+
+   On macOS, if Maven reports an invalid JAVA_HOME, set `JAVA_HOME=$(/usr/libexec/java_home -v 21)` in this shell first.
+
+4. In another terminal, load demo records **only into this disposable local database**. This fixture resets catalog records:
+
+   ```bash
+   docker compose --env-file control-plane/.env -f compose.enterprise.yml exec -T postgres \
+     psql -U postgres -d aegis -v ON_ERROR_STOP=1 < control-plane/src/test/resources/catalog-fixture.sql
+   ```
+
+5. Start Angular:
+
+   ```bash
+   cd workspace-ui
+   nvm use
+   npm ci
+   npm start
+   ```
+
+Open `http://127.0.0.1:4200`. Alice can view Acme's Payments project through a team grant; her Northwind membership has no project assignment. Bob can view Northwind's Customer Portal through a direct grant. Neither account sees Acme's restricted project. Environment visibility does not grant execution permission.
+
+The local Angular proxy forwards API and authentication requests to port 8080, retaining same-origin session and CSRF behavior. Avoid opening the login directly on port 8080: the post-login redirect belongs on the Angular origin. The local profile binds Spring to loopback and permits HTTP cookies; it must not be used for hosted deployment.
+
+Database roles are initialized only when the Docker volume is first created. Changing passwords in .env does not change an existing database role's password. Keep admin, migration and runtime credentials distinct.
+
+## Verification
+
+```bash
+mvn -B -ntp -f control-plane/pom.xml test
+AEGIS_PG_BIN=/path/to/postgresql/bin tools/test-control-plane.sh
+npm --prefix workspace-ui test
+npm --prefix workspace-ui run build
+```
+
+The integration script starts and removes a temporary PostgreSQL cluster. On macOS with Postgres.app, use `/Applications/Postgres.app/Contents/Versions/15/bin` or the installed equivalent. It requires Python 3 for selecting an available port and will not work as root because PostgreSQL refuses initdb under root.
+
+Alternatively, supply `AEGIS_DATABASE_URL`, `AEGIS_DATABASE_PASSWORD`, `AEGIS_MIGRATION_PASSWORD`, `AEGIS_TEST_ADMIN_USER` and `AEGIS_TEST_ADMIN_PASSWORD` for an explicitly disposable PostgreSQL database. Provision non-superuser roles `aegis_migrator` and `aegis_runtime` first; the migrator needs schema creation privileges and the administrator needs fixture-loading privileges. Integration tests deliberately reset catalog data. Set `AEGIS_DATABASE_USER`/`AEGIS_MIGRATION_USER` if needed; the migration currently grants read privileges to the fixed `aegis_runtime` role.
+
+Against the running local demo, with both original Playwright dependencies and Chromium installed:
+
+```bash
+AEGIS_LOCAL_PASSWORD=your-local-password node tools/smoke-workspace.mjs
+```
+
+The browser smoke checks both accounts' login, scoped discovery, environments, logout and a foreign-organization request. It does not call an external OIDC provider.
+
+## Hosted authentication and database policy
+
+Use the `oidc` profile and set `AEGIS_OIDC_ISSUER`, `AEGIS_OIDC_CLIENT_ID` and `AEGIS_OIDC_CLIENT_SECRET`. Register `{public-origin}/login/oauth2/code/aegis` as the callback. Serve Angular and authentication/API routes under one HTTPS origin. Configure trusted proxy headers at the deployment boundary rather than trusting arbitrary client forwarding headers. Secure session cookies are enabled by default.
+
+Provision app_users with the exact verified issuer and subject, organization memberships and project grants. Unknown identities fail with 403; no account is automatically provisioned and no organization is inferred from an email domain. Do not seed local identities into production.
+
+Production migrations are disabled in the application by default. Run the migration scripts through a separate Flyway deployment job with migration credentials, then start the application with only runtime credentials. The local profile enables startup migrations for convenience. The runtime role must not own tables, be a superuser, inherit ownership, or bypass row security; a startup guard rejects these cases and tables missing forced row security.
+
+All API reads use transaction-local identity and tenant context. PostgreSQL policies also restrict project visibility through direct/team grants. HTTP paths are selectors, not authority. Composite foreign keys reject references across organizations/projects. `/api/session` exposes the masked CSRF token for authenticated mutations such as logout; it is held in frontend memory, not browser persistent storage.
+
+Project/environment creation APIs, organizational SSO onboarding, session sharing across replicas, audit events, invitation flows and durable execution are not implemented yet. Existing Express endpoints remain a local legacy application and must not be exposed as an alternative SaaS API.

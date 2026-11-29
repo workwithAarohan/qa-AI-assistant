@@ -1,0 +1,167 @@
+package com.aegis;
+
+import com.aegis.catalog.CatalogService;
+import com.aegis.identity.AuthenticatedIdentity;
+import com.aegis.tenancy.TenantTransactions;
+import com.aegis.authorization.*;
+import java.sql.DriverManager;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionTemplate;
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {"spring.datasource.hikari.maximum-pool-size=1", "AEGIS_LOCAL_PASSWORD=integration-test-password"})
+@ActiveProfiles("local")
+@AutoConfigureMockMvc
+class TenantIsolationIT {
+    static UUID id(int value) { return UUID.fromString("00000000-0000-0000-0000-" + String.format("%012d", value)); }
+    static final AuthenticatedIdentity ALICE = new AuthenticatedIdentity("local", "alice");
+    static final AuthenticatedIdentity BOB = new AuthenticatedIdentity("local", "bob");
+    @Autowired MockMvc mvc;
+    @Autowired CatalogService catalog;
+    @Autowired TenantTransactions tenants;
+    @Autowired JdbcClient jdbc;
+    @Autowired DataSource dataSource;
+    @Autowired TransactionTemplate transaction;
+    @Autowired AuthorizationService authorization;
+    @Autowired com.aegis.configuration.DatabaseRoleGuard roleGuard;
+
+    @BeforeEach void seed() throws Exception {
+        try (var connection = DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),
+                System.getenv("AEGIS_TEST_ADMIN_USER"), System.getenv("AEGIS_TEST_ADMIN_PASSWORD"))) {
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("catalog-fixture.sql"));
+        }
+    }
+
+    @Test void anonymousApiIsUnauthorizedRatherThanRedirectedToHtml() throws Exception {
+        mvc.perform(get("/api/organizations")).andExpect(status().isUnauthorized());
+    }
+    @Test void localFormLoginAuthenticatesAndSessionRequiresCsrfForLogout() throws Exception {
+        mvc.perform(post("/login").with(csrf()).param("username", "alice").param("password", "integration-test-password"))
+            .andExpect(status().is3xxRedirection()).andExpect(redirectedUrl("/"));
+        mvc.perform(post("/login").with(csrf()).param("username", "alice").param("password", "wrong"))
+            .andExpect(redirectedUrl("/login?error"));
+        mvc.perform(post("/logout").with(user("alice"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/session").with(user("alice"))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.csrfToken").isNotEmpty());
+    }
+    @Test void teamGrantListsOnlyAccessibleProjects() throws Exception {
+        mvc.perform(get("/api/organizations/" + id(11) + "/projects").with(user("alice")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].name").value("Payments"));
+        assertThat(catalog.applications(ALICE, id(11), id(21))).extracting(CatalogService.NamedResource::name).containsExactly("Checkout");
+    }
+    @Test void foreignOrganizationAndUnassignedProjectAreNotDiscoverable() throws Exception {
+        mvc.perform(get("/api/organizations/" + id(11) + "/projects").with(user("bob"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/organizations/" + id(11) + "/projects/" + id(23) + "/applications").with(user("alice")))
+            .andExpect(status().isNotFound());
+        mvc.perform(get("/api/organizations/" + id(11) + "/projects/" + id(21) + "/applications/" + id(42) + "/environments")
+            .with(user("alice"))).andExpect(status().isNotFound());
+    }
+    @Test void organizationAdministratorHasNoImplicitProjectAccess() {
+        assertThat(catalog.projects(new AuthenticatedIdentity("local", "charlie"), id(11))).isEmpty();
+    }
+    @Test void unknownIdentityCannotUseAuthenticatedSession() throws Exception {
+        mvc.perform(get("/api/organizations").with(user("unprovisioned"))).andExpect(status().isForbidden());
+    }
+    @Test void membershipAndTeamRevocationTakeEffectWithoutNewLogin() throws Exception {
+        try (var connection = admin(); var statement = connection.createStatement()) {
+            statement.executeUpdate("DELETE FROM team_memberships WHERE user_id = '" + id(1) + "'");
+        }
+        assertThat(catalog.projects(ALICE, id(11))).isEmpty();
+        try (var connection = admin(); var statement = connection.createStatement()) {
+            statement.executeUpdate("UPDATE organization_memberships SET active=false WHERE user_id = '" + id(2) + "'");
+        }
+        mvc.perform(get("/api/organizations/" + id(12) + "/projects").with(user("bob"))).andExpect(status().isNotFound());
+    }
+    @Test void directDatabaseQueriesCannotReadOutsideOrganizationOrProject() {
+        tenants.organization(ALICE, id(11), scope -> {
+            assertThat(jdbc.sql("SELECT name FROM applications").query(String.class).list()).containsExactly("Checkout");
+            assertThat(jdbc.sql("SELECT name FROM environments ORDER BY name").query(String.class).list()).containsExactly("Production", "Staging");
+            return null;
+        });
+    }
+    @Test void pooledConnectionResetsTenantAndActorEvenAfterRollback() {
+        assertThatThrownBy(() -> tenants.organization(ALICE, id(11), scope -> { throw new IllegalStateException("rollback"); }))
+            .isInstanceOf(IllegalStateException.class);
+        assertThat(jdbc.sql("SELECT name FROM applications").query(String.class).list()).isEmpty();
+        assertThat(jdbc.sql("SELECT name FROM organizations").query(String.class).list()).isEmpty();
+        assertThat(catalog.projects(BOB, id(12))).extracting(CatalogService.NamedResource::name).containsExactly("Customer Portal");
+        assertThat(catalog.projects(ALICE, id(12))).isEmpty();
+        assertThat(catalog.projects(ALICE, id(11))).hasSize(1);
+        assertThat(jdbc.sql("SELECT name FROM applications").query(String.class).list()).isEmpty();
+    }
+    @Test void viewerCannotAuthorizeMutationAndRuntimeCannotWriteOrBypassRls() {
+        assertThatThrownBy(() -> tenants.organization(ALICE, id(11), scope -> {
+            authorization.require(scope, id(21), Permission.REPAIR_APPROVE); return null;
+        })).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        assertThatThrownBy(() -> jdbc.sql("UPDATE projects SET name='changed'").update())
+            .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(jdbc.sql("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user").query(Boolean.class).single()).isFalse();
+    }
+    @Test void compositeForeignKeysRejectCrossTenantReferences() throws Exception {
+        try (var connection = admin(); var statement = connection.createStatement()) {
+            assertThatThrownBy(() -> statement.executeUpdate("INSERT INTO applications(organization_id,project_id,id,name) VALUES ('"
+                + id(11) + "','" + id(22) + "','" + id(99) + "','Invalid')"))
+                .isInstanceOf(java.sql.SQLException.class);
+        }
+    }
+    @Test void executionNeedsBothProjectRoleAndExactEnvironmentGrant() {
+        tenants.organization(BOB, id(12), scope -> {
+            authorization.requireEnvironmentExecution(scope, id(22), id(42), id(53));
+            assertThatThrownBy(() -> authorization.requireEnvironmentExecution(scope, id(22), id(42), id(52)))
+                .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+            return null;
+        });
+        assertThatThrownBy(() -> tenants.organization(ALICE, id(11), scope -> {
+            authorization.requireEnvironmentExecution(scope, id(21), id(41), id(52)); return null;
+        })).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+    @Test void oidcIdentityUsesIssuerAndSubjectRatherThanDisplayName() throws Exception {
+        try (var connection = admin(); var statement = connection.createStatement()) {
+            statement.executeUpdate("UPDATE app_users SET issuer='https://identity.example.test', subject='external-alice' WHERE id='" + id(1) + "'");
+        }
+        mvc.perform(get("/api/organizations").with(oidcLogin().idToken(token -> token
+            .issuer("https://identity.example.test").subject("external-alice"))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        mvc.perform(get("/api/organizations").with(oidcLogin().idToken(token -> token
+            .issuer("https://different-issuer.example.test").subject("external-alice"))))
+            .andExpect(status().isForbidden());
+    }
+    @Test void runtimeGuardRejectsTablesWithoutForcedRowSecurity() throws Exception {
+        try (var connection = admin(); var statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE projects NO FORCE ROW LEVEL SECURITY");
+            try {
+                assertThatThrownBy(() -> roleGuard.run(null)).isInstanceOf(IllegalStateException.class);
+            } finally {
+                statement.executeUpdate("ALTER TABLE projects FORCE ROW LEVEL SECURITY");
+            }
+        }
+        assertThatCode(() -> roleGuard.run(null)).doesNotThrowAnyException();
+    }
+    @Test void nestedScopeChangesCannotOverwriteAnActiveTenantTransaction() {
+        tenants.organization(ALICE, id(11), scope -> {
+            assertThatThrownBy(() -> tenants.organization(BOB, id(12), other -> null))
+                .isInstanceOf(IllegalStateException.class);
+            assertThat(jdbc.sql("SELECT name FROM applications").query(String.class).list()).containsExactly("Checkout");
+            return null;
+        });
+    }
+    private java.sql.Connection admin() throws Exception {
+        return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),
+            System.getenv("AEGIS_TEST_ADMIN_USER"), System.getenv("AEGIS_TEST_ADMIN_PASSWORD"));
+    }
+}

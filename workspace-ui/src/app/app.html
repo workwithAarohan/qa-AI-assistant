@@ -1,0 +1,126 @@
+<header class="topbar">
+  <a class="brand" href="/" aria-label="AEGIS home"
+    ><span class="mark">A</span> AEGIS <span class="workspace-label">Quality workspace</span></a
+  >
+  @if (session(); as account) {
+    <div class="account">
+      <span>{{ account.subject }}</span
+      ><button type="button" (click)="logout()" [disabled]="loading()">Sign out</button>
+    </div>
+  }
+</header>
+<main>
+  <p class="eyebrow">Your workspace</p>
+  <h1>Applications and environments</h1>
+  <p class="intro">
+    Choose where you work to explore your team's applications and testing environments.
+  </p>
+  @if (error()) {
+    <div class="notice error" role="alert">{{ error() }}</div>
+  }
+  @if (signInRequired()) {
+    <section class="empty">
+      <h2>Sign in to your workspace</h2>
+      <p>Use your organization account to continue.</p>
+      <a class="primary" href="/login">Sign in</a>
+    </section>
+  } @else if (session()) {
+    <section class="scope" aria-label="Workspace selection" [attr.aria-busy]="loading()">
+      <label
+        >Organization<select
+          aria-label="Organization"
+          #organization
+          [value]="organizationId()"
+          (change)="selectOrganization(organization.value)"
+        >
+          <option value="">Select organization</option>
+          @for (org of organizations(); track org.id) {
+            <option [value]="org.id">{{ org.name }}</option>
+          }
+        </select></label
+      >
+      <label
+        >Project<select
+          aria-label="Project"
+          #project
+          [value]="projectId()"
+          [disabled]="!organizationId()"
+          (change)="selectProject(project.value)"
+        >
+          <option value="">Select project</option>
+          @for (item of projects(); track item.id) {
+            <option [value]="item.id">{{ item.name }}</option>
+          }
+        </select></label
+      >
+      <label
+        >Application<select
+          aria-label="Application"
+          #application
+          [value]="applicationId()"
+          [disabled]="!projectId()"
+          (change)="selectApplication(application.value)"
+        >
+          <option value="">Select application</option>
+          @for (item of applications(); track item.id) {
+            <option [value]="item.id">{{ item.name }}</option>
+          }
+        </select></label
+      >
+    </section>
+    @if (!loading() && !error()) {
+      @if (organizations().length === 0) {
+        <section class="empty">
+          <h2>No organizations assigned</h2>
+          <p>Ask your administrator to add your account to an organization.</p>
+        </section>
+      } @else if (organizationId() && projects().length === 0) {
+        <section class="empty">
+          <h2>No projects available</h2>
+          <p>You do not have any project assignments in this organization.</p>
+        </section>
+      } @else if (projectId() && applications().length === 0) {
+        <section class="empty">
+          <h2>No applications yet</h2>
+          <p>This project has no applications available to your account.</p>
+        </section>
+      } @else if (applicationId()) {
+        <section aria-labelledby="environments-title">
+          <div class="section-heading">
+            <h2 id="environments-title">Environments</h2>
+            <span>{{ environments().length }} available</span>
+          </div>
+          <div class="environments">
+            @for (environment of environments(); track environment.id) {
+              <article>
+                <span class="status-dot" aria-hidden="true"></span>
+                <h3>{{ environment.name }}</h3>
+                <span
+                  class="badge"
+                  [class.production]="environment.classification === 'PRODUCTION'"
+                  >{{ environment.classification }}</span
+                >
+                <p>Execution access is managed separately.</p>
+              </article>
+            } @empty {
+              <p>No environments configured for this application.</p>
+            }
+          </div>
+        </section>
+      } @else {
+        <section class="empty">
+          <h2>Select your workspace</h2>
+          <p>Your available projects and applications will appear as you make a selection.</p>
+        </section>
+      }
+    }
+  }
+  @if (loading()) {
+    <p class="loading" role="status">Loading workspace…</p>
+  }
+  @if (error()) {
+    <button class="retry" type="button" (click)="initialize()" [disabled]="loading()">
+      Reload workspace
+    </button>
+  }
+</main>
