@@ -1,3 +1,4 @@
+import { InvitationAcceptance, PENDING_INVITATION } from './invitation-acceptance';
 import { RenameResource } from './rename-resource';
 import { Administration } from './administration';
 import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
@@ -6,11 +7,12 @@ import { firstValueFrom, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CatalogApi, EnvironmentResource, NamedResource, Session } from './catalog-api';
 
-@Component({ imports: [Administration, RenameResource], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
+@Component({ imports: [Administration, RenameResource, InvitationAcceptance], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
 export class App implements OnInit {
   private readonly api = inject(CatalogApi);
   private readonly destroy = inject(DestroyRef);
   private revision = 0;
+  readonly invitationMode = location.pathname === '/accept-invitation' || !!sessionStorage.getItem(PENDING_INVITATION);
   readonly showAdministration = signal(false);
   projectCreated(project: NamedResource) { this.projects.update(items => [...items, project]); }
   resourceRenamed(kind: 'organization' | 'project', resource: NamedResource) {
@@ -30,7 +32,7 @@ export class App implements OnInit {
   readonly error = signal('');
 
   ngOnInit() {
-    void this.initialize();
+    if(!this.invitationMode) void this.initialize();
   }
 
   async initialize() {

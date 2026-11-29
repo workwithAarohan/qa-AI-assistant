@@ -268,6 +268,109 @@ class TenantIsolationIT {
         assertThat(catalog.projects(ALICE,id(11))).hasSize(2);
         assertThat(administration.audit(charlie,id(11))).hasSize(3);
     }
+    @Autowired com.aegis.administration.MembershipService memberships;
+    @Test void invitationRequiresVerifiedEmailAndIsSingleUse() throws Exception {
+        var invitation=memberships.invite(BOB,id(12),"new@example.test");
+        mvc.perform(post("/api/invitations/accept").with(csrf()).with(oidcLogin().idToken(token -> token
+            .issuer("https://identity.example.test").subject("new-user").claim("email","new@example.test").claim("email_verified",false)))
+            .contentType("application/json").content("{\"token\":\""+invitation.token()+"\"}"))
+            .andExpect(status().isForbidden());
+        var identity=new AuthenticatedIdentity("https://identity.example.test","new-user");
+        assertThatThrownBy(() -> memberships.accept(identity,"wrong@example.test","New User",invitation.token()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        mvc.perform(post("/api/invitations/accept").with(csrf()).with(oidcLogin().idToken(token -> token
+            .issuer(identity.issuer()).subject(identity.subject()).claim("email","new@example.test").claim("email_verified",true)))
+            .contentType("application/json").content("{\"token\":\""+invitation.token()+"\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.organizationId").value(id(12).toString()));
+        assertThat(catalog.organizations(identity)).hasSize(1);
+        assertThat(catalog.projects(identity,id(12))).isEmpty();
+        assertThatThrownBy(() -> memberships.accept(identity,"new@example.test","New User",invitation.token()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(memberships.directory(BOB,id(12))).doesNotContain(invitation.token()).doesNotContain("token_hash");
+        assertThat(administration.audit(BOB,id(12))).hasSize(2);
+    }
+    @Test void revokedExpiredAndDeauthorizedInvitationsCannotProvisionUsers() throws Exception {
+        var identity=new AuthenticatedIdentity("https://identity.example.test","outsider");
+        var revoked=memberships.invite(BOB,id(12),"outsider@example.test");
+        assertThat(memberships.revoke(BOB,id(12),revoked.id())).isTrue();
+        assertThatThrownBy(() -> memberships.accept(identity,"outsider@example.test","Outsider",revoked.token()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var expired=memberships.invite(BOB,id(12),"outsider@example.test");
+        try(var connection=admin();var statement=connection.createStatement()) {
+            statement.execute("UPDATE organization_invitations SET expires_at=now()-interval '1 second' WHERE id='"+expired.id()+"'");
+        }
+        assertThatThrownBy(() -> memberships.accept(identity,"outsider@example.test","Outsider",expired.token()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var stale=memberships.invite(BOB,id(12),"outsider@example.test");
+        try(var connection=admin();var statement=connection.createStatement()) {
+            statement.execute("UPDATE organization_memberships SET role='MEMBER' WHERE organization_id='"+id(12)+"' AND user_id='"+id(2)+"'");
+        }
+        assertThatThrownBy(() -> memberships.accept(identity,"outsider@example.test","Outsider",stale.token()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+    @Test void onlyOwnerCanChangeOrganizationRolesAndLastOwnerIsProtected() {
+        var charlie=new AuthenticatedIdentity("local","charlie");
+        assertThatThrownBy(() -> memberships.role(charlie,id(11),id(1),"MEMBER","OWNER"))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        assertThatThrownBy(() -> memberships.role(BOB,id(12),id(2),"OWNER","MEMBER"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        memberships.role(BOB,id(12),id(1),"MEMBER","OWNER");
+        memberships.role(BOB,id(12),id(2),"OWNER","MEMBER");
+        assertThatThrownBy(() -> memberships.role(ALICE,id(12),id(1),"OWNER","MEMBER"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(administration.audit(ALICE,id(12))).hasSize(2);
+        assertThatThrownBy(() -> memberships.invite(BOB,id(12),"denied@example.test"))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+    @Test void invitationAuditFailureRollsBackProvisioningAndSuspensionCannotBeBypassed() throws Exception {
+        var identity=new AuthenticatedIdentity("https://identity.example.test","audit-new-user");
+        var invitation=memberships.invite(BOB,id(12),"audit@example.test");
+        try(var connection=admin();var statement=connection.createStatement()) {
+            statement.execute("ALTER TABLE audit_events ADD CONSTRAINT reject_acceptance CHECK(action <> 'invitation.accepted')");
+        }
+        try {
+            assertThatThrownBy(() -> memberships.accept(identity,"audit@example.test","Audit",invitation.token()))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        } finally {
+            try(var connection=admin();var statement=connection.createStatement()) {statement.execute("ALTER TABLE audit_events DROP CONSTRAINT reject_acceptance");}
+        }
+        try(var connection=admin();var statement=connection.createStatement();var rows=statement.executeQuery("SELECT count(*) FROM app_users WHERE subject='audit-new-user'")) {
+            rows.next();assertThat(rows.getInt(1)).isZero();
+        }
+        assertThat(memberships.accept(identity,"audit@example.test","Audit",invitation.token())).isEqualTo(id(12));
+        var suspended=memberships.invite(BOB,id(12),"suspended@example.test");
+        try(var connection=admin();var statement=connection.createStatement()) {
+            statement.execute("UPDATE app_users SET issuer='https://identity.example.test',subject='suspended' WHERE id='"+id(1)+"'");
+            statement.execute("UPDATE organization_memberships SET active=false WHERE organization_id='"+id(12)+"' AND user_id='"+id(1)+"'");
+        }
+        assertThatThrownBy(() -> memberships.accept(new AuthenticatedIdentity("https://identity.example.test","suspended"),"suspended@example.test","Suspended",suspended.token()))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+    @Test void concurrentOwnerDemotionsLeaveOneActiveOwner() throws Exception {
+        memberships.role(BOB,id(12),id(1),"MEMBER","OWNER");
+        var barrier=new java.util.concurrent.CyclicBarrier(2);
+        try(var executor=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var results=new java.util.ArrayList<java.util.concurrent.Future<String>>();
+            for(var actor:java.util.List.of(id(1),id(2))) {
+                results.add(executor.submit(() -> {
+                    try(var connection=DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),"aegis_runtime",System.getenv("AEGIS_DATABASE_PASSWORD"))) {
+                        connection.setAutoCommit(false);
+                        try(var statement=connection.createStatement()) {
+                            statement.execute("SELECT set_config('aegis.user_id','"+actor+"',true),set_config('aegis.organization_id','"+id(12)+"',true)");
+                            barrier.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                            try {
+                                statement.execute("SELECT aegis_change_organization_role('"+id(12)+"','"+actor+"','OWNER','MEMBER')");
+                                connection.commit();return "success";
+                            } catch(java.sql.SQLException error) {connection.rollback();return error.getSQLState();}
+                        }
+                    }
+                }));
+            }
+            var outcomes=new java.util.ArrayList<String>();
+            for(var result:results)outcomes.add(result.get(15,java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(outcomes).containsExactlyInAnyOrder("success","40001");
+        }
+    }
     private java.sql.Connection admin() throws Exception {
         return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),
             System.getenv("AEGIS_TEST_ADMIN_USER"), System.getenv("AEGIS_TEST_ADMIN_PASSWORD"));
