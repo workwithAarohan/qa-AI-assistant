@@ -2,6 +2,7 @@ import { inject, Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 
 export interface NamedResource {
+  revision?: number;
   id: string;
   name: string;
 }

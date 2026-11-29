@@ -18,7 +18,7 @@ interface AuditEvent { id: string; action: string; actorId: string; occurredAt: 
           <button type="submit" [disabled]="busy()">Create project</button>
         </form>
         @if (notice()) { <p role="status">{{notice()}}</p> }
-        <h3>Recent administrative changes</h3>
+        <h3>Recent administrative changes</h3><button type="button" (click)="refreshAudit()" [disabled]="busy()">Refresh history</button>
         <p>Showing the latest 100 events.</p>
         <ul>@for (event of events(); track event.id) {
           <li>{{event.action}} · {{event.occurredAt}} · Actor {{event.actorId}}</li>
@@ -65,6 +65,12 @@ export class Administration implements OnInit {
       this.error.set(error instanceof HttpErrorResponse && error.status===403
         ? 'Your permission changed. Reload the workspace.' : 'Project could not be created.');
     } finally { this.busy.set(false); }
+  }
+  async refreshAudit() {
+    if(this.busy()) return;
+    this.busy.set(true);
+    try { await this.audit(); } catch { this.error.set('Audit history could not be refreshed.'); }
+    finally { this.busy.set(false); }
   }
   private async audit() { this.events.set(await firstValueFrom(this.http.get<AuditEvent[]>(`${this.base()}/audit-events`))); }
 }

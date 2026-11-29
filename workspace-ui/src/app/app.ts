@@ -1,3 +1,4 @@
+import { RenameResource } from './rename-resource';
 import { Administration } from './administration';
 import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
@@ -5,13 +6,17 @@ import { firstValueFrom, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CatalogApi, EnvironmentResource, NamedResource, Session } from './catalog-api';
 
-@Component({ imports: [Administration], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
+@Component({ imports: [Administration, RenameResource], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
 export class App implements OnInit {
   private readonly api = inject(CatalogApi);
   private readonly destroy = inject(DestroyRef);
   private revision = 0;
   readonly showAdministration = signal(false);
   projectCreated(project: NamedResource) { this.projects.update(items => [...items, project]); }
+  resourceRenamed(kind: 'organization' | 'project', resource: NamedResource) {
+    const collection=kind==='organization'?this.organizations:this.projects;
+    collection.update(items => items.map(item => item.id===resource.id?resource:item));
+  }
   readonly session = signal<Session | null>(null);
   readonly organizations = signal<NamedResource[]>([]);
   readonly projects = signal<NamedResource[]>([]);

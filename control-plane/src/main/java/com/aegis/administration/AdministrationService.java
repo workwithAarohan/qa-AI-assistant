@@ -32,6 +32,13 @@ public class AdministrationService {
     public boolean canAdmin(AuthenticatedIdentity identity, UUID org) {
         return tenants.organization(identity,org,scope -> jdbc.sql("SELECT aegis_org_admin(:org)").param("org",org).query(Boolean.class).single());
     }
+    public boolean canAdminProject(AuthenticatedIdentity identity, UUID org, UUID project) {
+        return tenants.organization(identity,org,scope -> {
+            authorization.require(scope,project,Permission.PROJECT_READ);
+            try { authorization.require(scope,project,Permission.PROJECT_ADMINISTER); return true; }
+            catch (AccessDeniedException denied) { return false; }
+        });
+    }
     public Resource createProject(AuthenticatedIdentity identity, UUID org, String input) {
         String name=name(input);
         return tenants.organization(identity,org,scope -> {

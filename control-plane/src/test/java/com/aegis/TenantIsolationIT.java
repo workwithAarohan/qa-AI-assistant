@@ -58,6 +58,7 @@ class TenantIsolationIT {
         mvc.perform(get("/api/session").with(user("alice"))).andExpect(status().isOk())
             .andExpect(jsonPath("$.csrfToken").isNotEmpty());
     }
+    @SuppressWarnings("null")
     @Test void teamGrantListsOnlyAccessibleProjects() throws Exception {
         mvc.perform(get("/api/organizations/" + id(11) + "/projects").with(user("alice")))
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
@@ -94,6 +95,7 @@ class TenantIsolationIT {
             return null;
         });
     }
+    @SuppressWarnings("null")
     @Test void pooledConnectionResetsTenantAndActorEvenAfterRollback() {
         assertThatThrownBy(() -> tenants.organization(ALICE, id(11), scope -> { throw new IllegalStateException("rollback"); }))
             .isInstanceOf(IllegalStateException.class);
@@ -199,6 +201,17 @@ class TenantIsolationIT {
             .contentType("application/json").content(body)).andExpect(status().isCreated());
         mvc.perform(get("/api/organizations/"+id(12)+"/audit-events").with(user("alice")))
             .andExpect(status().isForbidden());
+    }
+    @Test void renameCapabilitiesAreProjectScopedAndOrganizationRenameChecksRevision() throws Exception {
+        assertThat(administration.canAdminProject(BOB,id(12),id(22))).isFalse();
+        var project=administration.createProject(BOB,id(12),"Admin project");
+        assertThat(administration.canAdminProject(BOB,id(12),project.id())).isTrue();
+        mvc.perform(get("/api/organizations/"+id(11)+"/projects/"+id(21)+"/administration").with(user("alice")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.canAdminister").value(false));
+        var renamed=administration.rename(BOB,id(12),null,"Northwind updated",1);
+        assertThat(renamed.revision()).isEqualTo(2);
+        assertThatThrownBy(() -> administration.rename(BOB,id(12),null,"Stale",1))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
     private java.sql.Connection admin() throws Exception {
         return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),

@@ -121,6 +121,20 @@
       <app-administration [organization]="organizationId()" [session]="session()!" (created)="projectCreated($event)" />
     }
   }
+  @if (session() && showAdministration()) {
+    @for (org of organizations(); track org.id) {
+      @if (org.id === organizationId()) {
+        <app-rename-resource [resource]="org" [endpoint]="'/api/organizations/'+org.id" kind="Organization" [session]="session()!" (renamed)="resourceRenamed('organization', $event)" (reload)="initialize()" />
+      }
+    }
+  }
+  @if (session()) {
+    @for (project of projects(); track project.id) {
+      @if (project.id === projectId()) {
+        <app-rename-resource [resource]="project" [endpoint]="'/api/organizations/'+organizationId()+'/projects/'+project.id" kind="Project" [session]="session()!" (renamed)="resourceRenamed('project', $event)" (reload)="initialize()" />
+      }
+    }
+  }
   @if (loading()) {
     <p class="loading" role="status">Loading workspace…</p>
   }

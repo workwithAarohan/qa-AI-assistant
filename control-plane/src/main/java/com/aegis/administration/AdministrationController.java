@@ -21,6 +21,10 @@ public class AdministrationController {
     @GetMapping("/administration") Map<String,Boolean> capabilities(Authentication auth,@PathVariable UUID org) {
         return Map.of("canAdminister",service.canAdmin(identity(auth),org));
     }
+    @GetMapping("/projects/{project}/administration")
+    Map<String,Boolean> projectCapabilities(Authentication auth,@PathVariable UUID org,@PathVariable UUID project) {
+        return Map.of("canAdminister",service.canAdminProject(identity(auth),org,project));
+    }
     @PostMapping("/projects") @ResponseStatus(HttpStatus.CREATED)
     AdministrationService.Resource create(Authentication auth,@PathVariable UUID org,@RequestBody CreateInput input) {
         return service.createProject(identity(auth),org,input.name());
