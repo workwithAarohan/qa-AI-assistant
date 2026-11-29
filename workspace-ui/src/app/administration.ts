@@ -1,3 +1,4 @@
+import { AccessManagement } from './access-management';
 import { Component, input, output, signal, inject, OnInit } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
@@ -6,6 +7,7 @@ import { Session, NamedResource } from './catalog-api';
 interface AuditEvent { id: string; action: string; actorId: string; occurredAt: string; }
 @Component({
   selector: 'app-administration',
+  imports: [AccessManagement],
   template: `
     <section aria-labelledby="admin-title">
       <h2 id="admin-title">Organization administration</h2>
@@ -18,6 +20,7 @@ interface AuditEvent { id: string; action: string; actorId: string; occurredAt: 
           <button type="submit" [disabled]="busy()">Create project</button>
         </form>
         @if (notice()) { <p role="status">{{notice()}}</p> }
+        <app-access-management [organization]="organization()" [session]="session()" (changed)="accessChanged.emit(); refreshAudit()" />
         <h3>Recent administrative changes</h3><button type="button" (click)="refreshAudit()" [disabled]="busy()">Refresh history</button>
         <p>Showing the latest 100 events.</p>
         <ul>@for (event of events(); track event.id) {
@@ -32,6 +35,7 @@ export class Administration implements OnInit {
   readonly organization = input.required<string>();
   readonly session = input.required<Session>();
   readonly created = output<NamedResource>();
+  readonly accessChanged = output<void>();
   readonly allowed = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');

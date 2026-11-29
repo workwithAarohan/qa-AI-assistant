@@ -213,6 +213,61 @@ class TenantIsolationIT {
         assertThatThrownBy(() -> administration.rename(BOB,id(12),null,"Stale",1))
             .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
+    @Autowired com.aegis.administration.AccessManagementService access;
+    @Test void teamAccessIsScopedRevocableAndAuditedWithoutImplicitAdminContentAccess() {
+        var charlie=new AuthenticatedIdentity("local","charlie");
+        var team=access.createTeam(charlie,id(11),"Release QA");
+        assertThat(access.grant(charlie,id(11),id(23),null,team.id(),"VIEWER")).isTrue();
+        assertThat(access.grant(charlie,id(11),id(23),null,team.id(),"VIEWER")).isFalse();
+        assertThat(catalog.projects(charlie,id(11))).isEmpty();
+        assertThat(access.membership(charlie,id(11),team.id(),id(1),true)).isTrue();
+        assertThat(catalog.projects(ALICE,id(11))).hasSize(2);
+        assertThat(access.membership(charlie,id(11),team.id(),id(1),false)).isTrue();
+        assertThat(catalog.projects(ALICE,id(11))).hasSize(1);
+        assertThat(administration.audit(charlie,id(11))).hasSize(4);
+        assertThatThrownBy(() -> access.grant(charlie,id(11),id(22),id(1),null,"VIEWER"))
+            .isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        assertThatThrownBy(() -> access.membership(charlie,id(11),team.id(),id(2),true))
+            .isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        assertThatThrownBy(() -> access.grant(charlie,id(11),id(21),id(1),null,"OWNER"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> access.directory(ALICE,id(11)))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+    @Test void directRoleRevocationAndDirectoryCannotCrossOrganizations() throws Exception {
+        var charlie=new AuthenticatedIdentity("local","charlie");
+        access.grant(charlie,id(11),id(23),id(1),null,"AUTHOR");
+        UUID binding=tenants.organization(ALICE,id(11),scope -> jdbc.sql("SELECT id FROM project_role_bindings WHERE project_id=:id")
+            .param("id",id(23)).query(UUID.class).single());
+        assertThat(access.revoke(BOB,id(12),binding)).isFalse();
+        assertThat(access.revoke(charlie,id(11),binding)).isTrue();
+        assertThat(catalog.projects(ALICE,id(11))).hasSize(1);
+        assertThat(administration.audit(charlie,id(11))).hasSize(2);
+        mvc.perform(get("/api/organizations/"+id(12)+"/access").with(user("bob")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.teams").isArray());
+        mvc.perform(post("/api/organizations/"+id(12)+"/access/teams").with(user("bob"))
+            .contentType("application/json").content("{\"name\":\"Denied\"}"))
+            .andExpect(status().isForbidden());
+    }
+    @Test void failedAccessAuditRollsBackRevocation() throws Exception {
+        var charlie=new AuthenticatedIdentity("local","charlie");
+        var team=access.createTeam(charlie,id(11),"Audit rollback");
+        access.membership(charlie,id(11),team.id(),id(1),true);
+        access.grant(charlie,id(11),id(23),null,team.id(),"VIEWER");
+        try(var connection=admin();var statement=connection.createStatement()) {
+            statement.execute("ALTER TABLE audit_events ADD CONSTRAINT reject_roster_removal CHECK(action <> 'team_memberships.delete')");
+        }
+        try {
+            assertThatThrownBy(() -> access.membership(charlie,id(11),team.id(),id(1),false))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        } finally {
+            try(var connection=admin();var statement=connection.createStatement()) {
+                statement.execute("ALTER TABLE audit_events DROP CONSTRAINT reject_roster_removal");
+            }
+        }
+        assertThat(catalog.projects(ALICE,id(11))).hasSize(2);
+        assertThat(administration.audit(charlie,id(11))).hasSize(3);
+    }
     private java.sql.Connection admin() throws Exception {
         return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),
             System.getenv("AEGIS_TEST_ADMIN_USER"), System.getenv("AEGIS_TEST_ADMIN_PASSWORD"));

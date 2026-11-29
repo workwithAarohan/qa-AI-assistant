@@ -63,6 +63,13 @@ export class App implements OnInit {
     await this.load(id ? this.api.projects(id) : null, this.projects);
   }
 
+  async refreshProjects() {
+    const organization=this.organizationId();
+    await this.load(this.api.projects(organization),this.projects);
+    if(this.organizationId()===organization && !this.projects().some(project=>project.id===this.projectId())) {
+      this.projectId.set('');this.applicationId.set('');this.applications.set([]);this.environments.set([]);
+    }
+  }
   async selectProject(id: string) {
     this.projectId.set(id);
     this.applicationId.set('');
