@@ -1,6 +1,6 @@
 # AEGIS control plane
 
-Spring Boot control plane for the shared SaaS architecture. The first slice provides session authentication and a read-only, tenant-isolated organization/project/application/environment catalog. The original Node application remains available through the root npm commands.
+Spring Boot control plane for the shared SaaS architecture. The first slice provides session authentication and a tenant-isolated organization/project/application/environment catalog. The original Node application remains available through the root npm commands.
 
 ## Requirements
 
@@ -79,4 +79,12 @@ Production migrations are disabled in the application by default. Run the migrat
 
 All API reads use transaction-local identity and tenant context. PostgreSQL policies also restrict project visibility through direct/team grants. HTTP paths are selectors, not authority. Composite foreign keys reject references across organizations/projects. `/api/session` exposes the masked CSRF token for authenticated mutations such as logout; it is held in frontend memory, not browser persistent storage.
 
-Project/environment creation APIs, organizational SSO onboarding, session sharing across replicas, audit events, invitation flows and durable execution are not implemented yet. Existing Express endpoints remain a local legacy application and must not be exposed as an alternative SaaS API.
+Environment creation APIs, organizational SSO onboarding, session sharing across replicas, audit events, invitation flows and durable execution are not implemented yet. Existing Express endpoints remain a local legacy application and must not be exposed as an alternative SaaS API.
+
+## Administration slice
+
+Organization owners and administrators can create projects from the Angular administration panel. Creation explicitly assigns the creator the project administrator role. The panel lists the latest 100 administrative audit events.
+
+PATCH `/api/organizations/{id}` renames an organization for its administrators. PATCH `/api/organizations/{id}/projects/{project}` renames a project for its project administrators. Both accept `{ "name": "New name", "revision": 1 }` and return 409 for stale revisions. Rename controls are API-only in this slice. All mutations require the authenticated session's CSRF token.
+
+Migration V2 permits narrowly scoped catalog writes and records organization updates, project creation/updates and administrative bindings with database triggers. Audit rows include actor, subject, before/after state and database timestamp. Runtime credentials cannot update/delete history. Trusted superuser provisioning sessions bypass these interactive triggers; database operators remain outside this application-level integrity guarantee. Organization creation, invitations, membership/role management and audit export/pagination remain subsequent work.

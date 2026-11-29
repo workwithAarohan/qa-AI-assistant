@@ -108,8 +108,7 @@ class TenantIsolationIT {
         assertThatThrownBy(() -> tenants.organization(ALICE, id(11), scope -> {
             authorization.require(scope, id(21), Permission.REPAIR_APPROVE); return null;
         })).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
-        assertThatThrownBy(() -> jdbc.sql("UPDATE projects SET name='changed'").update())
-            .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(jdbc.sql("UPDATE projects SET name='changed'").update()).isZero();
         assertThat(jdbc.sql("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user").query(Boolean.class).single()).isFalse();
     }
     @Test void compositeForeignKeysRejectCrossTenantReferences() throws Exception {
@@ -159,6 +158,47 @@ class TenantIsolationIT {
             assertThat(jdbc.sql("SELECT name FROM applications").query(String.class).list()).containsExactly("Checkout");
             return null;
         });
+    }
+    @Autowired com.aegis.administration.AdministrationService administration;
+    @Test void administrationCreatesProjectWithAtomicAuditAndRejectsStaleUpdates() throws Exception {
+        var project=administration.createProject(BOB,id(12),"New Project");
+        assertThat(administration.audit(BOB,id(12))).hasSize(2);
+        administration.rename(BOB,id(12),project.id(),"Renamed",1);
+        assertThat(administration.audit(BOB,id(12))).hasSize(3);
+        assertThatThrownBy(() -> administration.rename(BOB,id(12),project.id(),"Stale",1))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(administration.audit(BOB,id(12))).hasSize(3);
+        assertThatThrownBy(() -> administration.createProject(ALICE,id(11),"Denied"))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        mvc.perform(post("/api/organizations/"+id(12)+"/projects").with(user("bob"))
+            .contentType("application/json").content("{\"name\":\"Missing csrf\"}"))
+            .andExpect(status().isForbidden());
+    }
+    @Test void auditFailureRollsBackProjectCreationAndHistoryCannotBeEdited() throws Exception {
+        try(var c=admin();var st=c.createStatement()) { st.execute("ALTER TABLE audit_events ADD CONSTRAINT reject_test_audit CHECK (action <> 'projects.insert')"); }
+        try {
+            assertThatThrownBy(() -> administration.createProject(BOB,id(12),"Must roll back"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        } finally {
+            try(var c=admin();var st=c.createStatement()) { st.execute("ALTER TABLE audit_events DROP CONSTRAINT reject_test_audit"); }
+        }
+        assertThat(catalog.projects(BOB,id(12))).hasSize(1);
+        assertThat(administration.audit(BOB,id(12))).isEmpty();
+        assertThatThrownBy(() -> jdbc.sql("DELETE FROM audit_events").update())
+            .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+    @Test void administrationHttpRequiresCsrfAndRoleAndKeepsTenantBoundary() throws Exception {
+        String body="{\"name\":\"Project\"}";
+        mvc.perform(post("/api/organizations/"+id(12)+"/projects").with(user("bob"))
+            .contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/organizations/"+id(11)+"/projects").with(user("alice")).with(csrf())
+            .contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/organizations/"+id(11)+"/projects").with(user("bob")).with(csrf())
+            .contentType("application/json").content(body)).andExpect(status().isNotFound());
+        mvc.perform(post("/api/organizations/"+id(12)+"/projects").with(user("bob")).with(csrf())
+            .contentType("application/json").content(body)).andExpect(status().isCreated());
+        mvc.perform(get("/api/organizations/"+id(12)+"/audit-events").with(user("alice")))
+            .andExpect(status().isForbidden());
     }
     private java.sql.Connection admin() throws Exception {
         return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),

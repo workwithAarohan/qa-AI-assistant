@@ -115,6 +115,12 @@
       }
     }
   }
+  @if (organizationId() && session()) {
+    <button type="button" (click)="showAdministration.set(!showAdministration())">Organization administration</button>
+    @if (showAdministration()) {
+      <app-administration [organization]="organizationId()" [session]="session()!" (created)="projectCreated($event)" />
+    }
+  }
   @if (loading()) {
     <p class="loading" role="status">Loading workspace…</p>
   }

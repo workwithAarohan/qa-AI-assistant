@@ -1,14 +1,17 @@
+import { Administration } from './administration';
 import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CatalogApi, EnvironmentResource, NamedResource, Session } from './catalog-api';
 
-@Component({ selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
+@Component({ imports: [Administration], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
 export class App implements OnInit {
   private readonly api = inject(CatalogApi);
   private readonly destroy = inject(DestroyRef);
   private revision = 0;
+  readonly showAdministration = signal(false);
+  projectCreated(project: NamedResource) { this.projects.update(items => [...items, project]); }
   readonly session = signal<Session | null>(null);
   readonly organizations = signal<NamedResource[]>([]);
   readonly projects = signal<NamedResource[]>([]);
@@ -45,6 +48,7 @@ export class App implements OnInit {
   }
 
   async selectOrganization(id: string) {
+    this.showAdministration.set(false);
     this.organizationId.set(id);
     this.projectId.set('');
     this.applicationId.set('');
@@ -123,6 +127,7 @@ export class App implements OnInit {
     );
   }
   private clearSession() {
+    this.showAdministration.set(false);
     this.session.set(null);
     this.organizations.set([]);
     this.projects.set([]);
