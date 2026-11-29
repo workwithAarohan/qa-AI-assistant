@@ -1,3 +1,4 @@
+import { assertRenderedText } from '../execution/text-assertion.js';
 /**
  * runners/ui-runner.js
  *
@@ -20,6 +21,38 @@ import { resolveApplicationUrl } from '../../shared/app-url.js';
 import { canonicalUiAction } from '../../shared/ui-actions.js';
 
 export const RUNNER_ID = 'ui';
+
+function selectedOptionTarget(selector) {
+  const match = String(selector || '').trim().match(/^(.*?)(?:\s*>\s*|\s+)option\b(.*)$/i);
+  if (!match || !/(?:^|:|\[)(?:checked|selected)\b/i.test(match[2])) return null;
+  const valueMatch = match[2].match(/\[\s*value\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*\]/i);
+  return {
+    selector: match[1].trim(),
+    expectedValue: valueMatch?.[1] ?? valueMatch?.[2] ?? valueMatch?.[3] ?? null,
+  };
+}
+
+async function assertSelectedValue(page, step) {
+  const legacyTarget = selectedOptionTarget(step.selector);
+  const selector = legacyTarget?.selector || step.selector;
+  const element = await page.waitForSelector(selector, { state: 'visible' });
+  const isSelect = await element.evaluate(node => node.tagName === 'SELECT');
+  if (!isSelect) return false;
+
+  const expected = String(step.value ?? legacyTarget?.expectedValue ?? '').trim();
+  if (!expected) {
+    if (legacyTarget) throw new Error(`Selected option assertion for "${selector}" requires an expected value`);
+    return false;
+  }
+
+  const select = page.locator(selector);
+  const actualValue = await select.inputValue();
+  const actualLabel = String(await select.locator('option:checked').textContent() || '').trim();
+  if (actualValue !== expected && actualLabel !== expected) {
+    throw new Error(`Selected value validation failed. Expected "${expected}" but found value "${actualValue}" (${actualLabel || 'no label'})`);
+  }
+  return true;
+}
 
 export async function run(scenario, config = {}) {
   const { chromium } = await import('playwright');
@@ -96,8 +129,10 @@ async function executeStep(page, step, baseUrl) {
       break;
     case 'expect':
     case 'assert':
-      if (step.value) await page.waitForSelector(`${step.selector}:has-text("${step.value}")`, { state: 'visible' });
-      else await page.waitForSelector(step.selector, { state: 'visible' });
+      if (!await assertSelectedValue(page, step)) {
+        if (step.value !== undefined && step.value !== null) await assertRenderedText(page, step);
+        else await page.waitForSelector(step.selector, { state: 'visible' });
+      }
       break;
     case 'expecturl':
     {
@@ -111,9 +146,9 @@ async function executeStep(page, step, baseUrl) {
     }
     case 'asserttext':
     {
-      await page.waitForSelector(step.selector, { state: 'visible' });
-      const content = await page.textContent(step.selector);
-      if (!content?.includes(step.value)) throw new Error(`Expected "${step.value}" in "${content?.slice(0,60)}"`);
+      if (!await assertSelectedValue(page, step)) {
+        await assertRenderedText(page, step);
+      }
       break;
     }
     case 'waitfornavigation':

@@ -129,6 +129,8 @@ npm run test:smoke
 npm run test:api
 ```
 
+`npm run test:assertions` runs the outcome-grounding checks and a browser-based defect-detection evaluation across both execution paths. It checks healthy outcomes, hidden success text masking a failure, delayed updates, quoted messages, and incorrect selected roles. The fixtures validate these specific behaviors; they do not measure real-world defect-detection accuracy.
+
 `npm run test:api` runs the API runner test script directly.
 `npm test` runs behavior-characterization tests for the extracted modules.
 `npm run test:syntax` checks every server, browser, shared, and test JavaScript module.

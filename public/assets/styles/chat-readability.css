@@ -1,0 +1,86 @@
+#assistant-panel .bubble,
+#assistant-panel .assistant-stream,
+#assistant-panel .intake-analysis-stream,
+#assistant-panel .intake-analysis-message > header p,
+#assistant-panel .intake-proposal-summary > p,
+#assistant-panel .intake-analysis-failure > p,
+#assistant-panel .intake-summary-findings,
+#assistant-panel .intake-summary-gaps {
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+#assistant-panel .intake-summary-understanding {
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+#assistant-panel .intake-question-history summary,
+#assistant-panel .intake-question > h3,
+#assistant-panel .intake-test-strategy-option strong {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+#assistant-panel .intake-question-history p,
+#assistant-panel .intake-question-history strong,
+#assistant-panel .intake-question > p,
+#assistant-panel .intake-question-options button strong,
+#assistant-panel .intake-test-strategy-option details summary,
+#assistant-panel .intake-test-strategy-option details p,
+#assistant-panel .intake-preflight-issue p {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#assistant-panel .intake-test-strategy-option details p {
+  margin-top: 6px;
+  color: var(--t2);
+  overflow-wrap: anywhere;
+}
+
+#assistant-panel .intake-test-strategy > header strong {
+  font-size: 13px;
+}
+
+#assistant-panel .intake-test-strategy > header span,
+#assistant-panel .intake-test-strategy > [data-intake-strategy-status],
+#assistant-panel .intake-test-strategy-option small,
+#assistant-panel .intake-question-options button small {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+#assistant-panel .intake-test-strategy-empty {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+#assistant-panel .intake-test-strategy-option,
+#assistant-panel .intake-question-options button {
+  padding: 11px;
+}
+
+#assistant-panel .intake-question-sequence > header strong {
+  font-size: 13px;
+}
+
+#assistant-panel .intake-question-submit button,
+#assistant-panel .design-intake-workflow .btn.compact {
+  height: 34px;
+  font-size: 12px;
+}
+
+#assistant-panel #chat-input {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#assistant-panel .assistant-activity-label {
+  font-size: 12px;
+}
+
+#assistant-panel .intake-case-review-scroll {
+  max-height: min(68vh, 620px);
+  scrollbar-gutter: stable;
+}

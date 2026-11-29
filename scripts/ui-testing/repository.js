@@ -5,18 +5,51 @@ import { parseScenariosFromDoc } from '../applications/module-catalog.js';
 import { validatePlan } from '../validator.js';
 import { ANALYSIS_SCHEMA_VERSION } from './artifact-analysis.js';
 import { STEP_GROUNDING_VERSION } from './step-grounding.js';
+import {
+  normalizeRecoveryAttempt,
+  normalizeRecoveryAttempts,
+  projectRecoveryAttemptLedger,
+} from './recovery-attempt-ledger.js';
+import {
+  normalizeRecoveryDecisionEvaluation,
+  normalizeRecoveryDecisionEvaluations,
+  projectRecoveryDecisionEvaluations,
+} from './recovery-decision-evaluation.js';
+import { projectRecoveryObservability } from './recovery-observability.js';
+import { RECOVERY_BUDGETS } from './recovery-policy.js';
+import { testDesignPlanScopeHash } from './execution-scope.js';
+import {
+  emptyRequirementIntelligence,
+  normalizeRequirementIntelligence,
+} from './requirement-intelligence.js';
+import {
+  emptySemanticCoverage,
+  normalizeCaseCoverage,
+  normalizeSemanticCoverage,
+} from './semantic-coverage.js';
+import {
+  emptyTestDesignReview,
+  normalizeTestDesignReview,
+  testDesignReviewScopeHash,
+} from './test-design-review.js';
+import { emptyTestStrategy, normalizeTestStrategy } from './test-strategy.js';
+import { advanceTestDesignProcessClock } from './test-design-process-clock.js';
+import { buildTestDesignProcessSummary } from './test-design-process-summary.js';
 
 const SCHEMA_VERSION = 1;
+const CANDIDATE_CASE_STATE_VERSION = 1;
 const CASE_STATUSES = new Set(['draft', 'verified', 'review_required']);
 const SESSION_STATUSES = new Set(['active', 'completed', 'archived']);
 const INTAKE_STATUSES = new Set([
   'collecting_context',
   'analyzing',
   'awaiting_answers',
+  'awaiting_layer_selection',
   'generating_cases',
   'waiting_for_confirmation',
   'reviewing_cases',
   'preflighting',
+  'preparation_complete',
   'validation_complete',
   'preflight_blocked',
   'environment_blocked',
@@ -77,6 +110,10 @@ function emptyAnalysis() {
     facts: [],
     conflicts: [],
     gaps: [],
+    requirementIntelligence: emptyRequirementIntelligence(),
+    semanticCoverage: emptySemanticCoverage(),
+    testDesignReview: emptyTestDesignReview(),
+    testStrategy: emptyTestStrategy(),
     riskCounts: { critical: 0, high: 0, medium: 0, low: 0 },
     proposedCases: [],
     proposalStatus: null,
@@ -119,16 +156,33 @@ function normalizePreflight(preflight) {
   return {
     id: String(preflight.id),
     status: String(preflight.status || 'interrupted'),
+    mode: preflight.mode || 'sandbox',
     analysisId: preflight.analysisId || null,
     proposalRevision: Number(preflight.proposalRevision) || 0,
     completedCases: Number(preflight.completedCases) || 0,
     totalCases: Number(preflight.totalCases) || 0,
     currentCaseId: preflight.currentCaseId || null,
+    preparationProgress: preflight.preparationProgress && typeof preflight.preparationProgress === 'object'
+      ? {
+          completedCases: Number(preflight.preparationProgress.completedCases) || 0,
+          completedPreparations: Number(preflight.preparationProgress.completedPreparations) || 0,
+          totalCases: Number(preflight.preparationProgress.totalCases) || 0,
+          currentCaseId: preflight.preparationProgress.currentCaseId || null,
+        }
+      : null,
+    executionProgress: preflight.executionProgress && typeof preflight.executionProgress === 'object'
+      ? {
+          completedCases: Number(preflight.executionProgress.completedCases) || 0,
+          totalCases: Number(preflight.executionProgress.totalCases) || 0,
+          currentCaseId: preflight.executionProgress.currentCaseId || null,
+        }
+      : null,
     caseResults: Array.isArray(preflight.caseResults) ? preflight.caseResults : [],
     preparedPlans: Array.isArray(preflight.preparedPlans) ? preflight.preparedPlans : [],
     selectorCorrections: Array.isArray(preflight.selectorCorrections) ? preflight.selectorCorrections : [],
     excludedDefects: Array.isArray(preflight.excludedDefects) ? preflight.excludedDefects : [],
     caseIssues: Array.isArray(preflight.caseIssues) ? preflight.caseIssues : [],
+    recoveryTelemetry: Array.isArray(preflight.recoveryTelemetry) ? preflight.recoveryTelemetry : [],
     blockedIssue: preflight.blockedIssue || null,
     activity: preflight.activity || null,
     startedAt: preflight.startedAt || null,
@@ -147,7 +201,7 @@ function normalizeCertification(certification) {
     status,
     proposalRevision: Number(certification.proposalRevision) || 0,
     cycle: Number(certification.cycle) || 0,
-    maxCycles: Number(certification.maxCycles) || 3,
+    maxCycles: Number(certification.maxCycles) || RECOVERY_BUDGETS.certification.cycles,
     currentCaseId: certification.currentCaseId || null,
     completedCases: Number(certification.completedCases) || 0,
     totalCases: Number(certification.totalCases) || 0,
@@ -163,19 +217,133 @@ function normalizeCertification(certification) {
   };
 }
 
+function normalizeInitialAutoRun(value) {
+  if (!value?.claimId) return null;
+  return {
+    claimId: String(value.claimId),
+    runId: String(value.runId || ''),
+    planId: String(value.planId || ''),
+    certificationId: String(value.certificationId || ''),
+    proposalRevision: Number(value.proposalRevision) || 0,
+    scopeHash: value.scopeHash || null,
+    mode: value.mode || 'automatic_after_approval',
+    status: value.status || 'claimed',
+    claimedAt: value.claimedAt || null,
+    launchedAt: value.launchedAt || null,
+    completedAt: value.completedAt || null,
+    failedAt: value.failedAt || null,
+    resultStatus: value.resultStatus || null,
+    error: value.error || null,
+  };
+}
+
+function semanticEvidenceIds(analysis, reconnaissance = null) {
+  return [...new Set([
+    ...(analysis?.facts || []).map(fact => String(fact.id)),
+    ...(analysis?.conflicts || []).map(conflict => String(conflict.id)),
+    ...(reconnaissance?.browserEvidence || []).map(evidence => String(evidence.id)),
+  ])];
+}
+
+function testDesignReviewEvidence(analysis, reconnaissance = null) {
+  return [
+    ...(analysis?.facts || []),
+    ...(analysis?.conflicts || []),
+    ...(reconnaissance?.browserEvidence || []),
+  ].map(item => ({ id: String(item.id), text: String(item.text || ''), kind: item.kind || item.type || 'evidence' }));
+}
+
+function normalizeStoredTestDesignReview(storedReview, analysis, cases, reconnaissance = null) {
+  const evidence = testDesignReviewEvidence(analysis, reconnaissance);
+  const scopeHash = testDesignReviewScopeHash({
+    featureSummary: analysis.featureSummary || '',
+    requirementIntelligence: analysis.requirementIntelligence,
+    semanticCoverage: analysis.semanticCoverage,
+    cases,
+    gaps: analysis.gaps || [],
+    evidence,
+  });
+  return normalizeTestDesignReview(storedReview, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases,
+    allowedEvidenceIds: evidence.map(item => item.id),
+    scopeHash,
+  });
+}
+
+function normalizeCaseForAnalysis(input, index, analysis, reconnaissance = null) {
+  const testCase = normalizeDraftCase(input, index);
+  const normalizedCoverage = normalizeCaseCoverage(input?.coverage, {
+    requirementIntelligence: analysis?.requirementIntelligence,
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+    caseId: testCase.id,
+  });
+  return {
+    testCase: { ...testCase, coverage: normalizedCoverage.coverage },
+    diagnostics: normalizedCoverage.diagnostics,
+  };
+}
+
+function normalizeCasesForAnalysis(values, analysis, reconnaissance = null) {
+  const diagnostics = [];
+  const cases = (Array.isArray(values) ? values : []).map((value, index) => {
+    const normalized = normalizeCaseForAnalysis(value, index, analysis, reconnaissance);
+    diagnostics.push(...normalized.diagnostics);
+    return normalized.testCase;
+  });
+  return { cases, diagnostics };
+}
+
+function revalidateCandidateCoverage(records, analysis, reconnaissance = null) {
+  return normalizeCandidateCaseRecords(records).map((record, index) => ({
+    ...record,
+    originalProposal: normalizeCaseForAnalysis(record.originalProposal, index, analysis, reconnaissance).testCase,
+    currentProposal: normalizeCaseForAnalysis(record.currentProposal, index, analysis, reconnaissance).testCase,
+  }));
+}
+
 function normalizeSession(session) {
   if (!session) return null;
-  const draftCases = Array.isArray(session.draftCases) ? session.draftCases.map(normalizeDraftCase) : [];
   const storedAnalysis = session.analysis || {};
   const analysis = { ...emptyAnalysis(), ...storedAnalysis };
-  analysis.proposedCases = Array.isArray(storedAnalysis.proposedCases)
-    ? storedAnalysis.proposedCases.map(normalizeDraftCase)
-    : analysis.status === 'ready' ? draftCases : [];
+  const reconnaissance = normalizeReconnaissance(session.reconnaissance);
+  analysis.requirementIntelligence = normalizeRequirementIntelligence(storedAnalysis.requirementIntelligence, {
+    sourceEvidenceIds: (analysis.facts || []).map(fact => fact.id),
+    conflictEvidenceIds: (analysis.conflicts || []).map(conflict => conflict.id),
+  });
+  const rawDraftCases = Array.isArray(session.draftCases) ? session.draftCases : [];
+  const rawProposedCases = Array.isArray(storedAnalysis.proposedCases)
+    ? storedAnalysis.proposedCases
+    : analysis.status === 'ready' ? rawDraftCases : [];
+  const normalizedProposed = normalizeCasesForAnalysis(rawProposedCases, analysis);
+  const draftCases = normalizeCasesForAnalysis(rawDraftCases, analysis).cases;
+  analysis.proposedCases = normalizedProposed.cases;
+  analysis.semanticCoverage = normalizeSemanticCoverage(storedAnalysis.semanticCoverage, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases: analysis.proposedCases,
+    allowedEvidenceIds: semanticEvidenceIds(analysis),
+    relationshipDiagnostics: normalizedProposed.diagnostics,
+  });
+  analysis.testDesignReview = normalizeStoredTestDesignReview(
+    storedAnalysis.testDesignReview,
+    analysis,
+    analysis.proposedCases,
+  );
+  analysis.testStrategy = normalizeTestStrategy(storedAnalysis.testStrategy, {
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+  });
+  const testStrategy = normalizeTestStrategy({
+    ...analysis.testStrategy,
+    ...(session.testStrategy || {}),
+    recommendations: analysis.testStrategy.recommendations,
+  }, { allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance) });
   analysis.proposalStatus = storedAnalysis.proposalStatus
     || (analysis.status === 'ready' && draftCases.length ? 'approved' : null);
   return {
     ...session,
     analysis,
+    reconnaissance,
+    testStrategy,
     analysisStatus: session.analysisStatus || 'not_started',
     clarificationQuestions: Array.isArray(session.clarificationQuestions) ? session.clarificationQuestions : [],
     artifactIds: Array.isArray(session.artifactIds) ? session.artifactIds : [],
@@ -184,27 +352,63 @@ function normalizeSession(session) {
     caseRevision: Number(session.caseRevision) || 0,
     pendingCaseInstruction: session.pendingCaseInstruction || null,
     caseChangeHistory: Array.isArray(session.caseChangeHistory) ? session.caseChangeHistory.slice(-10) : [],
+    candidateCases: revalidateCandidateCoverage(session.candidateCases, analysis),
+    finalIncludedCaseIds: Array.isArray(session.finalIncludedCaseIds)
+      ? session.finalIncludedCaseIds.map(String)
+      : draftCases.map(testCase => testCase.id),
     certification: normalizeCertification(session.certification),
+    initialAutoRun: normalizeInitialAutoRun(session.initialAutoRun),
+    recoveryAttempts: normalizeRecoveryAttempts(session.recoveryAttempts),
+    recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(session.recoveryDecisionEvaluations),
   };
 }
 
 function normalizeIntake(intake) {
   if (!intake) return null;
   const storedAnalysis = intake.analysis || {};
+  const reconnaissance = normalizeReconnaissance(intake.reconnaissance);
   const staleAnalysis = !!storedAnalysis.id
     && Number(storedAnalysis.schemaVersion || 1) < ANALYSIS_SCHEMA_VERSION
     && !TERMINAL_INTAKE_STATUSES.has(intake.status);
   const analysis = { ...emptyAnalysis(), ...storedAnalysis };
+  analysis.requirementIntelligence = normalizeRequirementIntelligence(storedAnalysis.requirementIntelligence, {
+    sourceEvidenceIds: (analysis.facts || []).map(fact => fact.id),
+    browserEvidenceIds: reconnaissance.browserEvidence.map(evidence => evidence.id),
+    conflictEvidenceIds: (analysis.conflicts || []).map(conflict => conflict.id),
+  });
   if (staleAnalysis) {
     analysis.status = 'stale';
     analysis.error = 'Source analysis is outdated. Analyze the retained files and conversation again.';
     analysis.gaps = [];
     analysis.proposedCases = [];
   }
-  analysis.proposedCases = Array.isArray(storedAnalysis.proposedCases)
-    && !staleAnalysis ? storedAnalysis.proposedCases.map(normalizeDraftCase)
-    : [];
-  return {
+  const normalizedProposed = normalizeCasesForAnalysis(
+    Array.isArray(storedAnalysis.proposedCases) && !staleAnalysis ? storedAnalysis.proposedCases : [],
+    analysis,
+    reconnaissance,
+  );
+  analysis.proposedCases = normalizedProposed.cases;
+  analysis.semanticCoverage = normalizeSemanticCoverage(staleAnalysis ? null : storedAnalysis.semanticCoverage, {
+    requirementIntelligence: analysis.requirementIntelligence,
+    cases: analysis.proposedCases,
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+    relationshipDiagnostics: normalizedProposed.diagnostics,
+  });
+  analysis.testDesignReview = normalizeStoredTestDesignReview(
+    staleAnalysis ? null : storedAnalysis.testDesignReview,
+    analysis,
+    analysis.proposedCases,
+    reconnaissance,
+  );
+  analysis.testStrategy = normalizeTestStrategy(staleAnalysis ? null : storedAnalysis.testStrategy, {
+    allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance),
+  });
+  const testStrategy = normalizeTestStrategy({
+    ...analysis.testStrategy,
+    ...(intake.testStrategy || {}),
+    recommendations: analysis.testStrategy.recommendations,
+  }, { allowedEvidenceIds: semanticEvidenceIds(analysis, reconnaissance) });
+  const normalized = {
     ...intake,
     status: staleAnalysis
       ? 'collecting_context'
@@ -215,8 +419,9 @@ function normalizeIntake(intake) {
     artifactIds: Array.isArray(intake.artifactIds) ? intake.artifactIds : [],
     conversation: Array.isArray(intake.conversation) ? intake.conversation : [],
     analysis,
+    testStrategy,
     proposedCases: !staleAnalysis && Array.isArray(intake.proposedCases)
-      ? intake.proposedCases.map(normalizeDraftCase)
+      ? normalizeCasesForAnalysis(intake.proposedCases, analysis, reconnaissance).cases
       : analysis.proposedCases,
     proposalRevision: Number(intake.proposalRevision) || 0,
     selectedCaseIds: staleAnalysis
@@ -228,18 +433,34 @@ function normalizeIntake(intake) {
     draftGapAnswers: staleAnalysis || !intake.draftGapAnswers || typeof intake.draftGapAnswers !== 'object'
       ? {}
       : clone(intake.draftGapAnswers),
-    reconnaissance: staleAnalysis
-      ? emptyReconnaissance()
-      : normalizeReconnaissance(intake.reconnaissance),
+    reconnaissance: staleAnalysis ? emptyReconnaissance() : reconnaissance,
     contracts: !staleAnalysis && Array.isArray(intake.contracts)
-      ? intake.contracts.map(normalizeDraftCase)
+      ? normalizeCasesForAnalysis(intake.contracts, analysis, reconnaissance).cases
       : [],
     preflight: staleAnalysis ? null : normalizePreflight(intake.preflight),
     certification: staleAnalysis ? null : normalizeCertification(intake.certification),
+    recoveryAttempts: normalizeRecoveryAttempts(intake.recoveryAttempts),
+    recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(intake.recoveryDecisionEvaluations),
+    processClock: intake.processClock && typeof intake.processClock === 'object'
+      ? {
+          startedAt: intake.processClock.startedAt || null,
+          elapsedMs: Math.max(0, Number(intake.processClock.elapsedMs) || 0),
+          segmentStartedAt: intake.processClock.segmentStartedAt || null,
+          stoppedAt: intake.processClock.stoppedAt || null,
+          running: intake.processClock.running === true,
+        }
+      : null,
     convertedSessionId: intake.convertedSessionId || null,
     supersededAt: intake.supersededAt || null,
     supersededReason: intake.supersededReason || null,
   };
+  normalized.candidateCases = staleAnalysis
+    ? []
+    : revalidateCandidateCoverage(projectCandidateCaseRecords(normalized, {
+        previousRecords: intake.candidateCases,
+        recordHistory: false,
+      }), analysis, reconnaissance);
+  return normalized;
 }
 
 function withoutTargetUrl(value) {
@@ -265,6 +486,7 @@ function defaultDocument(kind) {
 
 function normalizeDraftCase(input, index = 0) {
   const title = String(input.title || input.name || `Scenario ${index + 1}`).trim();
+  const coverage = normalizeCaseCoverage(input.coverage, { validateReferences: false }).coverage;
   return {
     id: safeId(input.id || title, `scenario_${index + 1}`),
     title,
@@ -273,6 +495,9 @@ function normalizeDraftCase(input, index = 0) {
     expectedResults: Array.isArray(input.expectedResults) ? input.expectedResults.map(String).filter(Boolean) : [],
     dependencies: Array.isArray(input.dependencies) ? input.dependencies.map(String).filter(Boolean) : [],
     priority: ['low', 'medium', 'high', 'critical'].includes(input.priority) ? input.priority : 'medium',
+    layer: ['UI', 'API', 'DATA_VALIDATION', 'PERFORMANCE'].includes(String(input.layer || '').toUpperCase())
+      ? String(input.layer).toUpperCase()
+      : 'UI',
     route: input.route || null,
     requirementEvidenceIds: Array.isArray(input.requirementEvidenceIds)
       ? input.requirementEvidenceIds.map(String).filter(Boolean)
@@ -291,11 +516,265 @@ function normalizeDraftCase(input, index = 0) {
         })),
     testDataRows: Array.isArray(input.testDataRows) ? clone(input.testDataRows) : [],
     stateEffects: Array.isArray(input.stateEffects) ? input.stateEffects.map(String).filter(Boolean) : [],
+    coverage,
     feasibility: ['ready', 'blocked', 'needs_context'].includes(input.feasibility)
       ? input.feasibility
       : 'needs_context',
     selected: input.selected !== false,
   };
+}
+
+function normalizeCandidateCaseRecord(input, index = 0) {
+  if (!input) return null;
+  const originalProposal = normalizeDraftCase(input.originalProposal || input.currentProposal || input, index);
+  const currentProposal = normalizeDraftCase(input.currentProposal || input.originalProposal || input, index);
+  return {
+    schemaVersion: CANDIDATE_CASE_STATE_VERSION,
+    id: String(input.id || originalProposal.id),
+    originalProposal,
+    currentProposal,
+    sourceRequirement: {
+      evidenceIds: Array.isArray(input.sourceRequirement?.evidenceIds)
+        ? input.sourceRequirement.evidenceIds.map(String).filter(Boolean)
+        : originalProposal.requirementEvidenceIds,
+    },
+    priority: currentProposal.priority,
+    status: String(input.status || 'proposed'),
+    selected: input.selected === true,
+    compilation: {
+      status: String(input.compilation?.status || 'not_started'),
+      planHash: input.compilation?.planHash || null,
+      attempts: Number(input.compilation?.attempts) || 0,
+      error: input.compilation?.error || null,
+      updatedAt: input.compilation?.updatedAt || null,
+    },
+    preflight: {
+      status: String(input.preflight?.status || 'not_started'),
+      result: input.preflight?.result ? clone(input.preflight.result) : null,
+      issue: input.preflight?.issue ? clone(input.preflight.issue) : null,
+      correction: input.preflight?.correction ? clone(input.preflight.correction) : null,
+      updatedAt: input.preflight?.updatedAt || null,
+    },
+    decision: input.decision ? clone(input.decision) : null,
+    finalScope: {
+      included: input.finalScope?.included === true,
+      reason: input.finalScope?.reason || 'not_ready',
+      updatedAt: input.finalScope?.updatedAt || null,
+    },
+    history: Array.isArray(input.history) ? clone(input.history) : [],
+    createdAt: input.createdAt || null,
+    updatedAt: input.updatedAt || null,
+  };
+}
+
+function normalizeCandidateCaseRecords(records) {
+  return (Array.isArray(records) ? records : [])
+    .map(normalizeCandidateCaseRecord)
+    .filter(Boolean);
+}
+
+function candidateRecordSignature(record) {
+  return JSON.stringify({
+    status: record.status,
+    selected: record.selected,
+    compilation: record.compilation.status,
+    preflight: record.preflight.status,
+    decision: record.decision?.type || null,
+    finalIncluded: record.finalScope.included,
+    finalReason: record.finalScope.reason,
+  });
+}
+
+function projectCandidateCaseRecords(intake, {
+  previousRecords = intake?.candidateCases,
+  recordHistory = false,
+  transitionAt = intake?.updatedAt || null,
+} = {}) {
+  const previous = normalizeCandidateCaseRecords(previousRecords);
+  const previousById = new Map(previous.map(record => [record.id, record]));
+  const currentById = new Map();
+  for (const collection of [
+    intake?.analysis?.proposedCases,
+    intake?.contracts,
+    intake?.proposedCases,
+  ]) {
+    for (const testCase of Array.isArray(collection) ? collection : []) {
+      const normalized = normalizeDraftCase(testCase);
+      currentById.set(normalized.id, normalized);
+    }
+  }
+  const ids = [...new Set([...previous.map(record => record.id), ...currentById.keys()])];
+  const selectedIds = new Set((intake?.selectedCaseIds || []).map(String));
+  const preflight = intake?.preflight || null;
+  const results = new Map((preflight?.caseResults || []).map(result => [String(result.caseId), result]));
+  const plans = new Map((preflight?.preparedPlans || []).map(plan => [String(plan.draftCaseId || plan.scenario), plan]));
+  const corrections = new Map((preflight?.selectorCorrections || []).map(item => [String(item.caseId), item]));
+  const issues = new Map();
+  for (const issue of preflight?.caseIssues || []) issues.set(String(issue.caseId), issue);
+  const at = transitionAt || new Date().toISOString();
+
+  return ids.map((id, index) => {
+    const prior = previousById.get(id) || null;
+    const currentProposal = currentById.get(id) || prior?.currentProposal || prior?.originalProposal;
+    if (!currentProposal) return null;
+    const originalProposal = prior?.originalProposal || currentProposal;
+    const selected = selectedIds.has(id);
+    const result = results.get(id) || null;
+    const plan = plans.get(id) || null;
+    const issue = issues.get(id) || null;
+    const correction = corrections.get(id) || null;
+    const decision = issue?.decision
+      ? {
+          type: String(issue.decision),
+          issueType: issue.type || null,
+          reason: issue.error || null,
+          decidedAt: issue.decidedAt || null,
+        }
+      : null;
+
+    let compilationStatus = 'not_started';
+    if (plan) compilationStatus = 'passed';
+    else if (result?.planHash) compilationStatus = 'passed';
+    else if (result?.status === 'failed') compilationStatus = 'failed';
+    else if (preflight && selected) compilationStatus = ['queued', 'preparing'].includes(preflight.status)
+      ? 'in_progress'
+      : 'pending';
+
+    let preflightStatus = 'not_started';
+    if (result?.status === 'passed') preflightStatus = 'passed';
+    else if (result?.status === 'failed') preflightStatus = 'failed';
+    else if (preflight?.currentCaseId === id) preflightStatus = 'running';
+    else if (preflight && selected) preflightStatus = 'pending';
+
+    const unresolvedIssue = issue && issue.status !== 'resolved';
+    const finalIncluded = selected && result?.status === 'passed' && !!plan && !unresolvedIssue;
+    let finalReason = 'not_ready';
+    if (decision?.type === 'exclude') finalReason = 'excluded';
+    else if (decision?.type === 'known_defect') finalReason = 'known_defect';
+    else if (!selected) finalReason = 'not_selected';
+    else if (unresolvedIssue) finalReason = issue.type || 'issue_review';
+    else if (finalIncluded) finalReason = 'preflight_passed';
+    else if (preflightStatus === 'failed') finalReason = 'preflight_failed';
+    else if (compilationStatus === 'failed') finalReason = 'compilation_failed';
+
+    let status = selected ? 'selected' : 'proposed';
+    if (compilationStatus === 'passed') status = 'compiled';
+    if (preflightStatus === 'running' || preflightStatus === 'pending') status = 'preflighting';
+    if (preflightStatus === 'passed') status = 'preflight_passed';
+    if (preflightStatus === 'failed') status = issue?.recoveryAuthority === 'automatic'
+      ? 'repair_pending'
+      : 'issue_review';
+    if (decision?.type === 'keep') status = 'kept';
+    if (decision?.type === 'known_defect') status = 'known_defect';
+    if (decision?.type === 'exclude') status = 'excluded';
+
+    const next = normalizeCandidateCaseRecord({
+      ...prior,
+      id,
+      originalProposal,
+      currentProposal,
+      sourceRequirement: {
+        evidenceIds: originalProposal.requirementEvidenceIds?.length
+          ? originalProposal.requirementEvidenceIds
+          : originalProposal.evidenceIds,
+      },
+      priority: currentProposal.priority,
+      status,
+      selected,
+      compilation: {
+        status: compilationStatus,
+        planHash: plan?.planHash || result?.planHash || null,
+        attempts: issue && !plan ? Number(issue.attempts) || 0 : 0,
+        error: compilationStatus === 'failed' ? issue?.error || result?.issue?.error || null : null,
+        updatedAt: compilationStatus === prior?.compilation?.status ? prior?.compilation?.updatedAt : at,
+      },
+      preflight: {
+        status: preflightStatus,
+        result,
+        issue,
+        correction,
+        updatedAt: preflightStatus === prior?.preflight?.status ? prior?.preflight?.updatedAt : at,
+      },
+      decision,
+      finalScope: {
+        included: finalIncluded,
+        reason: finalReason,
+        updatedAt: finalIncluded === prior?.finalScope?.included
+          && finalReason === prior?.finalScope?.reason ? prior?.finalScope?.updatedAt : at,
+      },
+      history: prior?.history || [],
+      createdAt: prior?.createdAt || intake?.createdAt || at,
+      updatedAt: at,
+    }, index);
+    if (!recordHistory) return next;
+
+    const history = [...(prior?.history || [])];
+    if (!prior) history.push({ status: 'proposed', at: next.createdAt });
+    if (!prior || candidateRecordSignature(prior) !== candidateRecordSignature(next)) {
+      if (next.status !== 'proposed' || prior) {
+        history.push({
+          status: next.status,
+          selected: next.selected,
+          compilation: next.compilation.status,
+          preflight: next.preflight.status,
+          decision: next.decision?.type || null,
+          finalIncluded: next.finalScope.included,
+          reason: next.finalScope.reason,
+          at,
+        });
+      }
+    }
+    return { ...next, history };
+  }).filter(Boolean);
+}
+
+function executionCaseId(result) {
+  return String(result?.draftCaseId || result?.testCaseId || result?.scenarioId || '');
+}
+
+export function projectCandidateCaseState(records, { run = null } = {}) {
+  const candidateCases = normalizeCandidateCaseRecords(records);
+  const finalRunnableCases = candidateCases
+    .filter(record => record.finalScope.included
+      && record.compilation.status === 'passed'
+      && record.preflight.status === 'passed')
+    .map(record => clone(record.currentProposal));
+  const candidateIds = new Set(candidateCases.map(record => record.id));
+  const executionResults = (Array.isArray(run?.results) ? run.results : [])
+    .filter(result => candidateIds.has(executionCaseId(result)));
+  const selectedForProcessing = candidateCases.filter(record =>
+    record.selected
+    || record.compilation.status !== 'not_started'
+    || record.preflight.status !== 'not_started'
+  );
+  return {
+    candidateCases: clone(candidateCases),
+    finalRunnableCases,
+    counts: {
+      proposed: candidateCases.length,
+      selected: selectedForProcessing.length,
+      compiled: candidateCases.filter(record => record.compilation.status === 'passed').length,
+      preflightPassed: candidateCases.filter(record => record.preflight.status === 'passed').length,
+      preflightFailed: candidateCases.filter(record => record.preflight.status === 'failed').length,
+      issues: candidateCases.filter(record => !!record.preflight.issue).length,
+      repairPending: candidateCases.filter(record => record.status === 'repair_pending'
+        || (record.preflight.issue?.status !== 'resolved'
+          && record.preflight.issue?.recoveryAuthority === 'automatic')).length,
+      repaired: candidateCases.filter(record => !!record.preflight.correction || record.preflight.result?.repaired === true).length,
+      knownDefect: candidateCases.filter(record => record.decision?.type === 'known_defect').length,
+      excluded: candidateCases.filter(record => record.decision?.type === 'exclude').length,
+      finalIncluded: candidateCases.filter(record => record.finalScope.included).length,
+      runnable: finalRunnableCases.length,
+      executed: executionResults.length,
+      passed: executionResults.filter(result => ['success', 'pass', 'passed', 'completed'].includes(String(result.status || '').toLowerCase())).length,
+      failed: executionResults.filter(result => ['failed', 'fail', 'error'].includes(String(result.status || '').toLowerCase())).length,
+    },
+  };
+}
+
+export function projectIntakeCandidateState(intake, options = {}) {
+  const candidateCases = projectCandidateCaseRecords(intake || {}, { recordHistory: false });
+  return projectCandidateCaseState(candidateCases, options);
 }
 
 export function cachedPlanIsUsable(cached, expectedHash = null) {
@@ -575,6 +1054,9 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     if (changes.preparationStatus) plan.preparationStatus = changes.preparationStatus;
     if (changes.name) plan.name = String(changes.name).trim();
     if (changes.certification !== undefined) plan.certification = clone(changes.certification);
+    if (changes.approvedExecutionScopeHash !== undefined) {
+      plan.approvedExecutionScopeHash = changes.approvedExecutionScopeHash || null;
+    }
     plan.updatedAt = now();
     writeDocument(appId, 'plans', plans);
     return withoutTargetUrl(plan);
@@ -619,9 +1101,16 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       draftCases: [],
       caseRevision: 0,
       pendingCaseInstruction: null,
+      testStrategy: emptyTestStrategy(),
+      reconnaissance: emptyReconnaissance(),
       caseChangeHistory: [],
+      candidateCases: [],
+      finalIncludedCaseIds: [],
+      recoveryAttempts: normalizeRecoveryAttempts(input.recoveryAttempts),
+      recoveryDecisionEvaluations: normalizeRecoveryDecisionEvaluations(input.recoveryDecisionEvaluations),
       planId: null,
       runIds: [],
+      initialAutoRun: null,
       promotedDraftCaseIds: [],
       createdAt,
       updatedAt: createdAt,
@@ -644,7 +1133,10 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       artifactIds: [],
       conversation: [],
       analysis: emptyAnalysis(),
+      testStrategy: emptyTestStrategy(),
+      reconnaissance: emptyReconnaissance(),
       proposedCases: [],
+      candidateCases: [],
       proposalRevision: 0,
       selectedCaseIds: [],
       caseChangeHistory: [],
@@ -655,6 +1147,9 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       contracts: [],
       preflight: null,
       certification: null,
+      recoveryAttempts: [],
+      recoveryDecisionEvaluations: [],
+      processClock: null,
       convertedSessionId: null,
       supersededAt: null,
       supersededReason: null,
@@ -699,6 +1194,10 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         throw new Error(`This Test Design intake is ${intake.status} and can no longer be changed.`);
       }
     }
+    const previous = normalizeIntake(intake);
+    const previousStatus = intake.status;
+    const analysisChanged = changes.analysis !== undefined
+      && (changes.analysis?.id || null) !== (intake.analysis?.id || null);
     if (changes.status !== undefined && !INTAKE_STATUSES.has(changes.status)) throw new Error('Invalid Test Design intake status.');
     if (changes.title !== undefined) intake.title = String(changes.title).trim().slice(0, 100);
     if (changes.goal !== undefined) intake.goal = String(changes.goal).trim().slice(0, 2000);
@@ -711,12 +1210,21 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       'status', 'artifactIds', 'conversation', 'expiresAt', 'analysis', 'proposedCases', 'proposalRevision',
       'selectedCaseIds', 'caseChangeHistory', 'pendingCaseInstruction', 'activeQuestionGapId',
       'draftGapAnswers',
+      'testStrategy',
       'reconnaissance', 'contracts', 'preflight', 'certification',
       'convertedSessionId', 'supersededAt', 'supersededReason',
     ]) {
       if (changes[key] !== undefined) intake[key] = clone(changes[key]);
     }
     intake.updatedAt = now();
+    if (changes.status !== undefined && changes.status !== previousStatus) {
+      intake.processClock = advanceTestDesignProcessClock(intake.processClock, previousStatus, changes.status, intake.updatedAt);
+    }
+    intake.candidateCases = projectCandidateCaseRecords(intake, {
+      previousRecords: analysisChanged ? [] : previous.candidateCases,
+      recordHistory: true,
+      transitionAt: intake.updatedAt,
+    });
     writeDocument(appId, 'intakes', intakes);
     return clone(normalizeIntake(intake));
   }
@@ -727,12 +1235,12 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       ? {
           id: input.id || crypto.randomUUID(),
           role,
-          text: String(input.text || '').slice(0, 4000),
+          text: String(input.text || ''),
           kind: input.kind || 'text',
           structured: input.structured ? clone(input.structured) : undefined,
           at: input.at || now(),
         }
-      : { id: crypto.randomUUID(), role, text: String(input).slice(0, 4000), kind: 'text', at: now() };
+      : { id: crypto.randomUUID(), role, text: String(input), kind: 'text', at: now() };
     return updateIntake(appId, intakeId, {
       conversation: [...intake.conversation, message].slice(-100),
     });
@@ -744,7 +1252,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const message = {
       id: crypto.randomUUID(),
       role: 'agent',
-      text: String(text || '').slice(0, 4000),
+      text: String(text || ''),
       kind: 'certification',
       structured: structured ? clone(structured) : undefined,
       at: now(),
@@ -794,7 +1302,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return true;
   }
 
-  function convertIntake(appId, intakeId, { preparedPlans = [] } = {}) {
+  function convertIntake(appId, intakeId, { preparedPlans = [], executionApproval = null } = {}) {
     const intake = getIntake(appId, intakeId);
     if (!intake) throw new Error('Test design intake not found.');
     if (intake.status === 'converted' && intake.convertedSessionId) {
@@ -819,6 +1327,11 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       ...(intake.featureTarget?.mode === 'existing'
         ? { featureId: intake.featureTarget.id }
         : { featureName: intake.featureTarget?.name || intake.title }),
+      recoveryAttempts: intake.recoveryAttempts,
+      recoveryDecisionEvaluations: intake.recoveryDecisionEvaluations,
+      testStrategy: intake.testStrategy,
+      reconnaissance: intake.reconnaissance,
+      sourceIntakeId: intakeId,
     };
     let session = null;
     const artifactSnapshot = readDocument(appId, 'artifacts');
@@ -843,13 +1356,19 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       }
       if (ownedArtifacts.length) writeDocument(appId, 'artifacts', artifacts);
       session = updateSession(appId, session.id, {
+        sourceIntakeId: intakeId,
         artifactIds: ownedArtifacts.map(artifact => artifact.id),
         conversation: intake.conversation,
         analysis: intake.analysis,
+        testStrategy: intake.testStrategy,
+        reconnaissance: intake.reconnaissance,
         analysisStatus: 'ready',
         draftCases: intake.proposedCases,
+        candidateCases: intake.candidateCases,
+        finalIncludedCaseIds: intake.proposedCases.map(testCase => testCase.id),
         caseRevision: intake.proposalRevision,
         certification: intake.certification,
+        ...(executionApproval ? { executionApproval } : {}),
       });
       const preparedByCaseId = new Map(preparedPlans.map(plan => [String(plan.draftCaseId || plan.scenario), plan]));
       const plan = createSessionPlan(appId, session.id, {
@@ -875,18 +1394,52 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
           preparationContextHash: prepared.preparationContextHash,
         };
       });
+      const approvedPlan = {
+        ...plan,
+        items: preparedItems,
+        status: 'ready',
+        preparationStatus: 'ready',
+        certification: intake.certification,
+      };
       const preparedPlan = updatePlan(appId, plan.id, {
         items: preparedItems,
         status: 'ready',
         preparationStatus: 'ready',
         certification: intake.certification,
+        approvedExecutionScopeHash: testDesignPlanScopeHash(approvedPlan),
       });
-      session = getSession(appId, session.id);
+      if (executionApproval) {
+        session = updateSession(appId, session.id, {
+          executionApproval: {
+            ...executionApproval,
+            planId: preparedPlan.id,
+            scopeHash: preparedPlan.approvedExecutionScopeHash,
+          },
+        });
+      }
       updateIntake(appId, intakeId, {
         status: 'converted',
         convertedSessionId: session.id,
         activeQuestionGapId: null,
       }, { allowTerminal: true });
+      const completedIntake = getIntake(appId, intakeId);
+      const processSummary = buildTestDesignProcessSummary(completedIntake);
+      const summaryMessageId = `process-summary:${intakeId}`;
+      const summaryMessage = {
+        id: summaryMessageId,
+        role: 'agent',
+        kind: 'process_summary',
+        text: processSummary.overview,
+        structured: { summary: processSummary },
+        at: processSummary.generatedAt,
+      };
+      const conversation = [...(session.conversation || []).filter(message => message.id !== summaryMessageId), summaryMessage];
+      session = updateSession(appId, session.id, {
+        processClock: completedIntake.processClock,
+        processSummary,
+        conversation,
+      });
+      session = getSession(appId, session.id);
       return { ...session, preparedPlan };
     } catch (error) {
       if (session) {
@@ -915,7 +1468,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       return { intake, selectedCases: [], converted: convertIntake(appId, intakeId) };
     }
     assertIntakeMutable(appId, intakeId);
-    if (!['reviewing_cases', 'validation_complete', 'preparing_plan', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
+    if (!['reviewing_cases', 'preparation_complete', 'validation_complete', 'preparing_plan', 'certification_blocked'].includes(intake.status) || intake.analysis?.status !== 'ready') {
       throw new Error('Review the latest proposed test cases before creating the Test Design.');
     }
     if (input.analysisId !== intake.analysis.id) throw new Error('These proposed cases are no longer current.');
@@ -945,16 +1498,16 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     if (approval.converted) return approval;
     const { intake, selectedCases } = approval;
     if (!intake.preflight
-      || intake.preflight.status !== 'passed'
+      || !['prepared', 'passed'].includes(intake.preflight.status)
       || intake.preflight.analysisId !== intake.analysis.id
       || intake.preflight.proposalRevision !== intake.proposalRevision) {
-      throw new Error('Every selected test case must pass the current sandbox preflight before certification.');
+      throw new Error('Every selected test case must have current validated browser steps before certification.');
     }
     const preflightCaseIds = new Set(intake.preflight.caseResults
-      .filter(result => result.status === 'passed')
+      .filter(result => ['prepared', 'passed'].includes(result.status))
       .map(result => String(result.caseId)));
     if (selectedCases.some(testCase => !preflightCaseIds.has(testCase.id))) {
-      throw new Error('One or more selected test cases have not passed sandbox preflight.');
+      throw new Error('One or more selected test cases do not have validated browser steps.');
     }
     const approvedAt = now();
     const certification = normalizeCertification({
@@ -962,7 +1515,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       status: 'queued',
       proposalRevision: intake.proposalRevision,
       cycle: 0,
-      maxCycles: 3,
+      maxCycles: RECOVERY_BUDGETS.certification.cycles,
       currentCaseId: null,
       completedCases: 0,
       totalCases: selectedCases.length,
@@ -1021,7 +1574,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       ? 'preflight_blocked'
       : ['queued', 'preparing', 'running', 'repairing'].includes(nextPreflight.status)
         ? 'preflighting'
-        : nextPreflight.status === 'passed' ? 'validation_complete' : 'waiting_for_confirmation';
+        : nextPreflight.status === 'prepared' ? 'preparation_complete'
+          : nextPreflight.status === 'passed' ? 'validation_complete' : 'waiting_for_confirmation';
     return updateIntake(appId, intakeId, {
       status,
       preflight: nextPreflight,
@@ -1102,6 +1656,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     for (const intake of intakes.intakes) {
       const certification = normalizeCertification(intake.certification);
       if (certification && ['queued', 'preparing', 'running', 'repairing', 'final_sweep'].includes(certification.status)) {
+        const previousStatus = intake.status;
         certification.status = 'interrupted';
         certification.activity = {
           phase: 'interrupted',
@@ -1112,11 +1667,13 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         intake.certification = certification;
         intake.status = 'certification_blocked';
         intake.updatedAt = now();
+        intake.processClock = advanceTestDesignProcessClock(intake.processClock, previousStatus, intake.status, intake.updatedAt);
         changed = true;
         continue;
       }
       const preflight = normalizePreflight(intake.preflight);
       if (preflight && ['queued', 'preparing', 'running', 'repairing'].includes(preflight.status)) {
+        const previousStatus = intake.status;
         preflight.status = 'blocked';
         preflight.blockedIssue = {
           type: 'environment_error',
@@ -1131,6 +1688,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
         intake.preflight = preflight;
         intake.status = 'preflight_blocked';
         intake.updatedAt = now();
+        intake.processClock = advanceTestDesignProcessClock(intake.processClock, previousStatus, intake.status, intake.updatedAt);
         changed = true;
       }
     }
@@ -1163,7 +1721,15 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
       proposedCases: selectedCases,
       selectedCaseIds: selectedCases.map(testCase => testCase.id),
     });
-    return convertIntake(appId, intakeId, { preparedPlans });
+    return convertIntake(appId, intakeId, {
+      preparedPlans,
+      executionApproval: {
+        id: crypto.randomUUID(),
+        status: 'approved',
+        proposalRevision: intake.proposalRevision,
+        approvedAt,
+      },
+    });
   }
 
   function listSessions(appId, status = null) {
@@ -1219,7 +1785,9 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     const allowed = [
       'status', 'analysisStatus', 'clarificationQuestions', 'analysis', 'draftCases', 'planId', 'runIds',
       'promotedDraftCaseIds', 'artifactIds', 'conversation', 'caseRevision', 'pendingCaseInstruction', 'caseChangeHistory',
-      'certification',
+      'candidateCases', 'finalIncludedCaseIds', 'certification', 'testStrategy', 'reconnaissance',
+      'initialAutoRun',
+      'processClock', 'processSummary', 'executionApproval', 'sourceIntakeId',
     ];
     for (const key of allowed) if (changes[key] !== undefined) session[key] = changes[key];
     if (contextChanged && changes.analysis === undefined) {
@@ -1402,12 +1970,222 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     return clone({ feature, testCases: promoted, session: updatedSession });
   }
 
+  function recoveryOwner(appId, ownerId) {
+    const intakes = readDocument(appId, 'intakes');
+    const intake = intakes.intakes.find(item => item.id === ownerId);
+    if (intake?.convertedSessionId) {
+      const sessions = readDocument(appId, 'sessions');
+      const session = sessions.sessions.find(item => item.id === intake.convertedSessionId);
+      if (session) return { kind: 'sessions', document: sessions, owner: session };
+    }
+    if (intake) return { kind: 'intakes', document: intakes, owner: intake };
+    const sessions = readDocument(appId, 'sessions');
+    const session = sessions.sessions.find(item => item.id === ownerId);
+    return session ? { kind: 'sessions', document: sessions, owner: session } : null;
+  }
+
+  function addRecoveryAttempt(appId, ownerId, input = {}) {
+    const resolved = recoveryOwner(appId, ownerId);
+    if (!resolved) throw new Error('Test Design recovery owner not found.');
+    const existing = normalizeRecoveryAttempts(resolved.owner.recoveryAttempts);
+    const attemptId = String(input.attemptId || crypto.randomUUID());
+    if (existing.some(attempt => attempt.attemptId === attemptId)) {
+      throw new Error('Recovery attempt ID already exists.');
+    }
+    const sequence = existing.reduce((maximum, attempt) => Math.max(maximum, attempt.sequence), 0) + 1;
+    const completedAt = input.completedAt || now();
+    const attempt = normalizeRecoveryAttempt({
+      ...input,
+      attemptId,
+      sequence,
+      startedAt: input.startedAt || completedAt,
+      completedAt,
+    });
+    resolved.owner.recoveryAttempts = [...existing, attempt];
+    resolved.owner.updatedAt = now();
+    writeDocument(appId, resolved.kind, resolved.document);
+    return clone(attempt);
+  }
+
+  function listRecoveryAttempts(appId, ownerId) {
+    const resolved = recoveryOwner(appId, ownerId);
+    return normalizeRecoveryAttempts(resolved?.owner?.recoveryAttempts);
+  }
+
+  function getRecoveryAttemptLedger(appId, ownerId) {
+    return projectRecoveryAttemptLedger(listRecoveryAttempts(appId, ownerId));
+  }
+
+  function addRecoveryDecisionEvaluation(appId, ownerId, input = {}) {
+    const resolved = recoveryOwner(appId, ownerId);
+    if (!resolved) throw new Error('Test Design recovery owner not found.');
+    const existing = normalizeRecoveryDecisionEvaluations(resolved.owner.recoveryDecisionEvaluations);
+    const evaluationId = String(input.evaluationId || crypto.randomUUID());
+    if (existing.some(evaluation => evaluation.evaluationId === evaluationId)) {
+      throw new Error('Recovery decision evaluation ID already exists.');
+    }
+    const sequence = existing.reduce((maximum, evaluation) => Math.max(maximum, evaluation.sequence), 0) + 1;
+    const evaluation = normalizeRecoveryDecisionEvaluation({
+      ...input,
+      evaluationId,
+      sequence,
+      evaluatedAt: input.evaluatedAt || now(),
+    });
+    resolved.owner.recoveryDecisionEvaluations = [...existing, evaluation];
+    resolved.owner.updatedAt = now();
+    writeDocument(appId, resolved.kind, resolved.document);
+    return clone(evaluation);
+  }
+
+  function listRecoveryDecisionEvaluations(appId, ownerId) {
+    const resolved = recoveryOwner(appId, ownerId);
+    return normalizeRecoveryDecisionEvaluations(resolved?.owner?.recoveryDecisionEvaluations);
+  }
+
+  function getRecoveryDecisionEvaluationProjection(appId, ownerId) {
+    return projectRecoveryDecisionEvaluations(listRecoveryDecisionEvaluations(appId, ownerId));
+  }
+
+  function getRecoveryObservability(appId, ownerId = null) {
+    if (ownerId) {
+      const resolved = recoveryOwner(appId, ownerId);
+      if (!resolved) return projectRecoveryObservability();
+      return projectRecoveryObservability({
+        attempts: resolved.owner.recoveryAttempts,
+        decisionEvaluations: resolved.owner.recoveryDecisionEvaluations,
+        telemetry: normalizePreflight(resolved.owner.preflight)?.recoveryTelemetry || [],
+      });
+    }
+
+    const intakes = readDocument(appId, 'intakes').intakes;
+    const sessions = readDocument(appId, 'sessions').sessions;
+    const sessionIds = new Set(sessions.map(session => session.id));
+    const recoveryOwners = [
+      ...sessions,
+      ...intakes.filter(intake => !intake.convertedSessionId || !sessionIds.has(intake.convertedSessionId)),
+    ];
+    return projectRecoveryObservability({
+      attempts: recoveryOwners.flatMap(owner => owner.recoveryAttempts || []),
+      decisionEvaluations: recoveryOwners.flatMap(owner => owner.recoveryDecisionEvaluations || []),
+      telemetry: [
+        ...intakes,
+        ...sessions,
+      ].flatMap(owner => normalizePreflight(owner.preflight)?.recoveryTelemetry || []),
+    });
+  }
+
   function recordRun(appId, input) {
     const runs = readDocument(appId, 'runs');
     const run = { id: input.id || crypto.randomUUID(), appId, ...input, createdAt: input.createdAt || now() };
     runs.runs.unshift(run);
     writeDocument(appId, 'runs', runs);
     return clone(run);
+  }
+
+  function createRun(appId, input) {
+    if (!input?.id) throw new Error('Execution record requires an ID.');
+    const runs = readDocument(appId, 'runs');
+    if (runs.runs.some(run => run.id === input.id)) throw new Error('Execution record already exists.');
+    const run = { appId, ...clone(input), createdAt: input.createdAt || now() };
+    runs.runs.unshift(run);
+    writeDocument(appId, 'runs', runs);
+    return clone(run);
+  }
+
+  function updateRun(appId, runId, changes = {}) {
+    const runs = readDocument(appId, 'runs');
+    const run = runs.runs.find(item => item.id === runId);
+    if (!run) throw new Error('Execution record not found.');
+    const immutable = new Set(['id', 'appId', 'planId', 'featureSessionId', 'executionMode', 'autoRunClaimId']);
+    for (const [key, value] of Object.entries(changes)) {
+      if (!immutable.has(key) && value !== undefined) run[key] = clone(value);
+    }
+    writeDocument(appId, 'runs', runs);
+    return clone(run);
+  }
+
+  function claimInitialAutoRun(appId, sessionId, input = {}) {
+    const sessions = readDocument(appId, 'sessions');
+    const session = sessions.sessions.find(item => item.id === sessionId);
+    if (!session) return { claimed: false, reason: 'session_not_found', claim: null };
+    if (session.initialAutoRun?.claimId) {
+      return { claimed: false, reason: 'already_claimed', claim: clone(session.initialAutoRun) };
+    }
+    const plan = getPlan(appId, input.planId);
+    if (!plan || session.planId !== plan.id || plan.featureSessionId !== session.id) {
+      return { claimed: false, reason: 'plan_state_unknown', claim: null };
+    }
+    const currentScopeHash = testDesignPlanScopeHash(plan);
+    if (!input.scopeHash
+      || input.scopeHash !== currentScopeHash
+      || input.scopeHash !== plan.approvedExecutionScopeHash) {
+      return { claimed: false, reason: 'stale_scope', claim: null };
+    }
+    const certification = normalizeCertification(session.certification);
+    const approval = session.executionApproval;
+    const newApprovalMatches = approval?.status === 'approved'
+      && approval.id === (input.approvalId || input.certificationId)
+      && approval.planId === input.planId
+      && Number(approval.proposalRevision) === Number(input.proposalRevision);
+    const legacyCertificationMatches = certification?.status === 'completed'
+      && certification.id === input.certificationId
+      && certification.proposalRevision === Number(input.proposalRevision);
+    if (!newApprovalMatches && !legacyCertificationMatches) {
+      return { claimed: false, reason: 'approval_required', claim: null };
+    }
+    const claim = normalizeInitialAutoRun({
+      ...input,
+      status: 'claimed',
+      claimedAt: now(),
+    });
+    session.initialAutoRun = claim;
+    session.updatedAt = now();
+    writeDocument(appId, 'sessions', sessions);
+    return { claimed: true, reason: null, claim: clone(claim) };
+  }
+
+  function updateInitialAutoRun(appId, sessionId, claimId, changes = {}) {
+    const sessions = readDocument(appId, 'sessions');
+    const session = sessions.sessions.find(item => item.id === sessionId);
+    if (!session?.initialAutoRun || session.initialAutoRun.claimId !== claimId) {
+      throw new Error('Initial automatic execution claim is stale.');
+    }
+    session.initialAutoRun = normalizeInitialAutoRun({ ...session.initialAutoRun, ...changes });
+    session.updatedAt = now();
+    writeDocument(appId, 'sessions', sessions);
+    return clone(session.initialAutoRun);
+  }
+
+  function interruptActiveAutoRuns(appId) {
+    const sessions = readDocument(appId, 'sessions');
+    const runs = readDocument(appId, 'runs');
+    const interruptedAt = now();
+    let changedSessions = false;
+    let changedRuns = false;
+    let interrupted = 0;
+    for (const session of sessions.sessions) {
+      const claim = normalizeInitialAutoRun(session.initialAutoRun);
+      if (!claim || !['claimed', 'launching', 'running'].includes(claim.status)) continue;
+      session.initialAutoRun = normalizeInitialAutoRun({
+        ...claim,
+        status: 'interrupted',
+        failedAt: interruptedAt,
+        error: 'Automatic execution was interrupted by a server restart. Run again explicitly after reviewing the plan.',
+      });
+      session.updatedAt = interruptedAt;
+      const run = runs.runs.find(item => item.id === claim.runId);
+      if (run && ['starting', 'running'].includes(String(run.status || '').toLowerCase())) {
+        run.status = 'interrupted';
+        run.completedAt = interruptedAt;
+        run.error = session.initialAutoRun.error;
+        changedRuns = true;
+      }
+      interrupted += 1;
+      changedSessions = true;
+    }
+    if (changedSessions) writeDocument(appId, 'sessions', sessions);
+    if (changedRuns) writeDocument(appId, 'runs', runs);
+    return interrupted;
   }
 
   function listRuns(appId, filters = {}) {
@@ -1469,6 +2247,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
   }
 
   return {
+    addRecoveryAttempt,
+    addRecoveryDecisionEvaluation,
     addIntakeMilestone,
     approveHealedSteps,
     approveIntake,
@@ -1478,6 +2258,7 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     appDir,
     beginIntakeCertification,
     createPlan,
+    createRun,
     createSessionPlan,
     deleteSession,
     createSession,
@@ -1487,13 +2268,20 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     getLibrary,
     getPlan,
     getRun,
+    getRecoveryAttemptLedger,
+    getRecoveryDecisionEvaluationProjection,
+    getRecoveryObservability,
     getSession,
     getIntake,
     getTestCase,
+    claimInitialAutoRun,
     finalizeIntakeCertification,
     interruptActiveCertifications,
+    interruptActiveAutoRuns,
     listArtifacts,
     listRuns,
+    listRecoveryAttempts,
+    listRecoveryDecisionEvaluations,
     listSessions,
     migrateApplication,
     promoteDraftCases,
@@ -1504,6 +2292,8 @@ export function createUiTestRepository({ root = process.cwd() } = {}) {
     setDraftCases,
     supersedeIntake,
     updatePlan,
+    updateRun,
+    updateInitialAutoRun,
     updateSession,
     updateIntake,
     updateIntakeCertification,

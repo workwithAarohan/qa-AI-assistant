@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import crypto from 'crypto';
+import { EventEmitter } from 'events';
 dotenv.config();
 
 import { think, planFeature, generateAllScenarioSteps, fixSteps, recordOutcome, recordHeal, recordFailure } from '../agent.js';
@@ -15,7 +16,7 @@ import { loadAllDocs } from '../context.js';
 import { captureBrowserContext } from '../browser-context.js';
 import { classifyFailure, DECISION_META } from '../failure-classifier.js';
 import { guardCheck, IDENTITY_ANCHOR } from '../guard.js';
-import { generate as llm, generateStream as llmStream } from '../llm.js';
+import { generate as llm, generateOllama as llmOllama, generateStream as llmStream } from '../llm.js';
 import { runScenario as runWithRunner } from '../runners/runner-orchestrator.js';
 import { decideConversation } from '../conversation-decision.js';
 import {
@@ -28,7 +29,7 @@ import {
 } from '../conversation-speaker.js';
 import { loadApps, getApp } from '../applications/registry.js';
 import { loadModulesForApp, parseScenariosFromDoc } from '../applications/module-catalog.js';
-import { createWorkspaceStore, pushHistory } from '../workspaces/workspace-store.js';
+import { createWorkspaceStore, pushHistory, resetHistory } from '../workspaces/workspace-store.js';
 import { sendWorkspaceState as emitWorkspaceState } from '../workspaces/workspace-service.js';
 import { createMainApp } from './create-main-app.js';
 import { createDataApp } from './create-data-app.js';
@@ -72,7 +73,13 @@ import { createPlanHandlers } from '../websocket-handlers/plan-handler.js';
 import { createUiTestRepository } from '../ui-testing/repository.js';
 import { createFeatureSessionService } from '../ui-testing/feature-session-service.js';
 import { createIntakeCertificationService } from '../ui-testing/certification-service.js';
+import {
+  projectTestDesignActivity,
+  projectTestDesignActivityEvent,
+} from '../ui-testing/test-design-activity.js';
+import { createTestDesignCommentaryService } from '../ui-testing/test-design-commentary.js';
 import { createIntakePreflightService } from '../ui-testing/preflight-service.js';
+import { createPostApprovalAutoRunService } from '../ui-testing/post-approval-auto-run.js';
 import { createBrowserReconnaissanceService } from '../ui-testing/browser-reconnaissance.js';
 import { createTestEnvironmentAdapterRegistry } from '../applications/test-environment-adapters.js';
 import { createExecutionLeaseManager } from '../execution/execution-lease.js';
@@ -95,6 +102,7 @@ const ROOT = path.join(__dirname, '../..');
 const uiTestRepository = createUiTestRepository({ root: ROOT });
 const executionLeases = createExecutionLeaseManager();
 const testEnvironmentAdapters = createTestEnvironmentAdapterRegistry();
+const testDesignCommentaryService = createTestDesignCommentaryService({ generate: llm });
 const reconnaissanceService = createBrowserReconnaissanceService({
   adapterRegistry: testEnvironmentAdapters,
   getApplication: appId => getApp(appId),
@@ -103,15 +111,15 @@ const reconnaissanceService = createBrowserReconnaissanceService({
 async function prepareIntakePlans({ appId, intake, selectedCases, context, runtime = {} }) {
   const targetApp = getApp(appId);
   const featureId = intake.featureTarget?.id || slugify(intake.featureTarget?.name || intake.title);
-  const preparedPlans = [];
-  for (let index = 0; index < selectedCases.length; index++) {
+  const preparedPlans = new Array(selectedCases.length);
+  const domByRoute = new Map();
+  let nextIndex = 0;
+  let completedCount = 0;
+  const concurrency = Math.min(3, selectedCases.length);
+
+  async function prepareCase(index) {
     const testCase = selectedCases[index];
-    runtime.onProgress?.({
-      index,
-      total: selectedCases.length,
-      testCase,
-      status: 'preparing',
-    });
+    runtime.onProgress?.({ index, total: selectedCases.length, completedCount, testCase, status: 'preparing' });
     const definitionHash = crypto.createHash('sha256').update(JSON.stringify(testCase)).digest('hex');
     const scenario = {
       id: testCase.id,
@@ -126,21 +134,54 @@ async function prepareIntakePlans({ appId, intake, selectedCases, context, runti
       sessionDraft: true,
       definitionHash,
     };
+    const targetRoute = testCase.route || null;
+    const resolvedRoute = targetRoute || resolveScenarioUrl(context, targetApp.baseUrl);
+    const routeSnapshot = (intake.reconnaissance?.routes || []).find(route => {
+      if (!route.ok || !route.domSnapshot) return false;
+      if (!resolvedRoute) return false;
+      try {
+        return new URL(route.requestedUrl).pathname === new URL(resolvedRoute, targetApp.baseUrl).pathname;
+      } catch {
+        return route.requestedUrl === resolvedRoute;
+      }
+    })?.domSnapshot || null;
+    let browserContext = routeSnapshot ? routeSnapshot.slice(0, 50000) : null;
+    if (!browserContext) {
+      const routeKey = resolvedRoute || targetApp.baseUrl;
+      if (!domByRoute.has(routeKey)) {
+        domByRoute.set(routeKey, captureBrowserContext(routeKey).catch(() => ''));
+      }
+      browserContext = (await domByRoute.get(routeKey)).slice(0, 50000);
+    }
     const prepared = await getPlan(scenario, targetApp, runtime.ws || null, {
       allowMemorySave: false,
       definitionHash,
       docContext: context,
       strictGrounding: true,
-      targetUrl: testCase.route || null,
+      targetUrl: targetRoute,
+      browserContext,
+      validationFeedback: runtime.validationFeedback || '',
     });
-    preparedPlans.push({ ...prepared, draftCaseId: testCase.id });
+    preparedPlans[index] = { ...prepared, draftCaseId: testCase.id };
+    completedCount += 1;
     runtime.onProgress?.({
       index,
       total: selectedCases.length,
+      completedCount,
       testCase,
       status: 'ready',
     });
   }
+
+  async function worker() {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= selectedCases.length) return;
+      await prepareCase(index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
   return preparedPlans;
 }
 
@@ -219,8 +260,11 @@ async function repairIntakePlan({
   return {
     plan: groundedPlan,
     diff: computeDiff(plan.steps || [], groundedPlan.steps || []),
+    llmUsed: true,
   };
 }
+
+const automaticExecutionChannels = new Map();
 
 const certificationService = createIntakeCertificationService({
   repository: uiTestRepository,
@@ -230,6 +274,8 @@ const certificationService = createIntakeCertificationService({
   getApplication: appId => getApp(appId),
   classifyFailure,
   onEvent: event => broadcastCertificationEvent(event),
+  onCompleted: ({ appId, session, plan }) => startApprovedDesignRun(appId, session, plan),
+  onCompletedError: ({ appId, session, plan, error }) => reportPostApprovalAutoRunFailure(appId, session, plan, error),
   executePlan: executeIntakePlan,
   repairPlan: repairIntakePlan,
 });
@@ -248,10 +294,14 @@ const preflightService = createIntakePreflightService({
 
 const featureSessionService = createFeatureSessionService({
   repository: uiTestRepository,
+  generate: llmOllama,
+  reviewGenerate: llmOllama,
   generateStream: llmStream,
   certificationService,
   reconnaissanceService,
   preflightService,
+  getApplication: appId => getApp(appId),
+  onIntakeApproved: ({ appId, session, plan }) => startApprovedDesignRun(appId, session, plan),
   onActivity: ({ appId, intakeId, ...data }) => broadcastCertificationEvent({
     appId,
     intakeId,
@@ -276,6 +326,7 @@ async function launchChromium(options) {
 for (const configuredApp of loadApps()) {
   uiTestRepository.migrateApplication(configuredApp, loadAllDocs(configuredApp.docsDir), findSimilarPlan);
   uiTestRepository.interruptActiveCertifications(configuredApp.id);
+  uiTestRepository.interruptActiveAutoRuns(configuredApp.id);
 }
 
 // ── Per-connection state ──────────────────────────────────────────────────────
@@ -283,6 +334,7 @@ const workspaceStore = createWorkspaceStore();
 const { getState, getWorkspace, getActiveContext } = workspaceStore;
 
 function sendWorkspaceState(ws, st, app = getCurrentApp(st)) {
+  hydrateWorkspaceExecution(app.id, getWorkspace(st, app.id));
   emitWorkspaceState(send, ws, st, app, getWorkspace);
 }
 
@@ -342,6 +394,70 @@ const app = createMainApp({ root: ROOT, uiTestRepository, featureSessionService,
 const server = createServer(app);
 const wss = new WebSocketServer({ server });
 
+function applicationClients(appId) {
+  return [...wss.clients].filter(client => {
+    try {
+      return getActiveContext(getState(client)).app.id === appId;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function persistedRunState(run) {
+  if (!run) return null;
+  return {
+    id: run.id,
+    appId: run.appId,
+    planId: run.planId || null,
+    planName: run.planName || 'UI test plan',
+    status: run.status,
+    completed: Number(run.summary?.total) || (run.results || []).length,
+    total: Number(run.summary?.total) || (run.planSnapshot?.items || []).length,
+    startedAt: run.startedAt || run.createdAt || null,
+    completedAt: run.completedAt || null,
+    durationMs: Number(run.durationMs) || 0,
+    summary: run.summary || null,
+    executionMode: run.executionMode || 'user_explicit',
+  };
+}
+
+function persistedRunReport(run) {
+  if (!run) return null;
+  return {
+    type: 'plan',
+    status: run.status,
+    runId: run.id,
+    uiPlanId: run.planId || null,
+    startedAt: run.startedAt || run.createdAt || null,
+    completedAt: run.completedAt || null,
+    durationMs: Number(run.durationMs) || 0,
+    healCount: Number(run.healingSummary?.total) || 0,
+    summary: run.summary || null,
+    scenarios: run.results || [],
+  };
+}
+
+function hydrateWorkspaceExecution(appId, workspace) {
+  const runs = uiTestRepository.listRuns(appId, { limit: 25 });
+  const active = runs.find(run => ['starting', 'running'].includes(String(run.status || '').toLowerCase()));
+  if (active) {
+    workspace.activeRun = persistedRunState(active);
+    return;
+  }
+  if (workspace.activeRun && ['starting', 'running'].includes(String(workspace.activeRun.status || '').toLowerCase())) {
+    const persisted = runs.find(run => run.id === workspace.activeRun.id);
+    if (persisted) workspace.activeRun = persistedRunState(persisted);
+  }
+  const latest = runs[0];
+  if (latest && !['starting', 'running'].includes(String(latest.status || '').toLowerCase())) {
+    workspace.lastRun = persistedRunReport(latest);
+    if (!workspace.activeRun || workspace.activeRun.id === latest.id) {
+      workspace.activeRun = persistedRunState(latest);
+    }
+  }
+}
+
 function designIntakeActivityLabel(data = {}) {
   const total = Number(data.totalCases) || 0;
   const completed = Number(data.completedCases) || 0;
@@ -353,6 +469,9 @@ function designIntakeActivityLabel(data = {}) {
     inspecting_application: 'Inspecting the application',
     checking_requirements: 'Checking requirement gaps',
     generating_cases: 'Generating test cases',
+    reviewing_test_design: 'Reviewing proposed test coverage',
+    test_design_review_completed: 'Test design review completed',
+    test_design_review_unavailable: 'Test design review unavailable',
     preparing: progress('Preparing test', 'Compiling browser steps'),
     preparing_preflight: progress('Preparing test', 'Compiling browser steps'),
     prepared: 'Browser steps prepared',
@@ -367,7 +486,126 @@ function designIntakeActivityLabel(data = {}) {
     converting: 'Creating Test Design',
     completed: 'Test Design ready',
     preflight_passed: 'Test cases ready for approval',
-  }[data.phase] || data.message || 'Thinking';
+  }[data.phase] || data.message || 'Updating Test Design';
+}
+
+function testDesignSessionContext(appId, sessionId, runOverride = null) {
+  const session = uiTestRepository.getSession(appId, sessionId);
+  if (!session) return null;
+  const plan = session.planId ? uiTestRepository.getPlan(appId, session.planId) : null;
+  const runId = session.planId
+    ? runOverride?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null
+    : null;
+  const candidateRun = runOverride || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  const run = candidateRun?.planId === session.planId ? candidateRun : null;
+  return { session, plan, run };
+}
+
+function testDesignIntakePayload(appId, intake, event = null) {
+  if (!intake) return intake;
+  return {
+    ...intake,
+    activityTimeline: event
+      ? projectTestDesignActivityEvent({ intake, event })
+      : projectTestDesignActivity({ intake }),
+  };
+}
+
+function sendDesignIntakeState(client, appId, intake, extra = {}) {
+  if (!intake) return;
+  send(client, 'design_intake_state', {
+    ...testDesignIntakePayload(appId, intake),
+    artifacts: uiTestRepository.listArtifacts(appId, intake.id),
+    ...extra,
+  });
+}
+
+function testDesignSessionPayload(appId, session, { plan = null, run = null } = {}) {
+  if (!session) return session;
+  const resolvedPlan = plan || (session.planId ? uiTestRepository.getPlan(appId, session.planId) : null);
+  const runId = session.planId
+    ? run?.id || session.initialAutoRun?.runId || session.runIds?.at(-1) || null
+    : null;
+  const candidateRun = run || (runId ? uiTestRepository.getRun(appId, runId) : null);
+  const resolvedRun = candidateRun?.planId === session.planId ? candidateRun : null;
+  return {
+    ...session,
+    activityTimeline: projectTestDesignActivity({ session, plan: resolvedPlan, run: resolvedRun }),
+  };
+}
+
+function sendFeatureSessionState(client, appId, session) {
+  if (!session) return;
+  send(client, 'feature_session_state', {
+    ...testDesignSessionPayload(appId, session),
+    artifacts: uiTestRepository.listArtifacts(appId, session.id),
+  });
+}
+
+function emitTestDesignActivity(clients, timeline) {
+  if (!timeline?.entity?.id) return;
+  for (const client of clients) send(client, 'test_design_activity', timeline);
+}
+
+async function publishSemanticTestDesignCommentary(appId, intakeId, event, recipients) {
+  const intake = uiTestRepository.getIntake(appId, intakeId);
+  const commentary = await testDesignCommentaryService.describe({ intake, event });
+  if (!commentary) return;
+  const enrichedEvent = {
+    ...event,
+    semanticMoment: commentary.semanticMoment,
+    commentary: {
+      kind: commentary.semanticMoment,
+      message: commentary.message,
+      evidence: commentary.evidence,
+      llmUsed: commentary.llmUsed,
+      surfaceInChat: commentary.surfaceInChat,
+    },
+  };
+  const latest = uiTestRepository.getIntake(appId, intakeId);
+  if (!latest) return;
+  emitTestDesignActivity(recipients, projectTestDesignActivityEvent({ intake: latest, event: enrichedEvent }));
+  if (!commentary.surfaceInChat) return;
+  const messageId = [
+    'test-design-commentary',
+    intakeId,
+    commentary.semanticMoment,
+    event.caseId || 'intake',
+    event.recoveryDecision || event.phase || 'event',
+  ].join(':');
+  recipients.forEach(client => send(client, 'chat_reply', {
+    text: commentary.message,
+    intent: 'INTAKE_ACTIVITY',
+    designIntakeId: intakeId,
+    messageId,
+    technicalDetails: commentary.evidence?.packet
+      ? JSON.stringify(commentary.evidence.packet, null, 2)
+      : null,
+  }));
+}
+
+function sendDesignIntakeActivity(client, appId, intakeId, event) {
+  const intake = uiTestRepository.getIntake(appId, intakeId);
+  const label = designIntakeActivityLabel(event);
+  send(client, 'design_intake_activity', {
+    intakeId,
+    ...event,
+    label,
+    persistent: event.persistent === true,
+  });
+  if (intake) emitTestDesignActivity(
+    [client],
+    projectTestDesignActivityEvent({ intake, event: { ...event, label } }),
+  );
+}
+
+function broadcastSessionActivity(appId, sessionId, run = null) {
+  const context = testDesignSessionContext(appId, sessionId, run);
+  if (!context) return;
+  emitTestDesignActivity(
+    applicationClients(appId),
+    projectTestDesignActivity(context),
+  );
 }
 
 function createAssistantStream(ws, metadata = {}) {
@@ -399,17 +637,11 @@ function createAssistantStream(ws, metadata = {}) {
 }
 
 function broadcastCertificationEvent({ appId, intakeId, type, data }) {
-  const recipients = [...wss.clients].filter(client => {
-    try {
-      return getActiveContext(getState(client)).app.id === appId;
-    } catch {
-      return false;
-    }
-  });
+  const recipients = applicationClients(appId);
   const intake = uiTestRepository.getIntake(appId, intakeId);
   if (!intake) return;
   const withArtifacts = {
-    ...intake,
+    ...testDesignIntakePayload(appId, intake),
     artifacts: uiTestRepository.listArtifacts(appId, intake.id),
   };
   if (type === 'activity') {
@@ -420,6 +652,18 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
       label,
       persistent: data.persistent === true,
     }));
+    emitTestDesignActivity(
+      recipients,
+      projectTestDesignActivityEvent({ intake, event: { ...data, label } }),
+    );
+    if (!data.suppressSemanticCommentary) {
+      void publishSemanticTestDesignCommentary(
+        appId,
+        intakeId,
+        { ...data, label },
+        recipients,
+      ).catch(error => console.warn(`[test-design-commentary] ${error.message}`));
+    }
     return;
   }
   if (type === 'result' && data.status === 'completed' && data.session) {
@@ -430,12 +674,12 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
         ...withArtifacts,
         convertedPlan,
         convertedSession: {
-          ...session,
+          ...testDesignSessionPayload(appId, session, { plan: convertedPlan }),
           artifacts: uiTestRepository.listArtifacts(appId, session.id),
         },
       });
       send(client, 'feature_session_state', {
-        ...session,
+        ...testDesignSessionPayload(appId, session, { plan: convertedPlan }),
         artifacts: uiTestRepository.listArtifacts(appId, session.id),
         preparedPlan: convertedPlan,
         openStage: 'plan',
@@ -448,6 +692,8 @@ function broadcastCertificationEvent({ appId, intakeId, type, data }) {
         planId: convertedPlan?.id || null,
       });
     });
+    const projectedSession = testDesignSessionPayload(appId, session, { plan: convertedPlan });
+    emitTestDesignActivity(recipients, projectedSession.activityTimeline);
     return;
   }
   recipients.forEach(client => {
@@ -638,7 +884,8 @@ async function getPlan(scenario, app, ws = null, options = {}) {
   const scenarioBaseUrl = options.targetUrl || resolveScenarioUrl(docCtx, app.baseUrl);
 
   if (ws) send(ws, 'log', { text: 'Capturing live browser DOM...', level: 'info' });
-  const browserCtx = await captureBrowserContext(scenarioBaseUrl).catch(() => '');
+  const browserCtx = options.browserContext
+    || await captureBrowserContext(scenarioBaseUrl).catch(() => '');
 
   const deterministicPlan = buildReadOnlyGroundedPlan({
     scenario,
@@ -674,7 +921,7 @@ async function getPlan(scenario, app, ws = null, options = {}) {
   if (ws) send(ws, 'log', { text: 'Asking LLM to generate test steps...', level: 'info' });
 
   let plan = null;
-  let validationFeedback = '';
+  let validationFeedback = options.validationFeedback || '';
   for (let attempt = 0; attempt < 2; attempt++) {
     let batch;
     try {
@@ -778,6 +1025,15 @@ function uiPlanToExecutionPlan(plan) {
   };
 }
 
+function recordRuntimeRecoveryAttempt(appId, ownerId, attempt) {
+  if (!ownerId) return null;
+  try {
+    return uiTestRepository.addRecoveryAttempt(appId, ownerId, attempt);
+  } catch {
+    return null;
+  }
+}
+
 // ── Execute one scenario ──────────────────────────────────────────────────────
 async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'default', options = {}) {
   const allowMemorySave = options.allowMemorySave !== false && !scenario?.temporary;
@@ -826,37 +1082,94 @@ async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'de
     const choice = await waitForHealAnswer(ws);
 
     if (/yes|heal|fix/i.test(choice) && DECISION_META[clf.decision].canHeal) {
+      const recoveryAttemptId = crypto.randomUUID();
+      const recoveryStartedAt = new Date().toISOString();
+      const observedUrl = liveUrl || baseUrl;
       phase(ws, '── Auto-healing ──');
       log(ws, 'Sending live DOM to LLM...', 'info');
-      const healCtx  = buildHealCtx(finalPlan, result, failedSR, liveDom);
-      const fixedRaw = await fixSteps(finalPlan, result.error, '', healCtx);
-      const fixedPlan = splicePlan(finalPlan, fixedRaw, fi);
-      validatePlan(fixedPlan);
-      const fixedU = injectUrl(fixedPlan, baseUrl);
-      const diff = computeDiff(finalPlan.steps, fixedU.steps);
-      send(ws, 'heal_diff', diff);
-      send(ws, 'execution_plan', { ...fixedU, scenarioId: scenario.id });
-      phase(ws, '── Retrying healed plan ──');
-      liveDom = null; liveUrl = null;
-      result = await runSteps(fixedU.steps, {
-        browser, baseUrl,
-        onStep: (i,s,st) => send(ws,'step',{index:i,step:s,status:st}),
-        onLog:  (t,l) => log(ws,t,l),
-        onFail: async (page) => { try { liveUrl=page.url(); liveDom=await captureLiveDom(page); } catch {} },
-      });
-      healCount++;
-      if (result.status === 'success') {
-        log(ws, 'Heal succeeded ✓', 'success');
-        if (allowMemorySave && !scenario.testCaseId) saveToMemory(appId, fixedPlan);
-        healMeta = { failedStep: failedSR?.step??null, failedIndex: fi, fixedStep: fixedPlan.steps[fi]??null, healedSteps: fixedU.steps, diff, classification: clf, error: failedSR?.error || initialError || null };
-        // Record heal outcome in learning memory
-        if (failedSR?.step?.selector && fixedPlan.steps[fi]?.selector) {
-          recordHeal(appId, failedSR.step.selector, fixedPlan.steps[fi].selector, scenario.module);
+      let fixedPlan = null;
+      let diff = null;
+      try {
+        const healCtx  = buildHealCtx(finalPlan, result, failedSR, liveDom);
+        const fixedRaw = await fixSteps(finalPlan, result.error, '', healCtx);
+        fixedPlan = splicePlan(finalPlan, fixedRaw, fi);
+        validatePlan(fixedPlan);
+        const fixedU = injectUrl(fixedPlan, baseUrl);
+        diff = computeDiff(finalPlan.steps, fixedU.steps);
+        send(ws, 'heal_diff', diff);
+        send(ws, 'execution_plan', { ...fixedU, scenarioId: scenario.id });
+        phase(ws, '── Retrying healed plan ──');
+        liveDom = null; liveUrl = null;
+        result = await runSteps(fixedU.steps, {
+          browser, baseUrl,
+          onStep: (i,s,st) => send(ws,'step',{index:i,step:s,status:st}),
+          onLog:  (t,l) => log(ws,t,l),
+          onFail: async (page) => { try { liveUrl=page.url(); liveDom=await captureLiveDom(page); } catch {} },
+        });
+        healCount++;
+        if (result.status === 'success') {
+          log(ws, 'Heal succeeded ✓', 'success');
+          if (allowMemorySave && !scenario.testCaseId) saveToMemory(appId, fixedPlan);
+          healMeta = { failedStep: failedSR?.step??null, failedIndex: fi, fixedStep: fixedPlan.steps[fi]??null, healedSteps: fixedU.steps, diff, classification: clf, error: failedSR?.error || initialError || null };
+          // Record heal outcome in learning memory
+          if (failedSR?.step?.selector && fixedPlan.steps[fi]?.selector) {
+            recordHeal(appId, failedSR.step.selector, fixedPlan.steps[fi].selector, scenario.module);
+          }
+        } else {
+          log(ws, 'Heal also failed.', 'error');
+          send(ws, 'heal_failed', { error: result.error, classification: clf });
         }
-      } else {
-        log(ws, 'Heal also failed.', 'error');
-        send(ws, 'heal_failed', { error: result.error, classification: clf });
+      } catch (error) {
+        recordRuntimeRecoveryAttempt(appId, options.recoveryOwnerId, {
+          attemptId: recoveryAttemptId,
+          caseId: scenario.testCaseId || scenario.draftCaseId || scenario.id,
+          stepId: failedSR?.step?.id || (fi >= 0 ? String(fi) : null),
+          phase: 'runtime',
+          mechanism: 'runtime_heal',
+          startedAt: recoveryStartedAt,
+          observation: {
+            error: failedSR?.error || initialError || null,
+            failedStep: failedSR?.step || null,
+            failedIndex: fi,
+            url: observedUrl,
+          },
+          classification: clf,
+          decision: clf.decision,
+          action: {
+            type: 'runtime_heal',
+            originalStep: failedSR?.step || null,
+            repairedStep: fixedPlan?.steps?.[fi] || null,
+            diff,
+          },
+          result: { status: 'failed', error: error.message },
+          evidence: { liveUrl: liveUrl || observedUrl },
+        });
+        throw error;
       }
+      recordRuntimeRecoveryAttempt(appId, options.recoveryOwnerId, {
+        attemptId: recoveryAttemptId,
+        caseId: scenario.testCaseId || scenario.draftCaseId || scenario.id,
+        stepId: failedSR?.step?.id || (fi >= 0 ? String(fi) : null),
+        phase: 'runtime',
+        mechanism: 'runtime_heal',
+        startedAt: recoveryStartedAt,
+        observation: {
+          error: failedSR?.error || initialError || null,
+          failedStep: failedSR?.step || null,
+          failedIndex: fi,
+          url: observedUrl,
+        },
+        classification: clf,
+        decision: clf.decision,
+        action: {
+          type: 'runtime_heal',
+          originalStep: failedSR?.step || null,
+          repairedStep: fixedPlan?.steps?.[fi] || null,
+          diff,
+        },
+        result: { status: result.status === 'success' ? 'success' : 'failed', error: result.error || null },
+        evidence: { liveUrl: liveUrl || observedUrl },
+      });
     } else {
       log(ws, 'Stopped by user.', 'warn');
     }
@@ -871,6 +1184,345 @@ async function executeScenario(ws, plan, scenario, baseUrl, browser, appId = 'de
   }
 
   return { result, healCount, healMeta };
+}
+
+function applicationExecutionIsActive(appId) {
+  if (executionLeases.isBusy(appId)) return true;
+  if (uiTestRepository.listRuns(appId, { limit: 100 })
+    .some(run => ['starting', 'running'].includes(String(run.status || '').toLowerCase()))) return true;
+  return applicationClients(appId).some(client => {
+    try {
+      const activeRun = getActiveContext(getState(client)).workspace.activeRun;
+      return ['starting', 'running'].includes(String(activeRun?.status || '').toLowerCase());
+    } catch {
+      return false;
+    }
+  });
+}
+
+function createAutomaticExecutionChannel(appId) {
+  const channel = new EventEmitter();
+  channel.readyState = 1;
+  channel.send = raw => {
+    for (const client of applicationClients(appId)) {
+      if (client.readyState === 1) client.send(raw);
+    }
+  };
+  return channel;
+}
+
+function persistedScenarioResults(allResults) {
+  return allResults.map(item => {
+    const failedStepResult = (item.result?.results || item.result?.steps || [])
+      .find(step => step.status === 'failed' || step.status === 'fail') || null;
+    const classification = item.result?._classification || item.healMeta?.classification || null;
+    const error = failedStepResult?.error || item.result?.error || item.healMeta?.error || null;
+    const failedStep = failedStepResult?.step || item.healMeta?.failedStep || null;
+    return {
+      testCaseId: item.scenario?.testCaseId || null,
+      draftCaseId: item.scenario?.draftCaseId || null,
+      scenarioId: item.scenario?.id,
+      scenarioName: item.scenario?.name || item.scenario?.id || 'Scenario',
+      featureId: item.scenario?.module || null,
+      featureName: item.scenario?.module || null,
+      layer: item.layer || 'UI',
+      status: item.result?.status,
+      healCount: item.healCount || 0,
+      error,
+      failure: failedStep || error ? {
+        stepIndex: failedStepResult?.index ?? item.healMeta?.failedIndex ?? null,
+        step: failedStep,
+        error,
+        classification,
+        confidence: classification?.confidence || null,
+      } : null,
+      healing: item.healMeta ? {
+        failedStep: item.healMeta.failedStep || null,
+        failedIndex: item.healMeta.failedIndex ?? null,
+        fixedStep: item.healMeta.fixedStep || null,
+        diff: item.healMeta.diff || null,
+        classification: item.healMeta.classification || null,
+        error: item.healMeta.error || null,
+      } : null,
+    };
+  });
+}
+
+async function launchApprovedTestDesignExecution({ appId, session, plan, runId, executionMode }) {
+  if (executionLeases.isBusy(appId)) throw new Error('Another execution already owns this application.');
+  const release = await executionLeases.acquire(appId, `auto-run:${runId}`);
+  const ws = createAutomaticExecutionChannel(appId);
+  automaticExecutionChannels.set(appId, ws);
+  const targetApp = getApp(appId);
+  const executionPlan = uiPlanToExecutionPlan(plan);
+  const startedAt = new Date().toISOString();
+  const activeRun = {
+    id: runId,
+    appId,
+    planId: plan.id,
+    planName: plan.name || executionPlan.feature,
+    status: 'running',
+    completed: 0,
+    total: plan.items.length,
+    startedAt,
+    executionMode,
+  };
+
+  try {
+    for (const client of applicationClients(appId)) {
+      const workspace = getActiveContext(getState(client)).workspace;
+      workspace.activeRun = { ...activeRun };
+      send(client, 'agent_state', 'running');
+      send(client, 'ui_run_state', workspace.activeRun);
+    }
+    broadcastSessionActivity(appId, session.id, activeRun);
+    send(ws, 'execution_start', {
+      module: executionPlan.feature,
+      scenario: 'layer-plan',
+      app: targetApp.name,
+      runId,
+      executionMode,
+    });
+    phase(ws, `── Plan: ${executionPlan.feature} ──`);
+    executionPlan.layers.forEach(layer => planProgress(ws, { layer: layer.type, status: 'pending' }));
+
+    const allResults = [];
+    let totalHealed = 0;
+    let completed = 0;
+    for (const layer of executionPlan.layers) {
+      planProgress(ws, { layer: layer.type, status: 'running' });
+      phase(ws, `── Layer: ${layer.type} (${layer.runner}) ──`);
+      let layerFailed = false;
+      let layerHealed = false;
+      for (const scenario of layer.scenarios || []) {
+        const scenarioWithRunner = { ...scenario, runner: layer.runner };
+        const item = plan.items.find(candidate =>
+          String(candidate.draftCaseId || candidate.testCaseId || candidate.scenarioId)
+            === String(scenarioWithRunner.draftCaseId || scenarioWithRunner.testCaseId || scenarioWithRunner.id)
+        );
+        send(ws, 'scenario_start', scenarioWithRunner);
+        planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: 'running' });
+        let browser = null;
+        try {
+          if (!item?.steps?.length) throw new Error(`Approved steps are missing for "${scenarioWithRunner.name}".`);
+          const preparedPlan = {
+            module: scenarioWithRunner.module,
+            scenario: scenarioWithRunner.id,
+            name: scenarioWithRunner.name,
+            definitionHash: item.definitionHash || null,
+            groundingVersion: item.groundingVersion || null,
+            preparationContextHash: item.preparationContextHash || null,
+            steps: item.steps,
+          };
+          browser = await launchChromium({ headless: true });
+          const { result, healCount, healMeta } = await executeScenario(
+            ws,
+            preparedPlan,
+            scenarioWithRunner,
+            targetApp.baseUrl,
+            browser,
+            appId,
+            { allowMemorySave: false, recoveryOwnerId: session.id },
+          );
+          allResults.push({ scenario: scenarioWithRunner, result, healCount, healMeta, layer: layer.type });
+          totalHealed += healCount;
+          if (result.status === 'failed' || result.status === 'fail') layerFailed = true;
+          if (healCount > 0) layerHealed = true;
+          planProgress(ws, {
+            layer: layer.type,
+            scenario: scenarioWithRunner,
+            status: healCount > 0 ? 'healed' : (result.status === 'success' ? 'passed' : result.status),
+          });
+        } catch (error) {
+          log(ws, `${scenarioWithRunner.name}: ${error.message}`, 'error');
+          allResults.push({
+            scenario: scenarioWithRunner,
+            result: { status: 'failed', results: [], error: error.message },
+            healCount: 0,
+            healMeta: null,
+            layer: layer.type,
+          });
+          layerFailed = true;
+          planProgress(ws, { layer: layer.type, scenario: scenarioWithRunner, status: 'failed' });
+        } finally {
+          if (browser) await browser.close();
+        }
+        completed += 1;
+        for (const client of applicationClients(appId)) {
+          const workspace = getActiveContext(getState(client)).workspace;
+          workspace.activeRun = { ...activeRun, completed };
+          send(client, 'ui_run_state', workspace.activeRun);
+        }
+        broadcastSessionActivity(appId, session.id, { ...activeRun, completed });
+      }
+      planProgress(ws, { layer: layer.type, status: layerFailed ? 'failed' : layerHealed ? 'healed' : 'passed' });
+    }
+
+    const passed = allResults.filter(item => ['success', 'pass', 'passed'].includes(item.result?.status)).length;
+    const failed = allResults.filter(item => ['failed', 'fail', 'error'].includes(item.result?.status)).length;
+    const skipped = allResults.filter(item => ['skipped', 'skip'].includes(item.result?.status)).length;
+    const completedAt = new Date().toISOString();
+    const durationMs = Math.max(0, new Date(completedAt).getTime() - new Date(startedAt).getTime());
+    const summary = {
+      total: allResults.length,
+      passed: Math.max(0, passed - totalHealed),
+      failed,
+      skipped,
+      healed: totalHealed,
+    };
+    const status = failed === 0 ? 'success' : 'failed';
+    const report = {
+      type: 'plan',
+      status,
+      runId,
+      uiPlanId: plan.id,
+      startedAt,
+      completedAt,
+      durationMs,
+      healCount: totalHealed,
+      scenarios: allResults,
+      summary,
+      executionMode,
+    };
+    send(ws, 'report', report);
+    for (const client of applicationClients(appId)) {
+      const workspace = getActiveContext(getState(client)).workspace;
+      workspace.lastRun = report;
+      workspace.activeRun = {
+        ...activeRun,
+        status,
+        completed,
+        completedAt,
+        durationMs,
+        summary,
+      };
+      send(client, 'ui_run_state', workspace.activeRun);
+      send(client, 'agent_state', 'idle');
+      send(client, 'modules', loadModulesForApp(targetApp));
+    }
+    broadcastSessionActivity(appId, session.id, {
+      ...activeRun,
+      status,
+      completed,
+      completedAt,
+      durationMs,
+      summary,
+    });
+    return {
+      status,
+      targetUrl: targetApp.baseUrl,
+      summary,
+      results: persistedScenarioResults(allResults),
+      startedAt,
+      completedAt,
+      durationMs,
+      healingSummary: { total: totalHealed, reviewRequired: totalHealed > 0 },
+    };
+  } finally {
+    automaticExecutionChannels.delete(appId);
+    release();
+  }
+}
+
+function broadcastPostApprovalAutoRunResult(appId, sessionId, planId, result) {
+  const session = uiTestRepository.getSession(appId, sessionId);
+  const plan = uiTestRepository.getPlan(appId, planId);
+  const run = result?.run || (session?.initialAutoRun?.runId
+    ? uiTestRepository.getRun(appId, session.initialAutoRun.runId)
+    : null);
+  for (const client of applicationClients(appId)) {
+    const workspace = getActiveContext(getState(client)).workspace;
+    if (run) {
+      workspace.activeRun = persistedRunState(run);
+      if (!['starting', 'running'].includes(String(run.status || '').toLowerCase())) {
+        workspace.lastRun = persistedRunReport(run);
+      }
+      send(client, 'ui_run_state', workspace.activeRun);
+    }
+    if (session) {
+      send(client, 'feature_session_state', {
+        ...testDesignSessionPayload(appId, session, { plan, run }),
+        artifacts: uiTestRepository.listArtifacts(appId, session.id),
+        preparedPlan: plan,
+        run,
+        openStage: run ? 'run' : 'plan',
+      });
+    }
+    if (plan) send(client, 'ui_plan_state', { plan, executionPlan: uiPlanToExecutionPlan(plan) });
+    if (['launch_failed', 'handoff_failed'].includes(result?.reason)) {
+      send(client, 'ui_testing_error', {
+        message: `The Test Design was created, but its automatic run could not start: ${result.error || 'The execution service did not respond.'}`,
+        area: 'execution',
+      });
+      send(client, 'agent_state', 'idle');
+    }
+  }
+  if (session) broadcastSessionActivity(appId, session.id, run);
+}
+
+const postApprovalAutoRunService = createPostApprovalAutoRunService({
+  repository: uiTestRepository,
+  launchExecution: launchApprovedTestDesignExecution,
+  isExecutionActive: applicationExecutionIsActive,
+  onStarted: ({ appId, sessionId, planId }) => {
+    broadcastPostApprovalAutoRunResult(appId, sessionId, planId, null);
+  },
+});
+
+async function startApprovedDesignRun(appId, session, plan) {
+  const result = await postApprovalAutoRunService.start({
+    appId,
+    sessionId: session.id,
+    planId: plan.id,
+    approvalId: session.executionApproval?.id || null,
+    certificationId: session.certification?.id || null,
+  });
+  if (!result.started && !['already_claimed', 'launch_failed'].includes(result.reason)) {
+    const blockerMessage = result.readModel?.blockers?.[0]?.message;
+    const explanation = result.reason === 'execution_active'
+      ? 'Another test run is still using this application, so these approved tests will wait. Once that run finishes, retry the automatic run from Run.'
+      : blockerMessage
+        ? `The Test Design is ready, but I did not start its run because ${blockerMessage} Resolve that item before running the approved tests.`
+        : result.reason === 'stale_scope'
+          ? 'The approved test steps changed during the final check, so I stopped before running a different version. Review the Test Design and approve the current steps again.'
+          : `The Test Design is ready, but its automatic run did not start (${String(result.reason || 'readiness check did not pass').replaceAll('_', ' ')}). Review the plan before running it.`;
+    const approvalId = session.executionApproval?.id || session.certification?.id || 'unknown';
+    const messageId = `auto-run:${approvalId}:blocked`;
+    if (!uiTestRepository.getSession(appId, session.id)?.conversation?.some(message => message.id === messageId)) {
+      uiTestRepository.addConversation(appId, session.id, 'agent', {
+        id: messageId,
+        kind: 'process_milestone',
+        text: explanation,
+        structured: {
+          phase: 'auto_run_blocked',
+          reason: result.reason || 'unknown',
+          blocker: result.readModel?.blockers?.[0] || null,
+        },
+      });
+    }
+  }
+  broadcastPostApprovalAutoRunResult(appId, session.id, plan.id, result);
+  return result;
+}
+
+function reportPostApprovalAutoRunFailure(appId, session, plan, error) {
+  const latest = uiTestRepository.getSession(appId, session.id);
+  const certificationId = session.certification?.id || 'unknown';
+  const messageId = `auto-run:${certificationId}:handoff-failed`;
+  const message = `The Test Design was created, but I could not hand it to the automatic runner: ${error?.message || 'the execution service failed unexpectedly'}. No application run started. Review the plan, then start it from Run.`;
+  if (!latest?.conversation?.some(item => item.id === messageId)) {
+    uiTestRepository.addConversation(appId, session.id, 'agent', {
+      id: messageId,
+      kind: 'process_milestone',
+      text: message,
+      structured: { phase: 'auto_run_handoff_failed', error: error?.message || null },
+    });
+  }
+  broadcastPostApprovalAutoRunResult(appId, session.id, plan.id, {
+    started: false,
+    reason: 'handoff_failed',
+    error: error?.message || 'Automatic execution handoff failed.',
+  });
 }
 
 // ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -890,6 +1542,10 @@ wss.on('connection', ws => {
     let { type, data } = msg;
     const rootState = getState(ws);
     let { app: currentApp, workspace: st } = getActiveContext(rootState);
+
+    if (type === 'heal_answer') {
+      automaticExecutionChannels.get(currentApp.id)?.emit('message', raw);
+    }
 
     if (type === 'assistant_message') {
       const text = String(data?.text || '').trim();
@@ -937,10 +1593,7 @@ wss.on('connection', ws => {
             'unrelated_question',
           );
           if (superseded) {
-            send(ws, 'design_intake_state', {
-              ...superseded,
-              artifacts: uiTestRepository.listArtifacts(currentApp.id, superseded.id),
-            });
+            sendDesignIntakeState(ws, currentApp.id, superseded);
           }
         }
         type = 'chat';
@@ -1044,7 +1697,7 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const session = await featureSessionService.analyze(currentApp.id, data?.sessionId);
-        send(ws, 'feature_session_state', { ...session, artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id) });
+        sendFeatureSessionState(ws, currentApp.id, session);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_analysis' });
       } finally {
@@ -1058,10 +1711,9 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const currentIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: currentIntake?.status === 'reviewing_cases' ? 'refining_cases' : 'analyzing',
-          label: currentIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Thinking',
+          label: currentIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Understanding requirements',
           message: currentIntake?.status === 'reviewing_cases'
             ? 'Applying the requested test-case change.'
             : 'Reading the supplied context and checking requirement gaps.',
@@ -1087,7 +1739,7 @@ wss.on('connection', ws => {
           text: response.reply,
           messageId: intake.conversation?.at(-1)?.id || null,
         });
-        send(ws, 'design_intake_state', intake);
+        sendDesignIntakeState(ws, currentApp.id, intake);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'INTAKE',
@@ -1110,18 +1762,14 @@ wss.on('connection', ws => {
     if (type === 'analyze_design_intake') {
       try {
         send(ws, 'agent_state', 'thinking');
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: 'reading_files',
           label: 'Reading uploaded files',
           message: 'Reading uploaded files',
           persistent: false,
         });
         const intake = await featureSessionService.analyzeIntake(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
       } finally {
@@ -1133,18 +1781,14 @@ wss.on('connection', ws => {
     if (type === 'resolve_design_intake_gap') {
       try {
         send(ws, 'agent_state', 'thinking');
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: 'checking_requirements',
           label: 'Checking requirement gaps',
           message: 'Applying the answer and checking whether more requirement decisions are needed.',
           persistent: false,
         });
         const intake = await featureSessionService.resolveIntakeGap(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_gap' });
       } finally {
@@ -1156,10 +1800,7 @@ wss.on('connection', ws => {
     if (type === 'update_design_intake_gap_drafts') {
       try {
         const intake = featureSessionService.updateIntakeGapDrafts(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', {
           message: error.message,
@@ -1170,11 +1811,22 @@ wss.on('connection', ws => {
       return;
     }
 
+    if (type === 'update_design_intake_strategy') {
+      try {
+        const intake = data?.generateCases
+          ? await featureSessionService.generateIntakeCases(currentApp.id, data?.intakeId, data || {})
+          : featureSessionService.updateIntakeTestStrategy(currentApp.id, data?.intakeId, data || {});
+        sendDesignIntakeState(ws, currentApp.id, intake);
+      } catch (error) {
+        send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_strategy' });
+      }
+      return;
+    }
+
     if (type === 'submit_design_intake_gap_answers') {
       try {
         send(ws, 'agent_state', 'thinking');
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           phase: 'checking_requirements',
           label: 'Checking requirement answers',
           message: 'Validating the requirement decisions before generating test cases.',
@@ -1185,10 +1837,7 @@ wss.on('connection', ws => {
           data?.intakeId,
           data || {},
         );
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', {
           message: error.message,
@@ -1204,10 +1853,7 @@ wss.on('connection', ws => {
     if (type === 'update_design_intake_cases') {
       try {
         const intake = featureSessionService.updateIntakeCases(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_cases' });
       }
@@ -1220,10 +1866,7 @@ wss.on('connection', ws => {
           throw new Error('Wait for the active application execution to finish before starting sandbox validation.');
         }
         const intake = featureSessionService.confirmIntakeCases(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_confirmation' });
       }
@@ -1233,10 +1876,7 @@ wss.on('connection', ws => {
     if (type === 'undo_design_intake_change') {
       try {
         const response = featureSessionService.undoIntakeChange(currentApp.id, data?.intakeId, data?.changeId);
-        send(ws, 'design_intake_state', {
-          ...response.intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, response.intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, response.intake);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'INTAKE',
@@ -1256,34 +1896,32 @@ wss.on('connection', ws => {
           throw new Error('Wait for the active application execution to finish before starting certification.');
         }
         send(ws, 'agent_state', 'thinking');
-        const intake = await featureSessionService.approveIntake(currentApp.id, data?.intakeId, data || {}, {
+        const approvedSession = await featureSessionService.approveIntake(currentApp.id, data?.intakeId, data || {}, {
           ws,
           onProgress: progress => {
             const preparingIntake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
-            send(ws, 'design_intake_state', {
-              ...preparingIntake,
-              artifacts: uiTestRepository.listArtifacts(currentApp.id, preparingIntake.id),
-              preparationProgress: progress,
-            });
+            sendDesignIntakeState(ws, currentApp.id, preparingIntake, { preparationProgress: progress });
           },
         });
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-          ...(intake.convertedSession ? {
-            convertedSession: {
-              ...intake.convertedSession,
-              artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.convertedSession.id),
-            },
-          } : {}),
-        });
+        const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
+        const session = uiTestRepository.getSession(currentApp.id, approvedSession.id);
+        const plan = session?.planId ? uiTestRepository.getPlan(currentApp.id, session.planId) : null;
+        const run = session?.initialAutoRun?.runId
+          ? uiTestRepository.getRun(currentApp.id, session.initialAutoRun.runId)
+          : null;
+        sendDesignIntakeState(ws, currentApp.id, intake, session ? {
+          convertedSession: {
+            ...testDesignSessionPayload(currentApp.id, session, { plan, run }),
+            artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id),
+            preparedPlan: plan,
+            ...(run ? { run } : {}),
+          },
+          convertedPlan: plan,
+        } : {});
       } catch (error) {
         const intake = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
         if (intake) {
-          send(ws, 'design_intake_state', {
-            ...intake,
-            artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-          });
+          sendDesignIntakeState(ws, currentApp.id, intake);
         }
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_approval' });
       } finally {
@@ -1296,10 +1934,7 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const intake = await featureSessionService.recheckIntakeEnvironment(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_environment' });
       } finally {
@@ -1311,10 +1946,7 @@ wss.on('connection', ws => {
     if (type === 'retry_design_intake_preflight') {
       try {
         const intake = featureSessionService.retryIntakePreflight(currentApp.id, data?.intakeId);
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_preflight' });
       }
@@ -1325,8 +1957,7 @@ wss.on('connection', ws => {
       try {
         const current = uiTestRepository.getIntake(currentApp.id, data?.intakeId);
         const testCase = current?.proposedCases?.find(candidate => candidate.id === data?.caseId);
-        send(ws, 'design_intake_activity', {
-          intakeId: data?.intakeId,
+        sendDesignIntakeActivity(ws, currentApp.id, data?.intakeId, {
           preflightId: data?.preflightId,
           caseId: data?.caseId,
           phase: 'retrying_preflight_case',
@@ -1339,10 +1970,7 @@ wss.on('connection', ws => {
           data?.intakeId,
           data || {},
         );
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', {
           message: error.message,
@@ -1356,10 +1984,7 @@ wss.on('connection', ws => {
     if (type === 'resolve_design_intake_defect') {
       try {
         const intake = featureSessionService.resolveIntakeDefect(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_defect' });
       }
@@ -1369,10 +1994,7 @@ wss.on('connection', ws => {
     if (type === 'review_design_intake_repair') {
       try {
         const intake = certificationService.reviewRepair(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
       }
@@ -1382,10 +2004,7 @@ wss.on('connection', ws => {
     if (type === 'resume_design_intake_certification') {
       try {
         const intake = certificationService.resume(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
       }
@@ -1395,10 +2014,7 @@ wss.on('connection', ws => {
     if (type === 'retry_design_intake_case') {
       try {
         const intake = certificationService.retry(currentApp.id, data?.intakeId, data || {});
-        send(ws, 'design_intake_state', {
-          ...intake,
-          artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-        });
+        sendDesignIntakeState(ws, currentApp.id, intake);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake_certification' });
       }
@@ -1413,10 +2029,7 @@ wss.on('connection', ws => {
           data?.reason || 'context_changed',
         );
         if (intake) {
-          send(ws, 'design_intake_state', {
-            ...intake,
-            artifacts: uiTestRepository.listArtifacts(currentApp.id, intake.id),
-          });
+          sendDesignIntakeState(ws, currentApp.id, intake);
         }
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'design_intake' });
@@ -1427,7 +2040,7 @@ wss.on('connection', ws => {
     if (type === 'approve_feature_session_cases') {
       try {
         const response = featureSessionService.approveProposedCases(currentApp.id, data?.sessionId, data || {});
-        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        sendFeatureSessionState(ws, currentApp.id, response.session);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'SESSION',
@@ -1444,7 +2057,7 @@ wss.on('connection', ws => {
       try {
         send(ws, 'agent_state', 'thinking');
         const session = await featureSessionService.resolveGap(currentApp.id, data?.sessionId, data || {});
-        send(ws, 'feature_session_state', { ...session, artifacts: uiTestRepository.listArtifacts(currentApp.id, session.id) });
+        sendFeatureSessionState(ws, currentApp.id, session);
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_analysis' });
       } finally {
@@ -1485,7 +2098,7 @@ wss.on('connection', ws => {
           };
         }
         assistantStream.end({ text: response.reply, messageId: replyMessageId });
-        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        sendFeatureSessionState(ws, currentApp.id, response.session);
         send(ws, 'chat_reply', {
           text: response.reply,
           intent: 'SESSION',
@@ -1508,7 +2121,7 @@ wss.on('connection', ws => {
     if (type === 'undo_feature_session_change') {
       try {
         const response = featureSessionService.undoCaseChange(currentApp.id, data?.sessionId, data?.changeId);
-        send(ws, 'feature_session_state', { ...response.session, artifacts: uiTestRepository.listArtifacts(currentApp.id, response.session.id) });
+        sendFeatureSessionState(ws, currentApp.id, response.session);
         send(ws, 'feature_session_case_change', { sessionId: response.session.id, ...response.change });
         send(ws, 'chat_reply', {
           text: response.reply,
@@ -1520,6 +2133,13 @@ wss.on('connection', ws => {
       } catch (error) {
         send(ws, 'ui_testing_error', { message: error.message, area: 'session_case_change' });
       }
+      return;
+    }
+
+    if (type === 'reset_assistant_conversation') {
+      resetHistory(st);
+      send(ws, 'conversation_history', []);
+      sendWorkspaceState(ws, rootState, currentApp);
       return;
     }
 
@@ -1760,6 +2380,7 @@ Return ONLY valid JSON:
     // ── Run a full layer plan (from planFeature) ──────────────────────────────
     if (type === 'run_plan') {
       let { plan } = data;
+      let recoveryOwnerId = null;
       const { layerIndex } = data; // layerIndex = null means run all layers
       const runApp = st.currentApp;
       if (executionLeases.isBusy(runApp.id)) {
@@ -1782,6 +2403,7 @@ Return ONLY valid JSON:
           });
           return;
         }
+        recoveryOwnerId = storedPlan.featureSessionId || null;
         plan = uiPlanToExecutionPlan(storedPlan);
       }
       const layers = layerIndex != null ? [plan.layers[layerIndex]] : plan.layers;
@@ -1856,7 +2478,10 @@ Return ONLY valid JSON:
                 st.temporaryScenarioPlans[scenarioKeyId(layer.type, scenarioWithRunner)] = p;
               }
               browser = await launchChromium({ headless: false });
-              const { result, healCount, healMeta } = await executeScenario(ws, p, scenarioWithRunner, runApp.baseUrl, browser, runApp.id, { allowMemorySave });
+              const { result, healCount, healMeta } = await executeScenario(ws, p, scenarioWithRunner, runApp.baseUrl, browser, runApp.id, {
+                allowMemorySave,
+                recoveryOwnerId,
+              });
               allResults.push({ scenario: scenarioWithRunner, result, healCount, healMeta, layer: layer.type });
               totalHealed += healCount;
               if (result.status === 'failed') layerFailed = true;
@@ -1991,7 +2616,7 @@ Return ONLY valid JSON:
           const session = uiTestRepository.getSession(runApp.id, storedPlan.featureSessionId);
           uiTestRepository.updateSession(runApp.id, session.id, { runIds: [...new Set([...(session.runIds || []), runRecord.id])] });
           const refreshedSession = uiTestRepository.getSession(runApp.id, session.id);
-          send(ws, 'feature_session_state', { ...refreshedSession, artifacts: uiTestRepository.listArtifacts(runApp.id, session.id) });
+          sendFeatureSessionState(ws, runApp.id, refreshedSession);
         }
         if (!storedPlan?.featureSessionId) send(ws, 'ui_library_state', uiTestRepository.getLibrary(runApp.id));
         send(ws, 'ui_plan_state', { plan: uiTestRepository.getPlan(runApp.id, plan.uiPlanId), executionPlan: plan });

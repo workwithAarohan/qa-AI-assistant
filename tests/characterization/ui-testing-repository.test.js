@@ -7,10 +7,12 @@ import { createUiTestRepository } from '../../scripts/ui-testing/repository.js';
 import { ingestArtifact, MAX_SESSION_FILES, MAX_UPLOAD_BYTES, sanitizeUploadName, validateUpload } from '../../scripts/ui-testing/artifact-service.js';
 import { validatePlan } from '../../scripts/validator.js';
 import { createFeatureSessionService } from '../../scripts/ui-testing/feature-session-service.js';
+import { createPostApprovalAutoRunService } from '../../scripts/ui-testing/post-approval-auto-run.js';
 import { buildSourceAnalysis, parseCsv, summarizeArtifact } from '../../scripts/ui-testing/artifact-analysis.js';
 import { applyCaseOperation, applyCaseUndo, createCaseModificationService } from '../../scripts/ui-testing/case-modification-service.js';
 import { resolveApplicationUrl } from '../../shared/app-url.js';
 import { canonicalUiAction, normalizeGeneratedUiAction } from '../../shared/ui-actions.js';
+import { buildTestDesignProcessSummary } from '../../scripts/ui-testing/test-design-process-summary.js';
 import {
   STEP_GROUNDING_VERSION,
   buildReadOnlyGroundedPlan,
@@ -164,6 +166,11 @@ test('provisional design intake stays out of the session list until final approv
     featureName: 'Team invitations',
   });
   repository.addIntakeConversation('testapp', intake.id, 'user', 'Test successful team invitations.');
+  repository.addIntakeConversation('testapp', intake.id, 'agent', {
+    text: 'The prepared invitation flow was checked against the application and the pending member outcome was observed.',
+    kind: 'certification',
+    at: new Date().toISOString(),
+  });
   assert.equal(repository.listSessions('testapp').length, 0);
   assert.throws(() => repository.convertIntake('testapp', intake.id), /Finalize and approve/);
 
@@ -184,15 +191,87 @@ test('provisional design intake stays out of the session list until final approv
   const duplicate = repository.approveIntake('testapp', intake.id, approval);
   assert.equal(repository.listSessions('testapp').length, 1);
   assert.equal(session.title, 'Team invitations');
-  assert.equal(session.conversation.length, 1);
+  assert.equal(session.conversation.length, 3);
   assert.equal(session.draftCases.length, 1);
   assert.equal(session.preparedPlan.preparationStatus, 'ready');
+  assert.equal(session.executionApproval.status, 'approved');
+  assert.equal(session.executionApproval.planId, session.preparedPlan.id);
+  assert.ok(session.conversation.some(message => message.kind === 'process_summary'));
+  assert.match(session.processSummary.overview, /1 approved case/);
+  assert.equal(session.processSummary.updates[0].text, 'The prepared invitation flow was checked against the application and the pending member outcome was observed.');
   assert.equal(duplicate.id, session.id);
   assert.equal(repository.getIntake('testapp', intake.id).status, 'converted');
   assert.equal(repository.getIntake('testapp', intake.id).convertedSessionId, session.id);
 });
 
-test('intake approval prepares every selected case before creating a run-ready design', async t => {
+test('process summary retains functional-defect reproduction steps and full process updates', () => {
+  const summary = buildTestDesignProcessSummary({
+    status: 'converted',
+    artifactIds: ['source-1'],
+    selectedCaseIds: ['case-1'],
+    proposedCases: [{ id: 'case-1', title: 'Invite a teammate' }],
+    conversation: [{ role: 'agent', at: '2026-10-20T10:00:00.000Z', text: 'Detailed update retained in full.' }],
+    certification: {
+      status: 'completed',
+      preparedPlans: [{ draftCaseId: 'case-1', steps: [
+        { action: 'fill', selector: '#invite-email', value: 'member@example.com' },
+        { action: 'click', selector: '#send-invite-btn' },
+      ] }],
+      caseResults: [{
+        caseId: 'case-1',
+        status: 'failed',
+        classification: { type: 'functional', decision: 'BUG_REPORT' },
+        error: 'The success message did not appear after submission.',
+        failedStep: { action: 'expect', selector: '#invite-success', expected: 'visible' },
+      }],
+    },
+    processClock: { elapsedMs: 65_000, running: false },
+  }, { generatedAt: '2026-10-20T10:02:00.000Z' });
+  assert.equal(summary.activeElapsedMs, 65_000);
+  assert.equal(summary.updates[0].text, 'Detailed update retained in full.');
+  assert.equal(summary.issues[0].functionalDefect, true);
+  assert.deepEqual(summary.issues[0].reproductionSteps, [
+    'fill #invite-email with member@example.com',
+    'click #send-invite-btn',
+  ]);
+});
+
+test('intake stores an active-time clock and freezes it at approval statuses', t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  const working = repository.updateIntake('testapp', intake.id, { status: 'analyzing' });
+  assert.equal(working.processClock.running, true);
+  assert.ok(working.processClock.startedAt);
+  const waiting = repository.updateIntake('testapp', intake.id, { status: 'awaiting_answers' });
+  assert.equal(waiting.processClock.running, false);
+  assert.equal(waiting.processClock.segmentStartedAt, null);
+  assert.equal(repository.getIntake('testapp', intake.id).processClock.elapsedMs, waiting.processClock.elapsedMs);
+});
+
+test('server restart interruption freezes the active intake clock for QA review', t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    status: 'certifying',
+    certification: {
+      id: 'certification-restart',
+      status: 'running',
+      proposalRevision: 0,
+      caseResults: [],
+      preparedPlans: [],
+    },
+  });
+  assert.equal(repository.getIntake('testapp', intake.id).processClock.running, true);
+  assert.equal(repository.interruptActiveCertifications('testapp'), true);
+  const interrupted = repository.getIntake('testapp', intake.id);
+  assert.equal(interrupted.status, 'certification_blocked');
+  assert.equal(interrupted.processClock.running, false);
+  assert.equal(interrupted.processClock.segmentStartedAt, null);
+});
+
+test('approved compiled cases create a Test Design and hand off directly to the automatic runner', async t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const intake = repository.createIntake('testapp');
@@ -207,24 +286,87 @@ test('intake approval prepares every selected case before creating a run-ready d
     proposalRevision: 1,
     caseIds: ['successful_invitation'],
   };
-  const failingService = createFeatureSessionService({
-    repository,
-    prepareIntakePlans: async () => {
-      throw new Error('Step 2 action "assertText" has an empty value');
-    },
-  });
-  await assert.rejects(() => failingService.approveIntake('testapp', intake.id, approval), /empty value/);
-  assert.equal(repository.listSessions('testapp').length, 0);
-  assert.equal(repository.getIntake('testapp', intake.id).status, 'validation_complete');
-
+  let autoRunResult = null;
   const service = createFeatureSessionService({
     repository,
-    prepareIntakePlans: async ({ selectedCases }) => preparedIntakePlans(selectedCases),
+    onIntakeApproved: async ({ appId, session, plan }) => {
+      assert.equal(session.executionApproval.status, 'approved');
+      assert.equal(plan.status, 'ready');
+      autoRunResult = await createPostApprovalAutoRunService({
+        repository,
+        launchExecution: async () => ({
+          status: 'success',
+          summary: { total: 1, passed: 1, failed: 0, skipped: 0 },
+          results: [{ scenarioId: 'successful_invitation', status: 'success' }],
+        }),
+      }).start({
+        appId,
+        sessionId: session.id,
+        planId: plan.id,
+        approvalId: session.executionApproval.id,
+      });
+    },
+  });
+  await assert.rejects(() => service.approveIntake('testapp', intake.id, approval), /compilation must finish/);
+  assert.equal(repository.listSessions('testapp').length, 0);
+  const selected = repository.getIntake('testapp', intake.id).proposedCases;
+  repository.updateIntake('testapp', intake.id, {
+    status: 'preparation_complete',
+    preflight: {
+      id: 'preflight-compiled-1',
+      status: 'prepared',
+      analysisId: 'analysis-1',
+      proposalRevision: 1,
+      caseResults: selected.map(testCase => ({ caseId: testCase.id, status: 'prepared' })),
+      preparedPlans: preparedIntakePlans(selected),
+    },
   });
   const session = await service.approveIntake('testapp', intake.id, approval);
   assert.equal(session.preparedPlan.preparationStatus, 'ready');
   assert.equal(session.preparedPlan.items[0].steps[1].value, 'Team access');
   assert.equal(repository.getSession('testapp', session.id).planId, session.preparedPlan.id);
+  assert.equal(autoRunResult.started, true, autoRunResult.reason);
+  assert.equal(repository.getSession('testapp', session.id).initialAutoRun.status, 'completed');
+  assert.equal(repository.getIntake('testapp', intake.id).status, 'converted');
+});
+
+test('compiled preflight is the only approval gate before automatic execution handoff', async t => {
+  const { root, repository } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const intake = repository.createIntake('testapp');
+  repository.updateIntake('testapp', intake.id, {
+    title: 'Team invitations',
+    goal: 'Verify the documented Team invitation requirements and outcomes.',
+  });
+  stageIntakeProposal(repository, 'testapp', intake.id);
+  const cases = repository.getIntake('testapp', intake.id).proposedCases;
+  repository.updateIntake('testapp', intake.id, {
+    status: 'preparation_complete',
+    preflight: {
+      id: 'preflight-compiled-2',
+      analysisId: 'analysis-1',
+      proposalRevision: 1,
+      status: 'prepared',
+      caseResults: cases.map(testCase => ({ caseId: testCase.id, status: 'prepared' })),
+      preparedPlans: preparedIntakePlans(cases),
+    },
+  });
+  let handedOff = false;
+  const service = createFeatureSessionService({
+    repository,
+    certificationService: { start: () => { throw new Error('Legacy certification must not run.'); } },
+    onIntakeApproved: ({ session, plan }) => {
+      handedOff = true;
+      assert.equal(plan.id, session.planId);
+      assert.equal(session.executionApproval.status, 'approved');
+      },
+  });
+  const result = await service.approveIntake('testapp', intake.id, {
+    analysisId: 'analysis-1', proposalRevision: 1, caseIds: cases.map(testCase => testCase.id),
+  });
+  assert.equal(handedOff, true);
+  assert.equal(result.planId, result.preparedPlan.id);
+  assert.equal(repository.listSessions('testapp').length, 1);
 });
 
 test('unfinished legacy intake analysis is retained as stale and requires re-analysis', t => {
@@ -334,34 +476,45 @@ test('intake chat analyzes context and proposes cases without creating a canonic
     },
   });
 
-  const result = await service.chatIntake(
+  const intakeResult = await service.chatIntake(
     'testapp',
     intake.id,
     'Test team invitations and verify that a successful invite appears in the pending member list.',
   );
-  assert.equal(result.readyForCreation, false);
-  assert.equal(result.intake.title, 'Team invitations');
-  assert.equal(result.intake.status, 'waiting_for_confirmation');
-  assert.equal(result.intake.proposedCases.length, 1);
+  assert.equal(intakeResult.intake.status, 'awaiting_answers');
+  const performanceGap = intakeResult.intake.analysis.gaps.find(gap => gap.id === 'performance_scope_target');
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
+    analysisId: intakeResult.intake.analysis.id,
+    answers: [{ gapId: performanceGap.id, optionId: 'performance_skip' }],
+  });
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  assert.equal(layerSelection.proposedCases.length, 0);
+  const result = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
+  assert.equal(result.status, 'waiting_for_confirmation');
+  assert.equal(result.title, 'Team invitations');
+  assert.equal(result.proposedCases.length, 1);
   assert.equal(preflightStarts, 0);
   assert.equal(repository.listSessions('testapp').length, 0);
-  assert.match(result.reply, /prepared 1 grounded test case/i);
-  const sourceSummaryIndex = result.intake.conversation.findIndex(message => message.kind === 'source_summary');
-  const proposalSummaryIndex = result.intake.conversation.findIndex(message => message.kind === 'proposal_summary');
+  assert.match(result.conversation.find(message => message.kind === 'proposal_summary').text, /prepared 1 grounded test case/i);
+  const sourceSummaryIndex = result.conversation.findIndex(message => message.kind === 'source_summary');
+  const proposalSummaryIndex = result.conversation.findIndex(message => message.kind === 'proposal_summary');
   assert.ok(sourceSummaryIndex >= 0);
   assert.ok(proposalSummaryIndex > sourceSummaryIndex);
-  assert.ok(result.intake.conversation[sourceSummaryIndex].structured.summaryBullets.length >= 3);
-  assert.deepEqual(result.intake.conversation[proposalSummaryIndex].structured.riskCounts, {
+  assert.ok(result.conversation[sourceSummaryIndex].structured.summaryBullets.length >= 3);
+  assert.deepEqual(result.conversation[proposalSummaryIndex].structured.riskCounts, {
     critical: 1,
     high: 0,
     medium: 0,
     low: 0,
   });
   const confirmed = service.confirmIntakeCases('testapp', intake.id, {
-    analysisId: result.intake.analysis.id,
-    proposalRevision: result.intake.proposalRevision,
+    analysisId: result.analysis.id,
+    proposalRevision: result.proposalRevision,
     action: 'approve',
-    caseIds: result.intake.selectedCaseIds,
+    caseIds: result.selectedCaseIds,
   });
   assert.equal(preflightStarts, 1);
   assert.equal(confirmed.status, 'preflighting');
@@ -405,7 +558,18 @@ test('file-backed intake derives its testing goal and analyzes without repeating
     generate: async () => ({ response: { text: () => JSON.stringify(responses.shift()) } }),
   });
 
-  const result = await service.analyzeIntake('testapp', intake.id);
+  const awaiting = await service.analyzeIntake('testapp', intake.id);
+  assert.equal(awaiting.status, 'awaiting_answers');
+  const performanceGap = awaiting.analysis.gaps.find(gap => gap.id === 'performance_scope_target');
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
+    analysisId: awaiting.analysis.id,
+    answers: [{ gapId: performanceGap.id, optionId: 'performance_skip' }],
+  });
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  const result = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
 
   assert.equal(result.status, 'waiting_for_confirmation');
   assert.match(result.goal, /documented requirements and observable outcomes/i);
@@ -537,7 +701,9 @@ test('Team Invitation sources preserve requirement hierarchy and CSV row relatio
 
   assert.ok(markdown.acceptanceCriteria.some(item => item.includes('Email address is required')));
   assert.ok(markdown.acceptanceCriteria.some(item => item.includes('normalized lowercase email')));
-  assert.equal(markdown.acceptanceCriteria.length, 23);
+  assert.equal(markdown.acceptanceCriteria.length, 26);
+  assert.ok(markdown.acceptanceCriteria.some(item => item.includes('total number of pending invitations')));
+  assert.ok(markdown.facts.some(fact => fact.section.includes('R8 - Pending Invitation Count')));
   assert.equal(markdown.acceptanceCriteria.some(item => item.includes('Product: TestApp')), false);
   assert.equal(markdown.acceptanceCriteria.some(item => item.includes('Verify only behavior')), false);
   assert.equal(markdown.facts.filter(fact => fact.kind === 'requirement' && / > R\d+ - /.test(fact.section)).length > 7, true);
@@ -571,7 +737,7 @@ test('Team Invitation sources preserve requirement hierarchy and CSV row relatio
   assert.ok(analysis.facts.some(fact => fact.text.includes('must create one new table row')));
 });
 
-test('Team Invitation intake summary describes the complete feature and seven direct coverage scenarios', async t => {
+test('Team Invitation intake summary describes the complete feature and eight direct coverage scenarios', async t => {
   const { root, repository } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const requirements = fs.readFileSync(path.join(process.cwd(), 'feature-session-samples/team-invitations-requirements.md'), 'utf8');
@@ -600,7 +766,18 @@ test('Team Invitation intake summary describes the complete feature and seven di
     generate: async () => ({ response: { text: () => JSON.stringify(responses.shift() || {}) } }),
   });
 
-  const result = await service.analyzeIntake('testapp', intake.id);
+  const analyzed = await service.analyzeIntake('testapp', intake.id);
+  assert.equal(analyzed.status, 'awaiting_answers');
+  const performanceGap = analyzed.analysis.gaps.find(gap => gap.id === 'performance_scope_target');
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
+    analysisId: analyzed.analysis.id,
+    answers: [{ gapId: performanceGap.id, optionId: 'performance_skip' }],
+  });
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  const result = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
   const summary = result.conversation.find(message => message.kind === 'source_summary');
   assert.ok(summary);
   assert.match(summary.structured.understood, /open team access/i);
@@ -610,7 +787,7 @@ test('Team Invitation intake summary describes the complete feature and seven di
   assert.match(summary.structured.understood, /empty, invalid, existing-member, and duplicate submissions/i);
   const markdownFinding = summary.structured.found.find(source => source.name.endsWith('.md'));
   const csvFinding = summary.structured.found.find(source => source.name.endsWith('.csv'));
-  assert.equal(markdownFinding.requirementCount, 7);
+  assert.equal(markdownFinding.requirementCount, 8);
   assert.equal(csvFinding.rowCount, 6);
   assert.equal(csvFinding.columns.length, 5);
   assert.deepEqual(summary.structured.coverageIntent.map(item => item.text), [
@@ -621,10 +798,11 @@ test('Team Invitation intake summary describes the complete feature and seven di
     'Send A Valid Invitation.',
     'Repeat a pending invitation.',
     'Replace previous feedback with the next submission result.',
+    'Test pending invitation count.',
   ]);
-  assert.equal(result.proposedCases.length, 7);
+  assert.equal(result.proposedCases.length, 8);
   assert.equal(summary.structured.coverageIntent.some(item => /performing the documented user action/i.test(item.text)), false);
-  assert.match(summary.text, /I read 7 acceptance criteria from your requirements/i);
+  assert.match(summary.text, /I read 8 acceptance criteria from your requirements/i);
   assert.equal(/Open Team Access\.|Submit an empty Work Email\./i.test(summary.text), false);
 });
 
@@ -694,7 +872,7 @@ test('Team Invitation analysis rejects a model-invented CSV conflict', async t =
   const result = await service.analyze('testapp', session.id);
   assert.equal(result.analysis.status, 'ready');
   assert.equal(result.analysis.gaps.length, 0);
-  assert.equal(result.analysis.proposedCases.length, 7);
+  assert.equal(result.analysis.proposedCases.length, 8);
   assert.deepEqual(
     result.analysis.proposedCases.map(testCase => testCase.id),
     [
@@ -705,12 +883,13 @@ test('Team Invitation analysis rejects a model-invented CSV conflict', async t =
       'send_a_valid_invitation',
       'prevent_duplicate_pending_invitations',
       'message_replacement',
+      'pending_invitation_count',
     ],
   );
   assert.deepEqual(result.analysis.riskCounts, {
     critical: 1,
     high: 4,
-    medium: 2,
+    medium: 3,
     low: 0,
   });
   assert.equal(calls, 4);
@@ -769,8 +948,11 @@ test('artifact ingestion enforces the per-session file limit', async t => {
   }), /at most/);
 });
 
-test('UI step validation rejects aliases outside the shared action contract', () => {
-  assert.throws(() => validatePlan({ module: 'table', scenario: 'sort', steps: [{ action: 'expectText', selector: '#result', value: 'Done' }] }), /invalid action/);
+test('UI step validation canonicalizes known aliases and rejects unsupported actions', () => {
+  const legacyTextPlan = { module: 'table', scenario: 'sort', steps: [{ action: 'expectText', selector: '#result', value: 'Done' }] };
+  assert.equal(validatePlan(legacyTextPlan), true);
+  assert.equal(legacyTextPlan.steps[0].action, 'assertText');
+  assert.throws(() => validatePlan({ module: 'table', scenario: 'sort', steps: [{ action: 'inventedTextCheck', selector: '#result', value: 'Done' }] }), /invalid action/);
   const plan = { module: 'table', scenario: 'sort', steps: [{ action: 'assertText', selector: '#result', value: 'Done' }] };
   assert.equal(validatePlan(plan), true);
   assert.throws(() => validatePlan({ module: 'team', scenario: 'fill', steps: [{ action: 'fill', selector: '#invite-email' }] }), /missing value/);
@@ -778,8 +960,8 @@ test('UI step validation rejects aliases outside the shared action contract', ()
   assert.throws(() => validatePlan({ module: 'team', scenario: 'wait', steps: [{ action: 'wait' }] }), /missing value/);
 });
 
-test('generated legacy aliases are normalized before strict validation', () => {
-  assert.equal(canonicalUiAction('expectText'), null);
+test('generated and cached legacy aliases share the canonical action contract', () => {
+  assert.equal(canonicalUiAction('expectText'), 'assertText');
   assert.equal(normalizeGeneratedUiAction('expectText'), 'assertText');
   assert.equal(normalizeGeneratedUiAction('page.goto'), 'navigate');
   const plan = { module: 'team', scenario: 'open_team_access', steps: [
@@ -811,7 +993,7 @@ test('grounded state normalization repairs supported URL, empty-input, and selec
   });
   assert.equal(plan.steps[1].value, '/team');
   assert.deepEqual(plan.steps[2], { action: 'expect', selector: '#invite-email:placeholder-shown' });
-  assert.equal(plan.steps[3].selector, '#invite-role option:checked');
+  assert.deepEqual(plan.steps[3], { action: 'assertText', selector: '#invite-role', value: 'Viewer' });
   assert.equal(validatePlan(plan), true);
 });
 
@@ -836,6 +1018,57 @@ test('grounded state normalization removes incidental page-copy assertions', () 
   assert.equal(plan.steps.some(step => step.selector === '#invite-success'), true);
 });
 
+test('grounded state normalization uses the documented heading instead of an invented selector', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team', scenario: 'open_team', steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'expect', selector: '#invite-heading' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: ['The page heading (#team-heading) is visible.'],
+    browserContext: 'h1 #team-heading "Team access"',
+  });
+  assert.deepEqual(plan.steps[1], { action: 'expect', selector: '#team-heading' });
+  validatePlan(plan);
+  validatePlanGrounding(plan, {
+    applicationBaseUrl: 'http://localhost:4000',
+    targetUrl: 'http://localhost:4000/team',
+    docContent: 'Page heading `#team-heading`',
+    browserContext: 'h1 #team-heading "Team access"',
+    expectedResults: ['The page heading (#team-heading) is visible.'],
+  });
+});
+
+test('empty text assertions become visibility checks only for documented visible outcomes', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team', scenario: 'error_feedback', steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'assertText', selector: '#invite-error', value: '' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: ['The #invite-error message is visible after invalid submission.'],
+    browserContext: 'div #invite-error hidden',
+  });
+  assert.deepEqual(plan.steps[1], { action: 'expect', selector: '#invite-error' });
+  validatePlan(plan);
+});
+
+test('grounding does not turn an unsupported assertion into a passing visibility check', () => {
+  const plan = normalizeGroundedPlanState({
+    module: 'team', scenario: 'message_replacement', steps: [
+      { action: 'navigate', value: '/team' },
+      { action: 'assertText', selector: '#invite-success', value: '' },
+    ],
+  }, {
+    targetUrl: 'http://localhost:4000/team',
+    expectedResults: ['A later invalid submission replaces an earlier success.'],
+    browserContext: 'div #invite-success hidden',
+  });
+  assert.throws(() => validatePlan(plan), /empty value/);
+});
+
 test('read-only scenarios compile from documented state without an LLM interaction', () => {
   const plan = buildReadOnlyGroundedPlan({
     scenario: {
@@ -858,7 +1091,7 @@ test('read-only scenarios compile from documented state without an LLM interacti
     { action: 'expectUrl', value: '/team' },
     { action: 'assertText', selector: '#team-heading', value: 'Team access' },
     { action: 'expect', selector: '#invite-email:placeholder-shown' },
-    { action: 'assertText', selector: '#invite-role option:checked', value: 'Viewer' },
+    { action: 'assertText', selector: '#invite-role', value: 'Viewer' },
   ]);
   assert.equal(buildReadOnlyGroundedPlan({
     scenario: {
@@ -930,7 +1163,7 @@ test('feature preparation resolves the documented route and rejects selectors fr
     targetUrl,
     docContent: requirements,
   }).length, 64);
-  assert.equal(STEP_GROUNDING_VERSION, 4);
+  assert.equal(STEP_GROUNDING_VERSION, 6);
 });
 
 test('feature session source URLs are reduced to paths before LLM use', async t => {
@@ -1097,7 +1330,11 @@ test('design intake retains blocking questions and generates only after atomic a
   const awaiting = await service.analyzeIntake('testapp', intake.id);
   assert.equal(awaiting.status, 'awaiting_answers');
   assert.equal(awaiting.activeQuestionGapId, 'duplicate_rule');
-  assert.equal(awaiting.analysis.gaps.filter(gap => gap.blocking).length, 2);
+  assert.equal(awaiting.analysis.gaps.filter(gap => gap.blocking).length, 3);
+  const sourceSummary = awaiting.conversation.find(message => message.kind === 'source_summary');
+  assert.match(sourceSummary.text, /need 2 requirement decisions and a performance scope choice from you/i);
+  assert.doesNotMatch(sourceSummary.text, /Duplicate invitation behavior is unspecified/i);
+  assert.doesNotMatch(sourceSummary.text, /What happens after a pending invitation expires/i);
   await assert.rejects(
     () => service.chatIntake('testapp', intake.id, 'Continue anyway.'),
     /active requirement question/,
@@ -1118,19 +1355,26 @@ test('design intake retains blocking questions and generates only after atomic a
   );
   assert.equal(repository.getIntake('testapp', intake.id).proposedCases.length, 0);
 
-  const ready = await service.submitIntakeGapAnswers('testapp', intake.id, {
+  const layerSelection = await service.submitIntakeGapAnswers('testapp', intake.id, {
     analysisId: awaiting.analysis.id,
     answers: [
       { gapId: 'duplicate_rule', optionId: 'reject' },
       { gapId: 'expired_rule', customResolution: 'Keep the row and allow QA to resend the invitation.' },
+      { gapId: 'performance_scope_target', optionId: 'performance_skip' },
     ],
   });
-  assert.equal(ready.activeQuestionGapId, null);
+  assert.equal(layerSelection.activeQuestionGapId, null);
+  assert.equal(layerSelection.status, 'awaiting_layer_selection');
+  assert.equal(layerSelection.proposedCases.length, 0);
+  const ready = await service.generateIntakeCases('testapp', intake.id, {
+    analysisId: layerSelection.analysis.id,
+    selectedLayers: ['UI'],
+  });
   assert.equal(ready.status, 'waiting_for_confirmation');
   assert.equal(ready.proposedCases.length, 1);
   assert.equal(ready.proposalRevision, 1);
-  assert.equal(ready.conversation.filter(message => message.kind === 'gap_answer').length, 2);
-  assert.ok(ready.conversation.some(message => /applied 2 requirement decisions/i.test(message.text)));
+  assert.equal(ready.conversation.filter(message => message.kind === 'gap_answer').length, 3);
+  assert.ok(ready.conversation.some(message => /applied 2 requirement decisions and the performance scope choice/i.test(message.text)));
   assert.throws(() => service.updateIntakeCases('testapp', intake.id, {
     analysisId: ready.analysis.id,
     proposalRevision: 0,

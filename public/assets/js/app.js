@@ -9,9 +9,15 @@ import { renderMarkdown } from './features/chat.js';
 import { classifyScenarioRunners } from './features/dashboard.js';
 import { planHasRunnableScenarios, resultToPlanState, scenarioKey } from './features/planning.js';
 import { applicationDisplay } from './features/applications.js';
+import { testingScopeExplanation } from './features/testing-scope-explanation.js';
 import { healingPresentation } from './features/healing.js';
 import { initUiTesting } from './features/ui-testing.js';
 import { initQualityWorkspace } from './features/quality-workspace.js';
+import {
+  GENERAL_ASSISTANT_KEY,
+  assistantConversationLabel,
+  orderedAssistantConversations,
+} from './features/assistant-conversations.js';
 
 // ── State ─────────────────────────────────────────────────────────────────────
 const SESSION_ID = getSessionId();
@@ -43,6 +49,11 @@ let activeExplanationContext = null;
 let activeAssistantContextKey = null;
 let activeAssistantContextLabel = null;
 let assistantThreads = {};
+let generalAssistantHistory = [];
+let assistantConversationRegistry = {
+  [GENERAL_ASSISTANT_KEY]: { type: 'general', label: 'General QA' },
+};
+let assistantConversationEntities = {};
 let assistantViewedContexts = new Set();
 let pendingChatFiles = [];
 let renderedSessionMessageIds = new Set();
@@ -447,6 +458,7 @@ function saveCurrentUiWorkspace() {
       activeDesignIntake,
       activeContextLabel: activeAssistantContextLabel,
       threads: assistantThreads,
+      conversations: assistantConversationRegistry,
       viewedContexts: [...assistantViewedContexts],
     },
     healHtml: document.getElementById('heal-card')?.innerHTML || '',
@@ -475,6 +487,11 @@ function resetWorkspaceUi() {
   activeAssistantContextKey = null;
   activeAssistantContextLabel = null;
   assistantThreads = {};
+  generalAssistantHistory = [];
+  assistantConversationRegistry = {
+    [GENERAL_ASSISTANT_KEY]: { type: 'general', label: 'General QA' },
+  };
+  assistantConversationEntities = {};
   assistantViewedContexts = new Set();
   activeSessionChatId = null;
   activeDesignIntake = null;
@@ -544,14 +561,25 @@ function restoreWorkspaceState(state = {}) {
   assistantSidebarExpanded = false;
   assistantBadge = localAssistant.statusBadge?.type === 'plan' ? null : (localAssistant.statusBadge || null);
   assistantThreads = { ...(localAssistant.threads || {}), ...(state.assistantState?.threads || {}) };
+  assistantConversationRegistry = {
+    [GENERAL_ASSISTANT_KEY]: { type: 'general', label: 'General QA' },
+    ...(localAssistant.conversations || {}),
+  };
+  for (const [key, thread] of Object.entries(assistantThreads)) {
+    assistantConversationRegistry[key] ||= {
+      type: thread.context?.type || 'explanation',
+      label: assistantConversationLabel(key, thread.context || {}),
+      context: thread.context || null,
+      updatedAt: thread.updatedAt || null,
+    };
+  }
   assistantViewedContexts = new Set(localAssistant.viewedContexts || []);
-  activeAssistantContextKey = state.assistantState?.activeContextKey || localAssistant.activeContextKey || null;
+  activeAssistantContextKey = state.assistantState?.activeContextKey || localAssistant.activeContextKey || GENERAL_ASSISTANT_KEY;
   activeExplanationContext = assistantThreads[activeAssistantContextKey]?.context || localAssistant.activeContext || null;
   activeSessionChatId = localAssistant.activeSessionId || null;
   activeDesignIntake = localAssistant.activeDesignIntake || null;
   activeAssistantContextLabel = localAssistant.activeContextLabel || null;
   document.getElementById('log-stream').innerHTML = local.logHtml || '';
-  if (local.chatHtml) document.getElementById('chat-msgs').innerHTML = local.chatHtml;
   if (local.healHtml) {
     const healCard = document.getElementById('heal-card');
     healCard.innerHTML = local.healHtml;
@@ -596,6 +624,12 @@ function restoreWorkspaceState(state = {}) {
   }
   renderActiveRunBar();
   renderWorkspaceNavigation();
+  if (activeAssistantContextKey && assistantThreads[activeAssistantContextKey]) {
+    prepareAssistantCanvas(activeAssistantContextKey, { force: true });
+    renderExplanationThread(activeAssistantContextKey);
+  } else if (!activeDesignIntake?.id && !activeSessionChatId) {
+    renderGeneralAssistantConversation({ force: true });
+  }
   renderAssistantState();
   if (!activeDesignIntake?.id) scrollAssistantToLatest({ contextKey: activeAssistantContextKey });
   if (shouldRecoverActiveRun) recoverActiveRun(state.appId, activeUiRun.id);
@@ -772,6 +806,133 @@ function runRegression() {
 }
 
 // ── Contextual assistant ─────────────────────────────────────────────────────
+function assistantCanvasKey() {
+  return document.getElementById('chat-msgs')?.dataset.assistantThreadKey || GENERAL_ASSISTANT_KEY;
+}
+
+function registerAssistantConversation(key, entry = {}, entity = null) {
+  if (!key) return;
+  const current = assistantConversationRegistry[key] || {};
+  assistantConversationRegistry[key] = {
+    ...current,
+    ...entry,
+    label: assistantConversationLabel(key, { ...current, ...entry }),
+    updatedAt: entry.updatedAt || current.updatedAt || new Date().toISOString(),
+  };
+  if (entity) assistantConversationEntities[key] = entity;
+  renderAssistantConversationPicker();
+}
+
+function renderAssistantConversationPicker() {
+  const select = document.getElementById('assistant-conversation-select');
+  if (!select) return;
+  const activeKey = assistantCanvasKey();
+  const options = orderedAssistantConversations(assistantConversationRegistry, activeKey);
+  select.innerHTML = options.map(item => `<option value="${esc(item.key)}">${esc(item.label)}</option>`).join('');
+  select.value = options.some(item => item.key === activeKey) ? activeKey : GENERAL_ASSISTANT_KEY;
+  select.disabled = assistantStreams.size > 0;
+  const newChat = document.getElementById('assistant-new-chat');
+  if (newChat) newChat.disabled = assistantStreams.size > 0;
+}
+
+function prepareAssistantCanvas(key, { force = false } = {}) {
+  const messages = document.getElementById('chat-msgs');
+  if (!messages) return false;
+  if (!force && assistantCanvasKey() === key) return false;
+  removeAssistantActivity();
+  for (const stream of assistantStreams.values()) {
+    if (stream.raf) window.cancelAnimationFrame(stream.raf);
+  }
+  assistantStreams.clear();
+  messages.innerHTML = '';
+  messages.dataset.assistantThreadKey = key;
+  renderedSessionMessageIds = new Set();
+  assistantUserScrolledUp = false;
+  setAssistantJumpVisible(false);
+  return true;
+}
+
+function renderGeneralAssistantConversation({ force = false } = {}) {
+  prepareAssistantCanvas(GENERAL_ASSISTANT_KEY, { force });
+  const messages = document.getElementById('chat-msgs');
+  if (!generalAssistantHistory.length) {
+    messages.innerHTML = DEFAULT_CHAT;
+    messages.dataset.assistantThreadKey = GENERAL_ASSISTANT_KEY;
+  } else if (!messages.children.length || force) {
+    messages.innerHTML = '';
+    messages.dataset.assistantThreadKey = GENERAL_ASSISTANT_KEY;
+    generalAssistantHistory.slice(-12).forEach(turn => addChatMsg(
+      turn.text,
+      turn.role === 'user' ? 'user' : 'agent',
+      turn.role === 'agent' ? 'memory' : null,
+      { contextKey: GENERAL_ASSISTANT_KEY, recordHistory: false },
+    ));
+  }
+  activeDesignIntake = null;
+  activeSessionChatId = null;
+  activeExplanationContext = null;
+  activeAssistantContextKey = GENERAL_ASSISTANT_KEY;
+  activeAssistantContextLabel = 'General QA';
+  document.getElementById('chat-intent-badge').textContent = 'ready';
+  renderAttachedAssistantContext();
+  renderAssistantConversationPicker();
+  scrollAssistantToLatest({ force: true });
+}
+
+async function selectAssistantConversation(key) {
+  const requestedKey = String(key || GENERAL_ASSISTANT_KEY);
+  if (requestedKey === assistantCanvasKey()) return;
+  if (requestedKey === GENERAL_ASSISTANT_KEY) {
+    renderGeneralAssistantConversation({ force: true });
+    saveCurrentUiWorkspace();
+    return;
+  }
+  const entry = assistantConversationRegistry[requestedKey];
+  try {
+    if (requestedKey.startsWith('intake:')) {
+      const intakeId = requestedKey.slice('intake:'.length);
+      const intake = assistantConversationEntities[requestedKey]
+        || await uiTesting?.resumeDesignIntake?.(intakeId);
+      showDesignIntakeConversation(intake, { announce: true });
+    } else if (requestedKey.startsWith('session:')) {
+      const sessionId = requestedKey.slice('session:'.length);
+      const session = assistantConversationEntities[requestedKey]
+        || await uiTesting?.openSessionById?.(sessionId);
+      if (!session) throw new Error('Test Design conversation is unavailable.');
+      showFeatureSessionConversation(session);
+    } else {
+      const thread = assistantThreads[requestedKey];
+      const context = entry?.context || thread?.context;
+      if (!thread || !context) throw new Error('This contextual conversation is no longer available.');
+      activeDesignIntake = null;
+      activeSessionChatId = null;
+      activeExplanationContext = context;
+      activeAssistantContextKey = requestedKey;
+      activeAssistantContextLabel = entry?.label || assistantConversationLabel(requestedKey, context);
+      prepareAssistantCanvas(requestedKey, { force: true });
+      renderExplanationThread(requestedKey);
+      renderAttachedAssistantContext();
+    }
+    setAssistantOpen(true);
+    saveCurrentUiWorkspace();
+  } catch (error) {
+    toast(error.message || 'The selected assistant conversation could not be opened.');
+    renderAssistantConversationPicker();
+  }
+}
+
+function startNewGeneralConversation() {
+  generalAssistantHistory = [];
+  pendingChatFiles = [];
+  renderPendingChatFiles();
+  renderGeneralAssistantConversation({ force: true });
+  setAssistantOpen(true);
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'reset_assistant_conversation', data: {} }));
+  }
+  saveCurrentUiWorkspace();
+}
+
 function assistantContextKey(context = {}) {
   if (context.type === 'test_design_intake') return `intake:${context.entityId || context.intakeId}`;
   if (context.type === 'test_design') return `session:${context.entityId || context.sessionId}`;
@@ -815,6 +976,8 @@ function renderAttachedAssistantContext() {
   const attachButton = document.getElementById('chat-attach-btn');
   const intakeQuestionActive = context.type === 'test_design_intake'
     && activeDesignIntake?.status === 'awaiting_answers';
+  const intakeLayerChoiceActive = context.type === 'test_design_intake'
+    && activeDesignIntake?.status === 'awaiting_layer_selection';
   if (!intakeQuestionActive) {
     document.querySelectorAll('[data-design-intake-questions]').forEach(question => question.remove());
   }
@@ -822,6 +985,7 @@ function renderAttachedAssistantContext() {
     && [
       'preparing_plan',
       'preflighting',
+      'preparation_complete',
       'certifying',
       'awaiting_repair_review',
       'certification_blocked',
@@ -832,7 +996,7 @@ function renderAttachedAssistantContext() {
       'converted',
       'superseded',
     ].includes(activeDesignIntake?.status);
-  const composerLocked = intakeQuestionActive || intakeTerminal;
+  const composerLocked = intakeQuestionActive || intakeLayerChoiceActive || intakeTerminal;
   const attachmentsAllowed = ['test_design', 'test_design_intake'].includes(context.type) && !composerLocked;
   if (bar) bar.hidden = !contextual;
   if (label) label.textContent = context.label || context.type.replace(/_/g, ' ');
@@ -842,8 +1006,8 @@ function renderAttachedAssistantContext() {
   if (sendButton) sendButton.disabled = composerLocked;
   if (attachButton) {
     attachButton.disabled = !attachmentsAllowed;
-    attachButton.title = intakeQuestionActive
-      ? 'Answer the active requirement question before attaching more files'
+    attachButton.title = intakeQuestionActive || intakeLayerChoiceActive
+      ? 'Complete the current Test Design decision before attaching more files'
       : attachmentsAllowed
         ? 'Attach requirements or test data'
         : 'Start or discuss a Test Design to attach files';
@@ -853,15 +1017,19 @@ function renderAttachedAssistantContext() {
   if (input) {
     input.placeholder = intakeQuestionActive
       ? 'Choose an answer above to continue...'
+      : intakeLayerChoiceActive
+        ? 'Choose testing layers above to continue...'
       : intakeTerminal
-        ? (['preparing_plan', 'preflighting', 'certifying'].includes(activeDesignIntake?.status)
-          ? 'AEGIS is certifying the approved tests...'
+        ? (['preparing_plan', 'preflighting'].includes(activeDesignIntake?.status)
+          ? 'AEGIS is compiling browser steps...'
+          : activeDesignIntake?.status === 'certifying'
+            ? 'AEGIS is running the approved tests...'
           : activeDesignIntake?.status === 'awaiting_repair_review'
             ? 'Review the repaired automation above to continue...'
             : activeDesignIntake?.status === 'certification_blocked'
               ? 'Choose a certification recovery action above...'
-            : activeDesignIntake?.status === 'preflight_blocked'
-              ? 'Review the sandbox preflight issue above...'
+            : ['preflight_blocked', 'preparation_complete'].includes(activeDesignIntake?.status)
+              ? 'Review the preparation result above to continue...'
             : activeDesignIntake?.status === 'environment_blocked'
               ? 'Recheck the application environment above...'
             : 'This intake is no longer editable.')
@@ -869,9 +1037,10 @@ function renderAttachedAssistantContext() {
           ? `Ask about ${context.label || context.type.replace(/_/g, ' ')} or ask any QA question...`
           : 'Ask about the application, test plans, or execution evidence...';
   }
+  renderAssistantConversationPicker();
 }
 
-function clearAssistantContext({ supersede = true } = {}) {
+function clearAssistantContext({ supersede = false } = {}) {
   const intake = activeDesignIntake;
   if (supersede && intake?.id && !['converted', 'superseded'].includes(intake.status)
     && ws?.readyState === WebSocket.OPEN) {
@@ -880,22 +1049,15 @@ function clearAssistantContext({ supersede = true } = {}) {
       data: { intakeId: intake.id, reason: 'context_detached' },
     }));
   }
-  document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
-  document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
-    workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
-    const approval = workflow.querySelector('[data-ui-action="approve-design-intake"]');
-    if (approval) approval.textContent = 'Intake no longer active';
-  });
-  activeSessionChatId = null;
-  activeDesignIntake = null;
-  activeExplanationContext = null;
-  activeAssistantContextKey = null;
-  activeAssistantContextLabel = null;
-  intakeQuestionPages.clear();
-  intakeQuestionAnalysisIds.clear();
+  if (supersede && intake?.id) {
+    delete assistantConversationRegistry[`intake:${intake.id}`];
+    delete assistantConversationEntities[`intake:${intake.id}`];
+    intakeQuestionPages.delete(intake.id);
+    intakeQuestionAnalysisIds.delete(intake.id);
+  }
   pendingChatFiles = [];
   renderPendingChatFiles();
-  renderAttachedAssistantContext();
+  renderGeneralAssistantConversation({ force: true });
   saveCurrentUiWorkspace();
 }
 
@@ -906,7 +1068,7 @@ function setAssistantOpen(open) {
   renderAssistantState();
   saveCurrentUiWorkspace();
   if (!assistantOpen) return;
-  if (activeDesignIntake?.status === 'awaiting_answers') {
+  if (['awaiting_answers', 'awaiting_layer_selection'].includes(activeDesignIntake?.status)) {
     scrollAssistantToLatest({
       selector: `[data-design-intake-questions="${CSS.escape(activeDesignIntake.id)}"]`,
       force: true,
@@ -1041,7 +1203,6 @@ function ensureSessionContextSummary(session, { fresh = false } = {}) {
   const messages = document.getElementById('chat-msgs');
   const contextKey = `session:${session.id}`;
   if (!fresh && messages.querySelector(`.assistant-context-summary[data-assistant-context-key="${CSS.escape(contextKey)}"]`)) return;
-  if (fresh) messages.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   const summary = document.createElement('article');
   summary.className = 'assistant-context-summary';
   summary.dataset.assistantContextKey = contextKey;
@@ -1049,12 +1210,6 @@ function ensureSessionContextSummary(session, { fresh = false } = {}) {
     <strong>${esc(/^untitled\b/i.test(session.title || '') ? 'New test design' : session.title)}</strong>
     <p>${esc(session.goal || 'Add the feature behavior, expected outcome, and supporting files here.')}</p>`;
   messages.appendChild(summary);
-  if (fresh) {
-    const space = document.createElement('div');
-    space.className = 'assistant-context-reset-space';
-    space.setAttribute('aria-hidden', 'true');
-    messages.appendChild(space);
-  }
 }
 
 function renderExplanationThread(threadKey) {
@@ -1091,6 +1246,12 @@ function openExplanation(context, question = '') {
   activeAssistantContextKey = assistantContextKey(context);
   activeAssistantContextLabel = context.label
     || (context.type === 'plan' ? 'Test plan' : context.scenarioId ? `Scenario ${context.scenarioId}` : 'Execution result');
+  registerAssistantConversation(activeAssistantContextKey, {
+    type: context.type,
+    label: activeAssistantContextLabel,
+    context,
+  });
+  prepareAssistantCanvas(activeAssistantContextKey);
   assistantViewedContexts.add(activeAssistantContextKey);
   if (assistantBadge && (!assistantBadge.context || assistantContextKey(assistantBadge.context) === activeAssistantContextKey)) assistantBadge = null;
   if (assistantThreads[activeAssistantContextKey]) renderExplanationThread(activeAssistantContextKey);
@@ -1106,6 +1267,13 @@ function handleExplanationFacts(data) {
   activeExplanationContext = data.context;
   activeAssistantContextKey = data.threadKey;
   assistantThreads[data.threadKey] = data.thread;
+  registerAssistantConversation(data.threadKey, {
+    type: data.context?.type || 'explanation',
+    label: activeAssistantContextLabel || assistantConversationLabel(data.threadKey, data.context || {}),
+    context: data.context,
+    updatedAt: data.thread?.updatedAt,
+  });
+  prepareAssistantCanvas(data.threadKey);
   renderExplanationThread(data.threadKey);
   if (!assistantOpen) setAssistantBadge('answer', data.context);
   saveCurrentUiWorkspace();
@@ -1201,6 +1369,9 @@ async function sendChat() {
   if (activeDesignIntake?.status === 'awaiting_answers') {
     return toast('Answer the active requirement question before continuing the conversation.');
   }
+  if (activeDesignIntake?.status === 'awaiting_layer_selection') {
+    return toast('Choose testing layers and generate cases before continuing the conversation.');
+  }
   if (['preparing_plan', 'certifying', 'awaiting_repair_review', 'certification_blocked', 'converting'].includes(activeDesignIntake?.status)) {
     return toast('Complete the active Test Design certification step before continuing.');
   }
@@ -1217,8 +1388,14 @@ async function sendChat() {
     addChatMsg('Attach files after starting or discussing a Test Design so they remain isolated from general application knowledge.', 'agent', 'error');
     return;
   }
-  showAssistantActivity(pendingChatFiles.length ? 'Reading uploaded files' : 'Thinking');
+  const designActivityLabel = designIntakeId
+    ? (activeDesignIntake?.status === 'reviewing_cases' ? 'Refining test cases' : 'Understanding requirements')
+    : 'Thinking';
+  showAssistantActivity(pendingChatFiles.length ? 'Reading uploaded files' : designActivityLabel);
   updateChatPlaceholder('thinking');
+  if (designIntakeId && activeDesignIntake?.status === 'collecting_context') {
+    uiTesting?.beginIntakeAnalysis?.(designIntakeId);
+  }
   if (featureSessionId || designIntakeId) {
     try {
       if (featureSessionId) await uiTesting?.flushActiveDraftCases?.();
@@ -1230,12 +1407,12 @@ async function sendChat() {
       return;
     }
   }
-  document.querySelectorAll('.assistant-intake-start').forEach(element => element.classList.remove('assistant-intake-start'));
+  document.querySelectorAll('.assistant-intake-start').forEach(element => element.remove());
   document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   addChatMsg(val, 'user', null, { messageId, files });
   pendingChatFiles = [];
   renderPendingChatFiles();
-  showAssistantActivity(files.length ? 'Reading uploaded files' : 'Thinking');
+  showAssistantActivity(files.length ? 'Reading uploaded files' : designActivityLabel);
   ws.send(JSON.stringify({
     type: 'assistant_message',
     data: {
@@ -1374,40 +1551,26 @@ function jumpAssistantToBottom() {
 function pumpAssistantStream(streamId) {
   const stream = assistantStreams.get(streamId);
   if (!stream || stream.raf) return;
-  const tick = () => {
+  stream.raf = window.requestAnimationFrame(() => {
     stream.raf = 0;
-    if (stream.buffer.length) {
-      const duration = Math.min(1800, Math.max(500, (stream.finalText || stream.rendered + stream.buffer).length * 12));
-      const targetLength = stream.ended
-        ? Math.ceil((stream.finalText.length * (Date.now() - stream.startedAt)) / duration)
-        : stream.rendered.length + Math.max(1, Math.ceil(stream.buffer.length / 40));
-      const count = Math.max(1, Math.min(stream.buffer.length, targetLength - stream.rendered.length));
-      stream.rendered += stream.buffer.slice(0, count);
-      stream.buffer = stream.buffer.slice(count);
-      stream.bubble.textContent = stream.rendered;
-      followAssistantToBottom();
-    }
-    if (stream.buffer.length) {
-      stream.raf = window.setTimeout(tick, 16);
-      return;
-    }
+    if (assistantStreams.get(streamId) !== stream) return;
+    stream.bubble.innerHTML = renderMarkdown(stream.text);
+    if (!assistantUserScrolledUp) followAssistantToBottom();
     if (stream.ended) {
-      const text = stream.finalText || stream.rendered;
+      const text = stream.text;
       if (stream.finalize) stream.finalize({ wrap: stream.wrap, bubble: stream.bubble, text });
-      else stream.bubble.innerHTML = renderMarkdown(text);
       stream.bubble.classList.add('complete');
       if (stream.messageId) {
         stream.wrap.dataset.assistantMessageId = stream.messageId;
         streamedAssistantMessageIds.add(stream.messageId);
       }
       assistantStreams.delete(streamId);
-      assistantUserScrolledUp = false;
+      renderAssistantConversationPicker();
       setAssistantJumpVisible(false);
-      followAssistantToBottom();
       stream.onComplete?.({ wrap: stream.wrap, bubble: stream.bubble, text });
+      if (!assistantUserScrolledUp) followAssistantToBottom();
     }
-  };
-  stream.raf = window.setTimeout(tick, 16);
+  });
 }
 
 function startAssistantStream(data = {}, options = {}) {
@@ -1418,7 +1581,7 @@ function startAssistantStream(data = {}, options = {}) {
   wrap.className = options.wrapClass || 'msg-wrap agent';
   wrap.dataset.assistantStreamId = data.streamId;
   if (data.messageId) wrap.dataset.assistantMessageId = data.messageId;
-  if (data.contextKey) wrap.dataset.assistantContextKey = data.contextKey;
+  wrap.dataset.assistantContextKey = data.contextKey || assistantCanvasKey();
   const bubble = document.createElement('div');
   bubble.className = options.bubbleClass || 'bubble agent assistant-stream';
   bubble.classList.add('assistant-stream');
@@ -1428,16 +1591,14 @@ function startAssistantStream(data = {}, options = {}) {
   assistantStreams.set(data.streamId, {
     wrap,
     bubble,
-    buffer: '',
-    rendered: '',
-    finalText: '',
+    text: '',
     messageId: data.messageId || null,
     finalize: options.finalize || null,
     onComplete: options.onComplete || null,
-    startedAt: Date.now(),
     ended: false,
     raf: 0,
   });
+  renderAssistantConversationPicker();
   if (!assistantUserScrolledUp) followAssistantToBottom();
   else setAssistantJumpVisible(true);
   return wrap;
@@ -1446,16 +1607,14 @@ function startAssistantStream(data = {}, options = {}) {
 function appendAssistantStreamDelta(data = {}) {
   const stream = assistantStreams.get(data.streamId);
   if (!stream) return;
-  stream.buffer += String(data.delta || '');
+  stream.text += String(data.delta || '');
   pumpAssistantStream(data.streamId);
 }
 
 function resetAssistantStream(data = {}) {
   const stream = assistantStreams.get(data.streamId);
   if (!stream) return;
-  stream.buffer = '';
-  stream.rendered = '';
-  stream.finalText = '';
+  stream.text = '';
   stream.bubble.textContent = '';
 }
 
@@ -1467,10 +1626,7 @@ function endAssistantStream(data = {}) {
     stream.wrap.dataset.assistantMessageId = stream.messageId;
     streamedAssistantMessageIds.add(stream.messageId);
   }
-  stream.finalText = String(data.text || stream.rendered + stream.buffer);
-  if (!stream.buffer && stream.finalText !== stream.rendered) {
-    stream.buffer = stream.finalText.slice(stream.rendered.length);
-  }
+  if (typeof data.text === 'string') stream.text = data.text;
   stream.ended = true;
   pumpAssistantStream(data.streamId);
 }
@@ -1481,7 +1637,8 @@ function addChatMsg(text, who, intent, options = {}) {
   const nearLatest = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
   const w = document.createElement('div'); w.className = `msg-wrap ${who}`;
   if (options.messageId) w.dataset.assistantMessageId = options.messageId;
-  if (options.contextKey) w.dataset.assistantContextKey = options.contextKey;
+  const contextKey = options.contextKey || assistantCanvasKey();
+  w.dataset.assistantContextKey = contextKey;
   if (intent && intent !== 'system' && intent !== 'error') {
     const b = document.createElement('div');
     b.className = `intent-badge intent-${intent.toLowerCase()}`;
@@ -1494,18 +1651,19 @@ function addChatMsg(text, who, intent, options = {}) {
   const ts = document.createElement('span'); ts.className = 'msg-ts'; ts.textContent = now();
   w.appendChild(b); w.appendChild(ts);
   msgs.appendChild(w);
+  if (contextKey === GENERAL_ASSISTANT_KEY && options.recordHistory !== false && intent !== 'memory') {
+    generalAssistantHistory.push({ role: who === 'user' ? 'user' : 'agent', text: String(text || '').slice(0, 300) });
+    generalAssistantHistory = generalAssistantHistory.slice(-10);
+  }
   if (nearLatest || who === 'user' || options.forceLatest) msgs.scrollTop = msgs.scrollHeight;
   return w;
 }
 
 function restoreConversation(history = []) {
-  const msgs = document.getElementById('chat-msgs');
-  msgs.innerHTML = '';
-  if (!history.length) {
-    msgs.innerHTML = DEFAULT_CHAT;
-    return;
+  generalAssistantHistory = [...history];
+  if (assistantCanvasKey() === GENERAL_ASSISTANT_KEY) {
+    renderGeneralAssistantConversation({ force: true });
   }
-  history.slice(-12).forEach(turn => addChatMsg(turn.text, turn.role === 'user' ? 'user' : 'agent', turn.role === 'agent' ? 'memory' : null));
 }
 
 function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuestions = [], actions = [], technicalDetails = null, messageId = null, caseChange = null, designIntakeId = null }) {
@@ -1515,8 +1673,18 @@ function renderChatReply({ text, intent, scenarios, sources = [], suggestedQuest
   if (suppress) {
     // The workspace chrome already confirms the switch; avoid duplicating it in chat.
   } else if (!messageId || !document.querySelector(`[data-assistant-message-id="${CSS.escape(messageId)}"]`)) {
+    if (assistantCanvasKey() === GENERAL_ASSISTANT_KEY) {
+      generalAssistantHistory.push({ role: 'agent', text: String(text || '').slice(0, 300) });
+      generalAssistantHistory = generalAssistantHistory.slice(-10);
+    }
     const streamId = `validated:${messageId || crypto.randomUUID?.() || Date.now()}`;
-    startAssistantStream({ streamId, messageId, intent, source: 'validated' });
+    startAssistantStream({
+      streamId,
+      messageId,
+      intent,
+      source: 'validated',
+      contextKey: designIntakeId ? `intake:${designIntakeId}` : undefined,
+    });
     appendAssistantStreamDelta({ streamId, delta: text || '' });
     endAssistantStream({ streamId, messageId, text: text || '', intent });
     renderChatGrounding({ sources, suggestedQuestions, actions, technicalDetails });
@@ -2353,13 +2521,15 @@ function runPlan(layerIndex) {
   ws.send(JSON.stringify({ type: 'run_plan', data: { plan: runnablePlan, layerIndex } }));
 }
 
+let testDesignProcessState = 'idle';
 function setAgentState(state) {
+  if (state === 'idle' && testDesignProcessState !== 'idle') state = testDesignProcessState;
   const dot=document.getElementById('status-dot'), lbl=document.getElementById('status-label');
-  const map={idle:{c:'var(--green)',l:'idle',cls:''},thinking:{c:'var(--amber)',l:'thinking',cls:'busy'},running:{c:'var(--sky)',l:'running',cls:'running'}};
+  const map={idle:{c:'var(--green)',l:'idle',cls:''},thinking:{c:'var(--amber)',l:'thinking',cls:'busy'},waiting:{c:'var(--amber)',l:'waiting',cls:'busy'},running:{c:'var(--sky)',l:'running',cls:'running'},failed:{c:'var(--red)',l:'needs attention',cls:'failed'}};
   const s=map[state]||map.idle;
   dot.style.background=s.c; dot.className='status-dot '+s.cls; lbl.textContent=s.l;
   if (state === 'running') updateChatPlaceholder('running');
-  else if (state === 'thinking') updateChatPlaceholder('thinking');
+  else if (state === 'thinking' || state === 'waiting') updateChatPlaceholder('thinking');
   else if (currentPlan && activeWorkspace === 'test_assets' && activeJourneyStage === 'plan') updateChatPlaceholder('planning');
   else updateChatPlaceholder(lastReportData?.summary?.failed > 0 ? 'failed' : 'idle');
 }
@@ -2456,16 +2626,23 @@ function showLibraryPreview(testCase, steps, { runnable = true } = {}) {
 
 function appendFeatureSessionMessage(message, session) {
   if (!message?.id) return;
-  const existing = document.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`);
+  const existing = document.getElementById('chat-msgs')
+    ?.querySelector(`[data-assistant-message-id="${CSS.escape(message.id)}"]`);
   if (existing) {
     existing.dataset.assistantContextKey = `session:${session.id}`;
+    if (message.kind === 'process_summary') renderProcessSummaryMessage(existing, message.structured?.summary || session.processSummary);
     renderedSessionMessageIds.add(message.id);
     return;
   }
-  if (renderedSessionMessageIds.has(message.id)) return;
   renderedSessionMessageIds.add(message.id);
   if (message.role === 'agent' && message.kind === 'analysis' && message.structured) {
     appendSessionAnalysisMessage(message, session);
+  } else if (message.role === 'agent' && message.kind === 'process_summary') {
+    const wrap = document.createElement('article');
+    wrap.className = 'session-process-summary-message';
+    wrap.dataset.assistantMessageId = message.id;
+    renderProcessSummaryMessage(wrap, message.structured?.summary || session.processSummary);
+    document.getElementById('chat-msgs').appendChild(wrap);
   } else if (message.role === 'agent' && message.kind === 'case_change' && message.structured) {
     appendSessionCaseChangeMessage(message, session);
   } else if (message.role === 'agent' && message.kind === 'context_update' && message.structured) {
@@ -2481,6 +2658,25 @@ function appendFeatureSessionMessage(message, session) {
   if (appended) appended.dataset.assistantContextKey = `session:${session.id}`;
 }
 
+function renderProcessSummaryMessage(wrap, summary) {
+  if (!summary) return;
+  const elapsedSeconds = Math.floor(Math.max(0, Number(summary.activeElapsedMs) || 0) / 1000);
+  const elapsed = `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
+  const paragraphs = String(summary.overview || '').split(/\n\n+/).filter(Boolean)
+    .map(paragraph => `<p>${esc(paragraph)}</p>`).join('');
+  const issues = (summary.issues || []).map(issue => `<li><strong>${esc(issue.caseTitle)} · ${esc(humanStatus(issue.classification))}</strong>
+    <p>${esc(issue.description)}</p>${issue.failedStep ? `<p>Failed step: ${esc(issue.failedStep)}</p>` : ''}
+    ${issue.functionalDefect ? issue.reproductionSteps?.length
+      ? `<details><summary>Steps to reproduce</summary><ol>${issue.reproductionSteps.map(step => `<li>${esc(step)}</li>`).join('')}</ol></details>`
+      : '<p>Reproduction steps were not recorded for this issue.</p>' : ''}</li>`).join('');
+  const updates = (summary.updates || []).map(update => `<li><time>${esc(update.at ? formatDate(update.at) : 'Time not recorded')}</time><p>${esc(update.text)}</p></li>`).join('');
+  wrap.innerHTML = `<header><span>Test Design summary</span><strong>${summary.outcome === 'completed' ? 'Process complete' : 'Process report'}</strong></header>
+    <div class="session-process-summary-overview">${paragraphs}</div>
+    ${issues ? `<section class="session-process-summary-issues"><h4>Issues and findings</h4><ul>${issues}</ul></section>` : ''}
+    <details class="session-process-history"><summary>All process updates <span>${(summary.updates || []).length} updates · active time ${elapsed}</span></summary>
+      ${updates ? `<ol>${updates}</ol>` : '<p>No process updates were recorded.</p>'}</details>`;
+}
+
 function intakeSourceDetails(source) {
   const values = [
     source.acceptanceCriteria,
@@ -2492,20 +2688,28 @@ function intakeSourceDetails(source) {
   return values.slice(0, 5).join(' · ') || source.excerpt || 'Structured source extracted.';
 }
 
-function designIntakeSummaryHtml(message) {
+function designIntakeSummaryHtml(message, intake = null) {
   const structured = message.structured || {};
   const sources = structured.sourceSummaries || [];
+  const knowledgeSources = structured.knowledgeSources || [];
+  const unresolvedQuestions = structured.gaps || [];
   const paragraphs = String(message.text || '')
     .split(/\n{2,}/)
     .map(value => value.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map(paragraph => unresolvedQuestions.length && /^Before I generate the cases, I need\b/i.test(paragraph)
+      ? `Before I generate the cases, I need ${unresolvedQuestions.length === 1 ? 'one requirement decision' : `${unresolvedQuestions.length} requirement decisions`} from you.`
+      : paragraph);
   const prose = paragraphs.map((paragraph, index) => {
     const lines = paragraph.split('\n').map(value => value.trim()).filter(Boolean);
     return `<p class="${index === 0 ? 'intake-summary-understanding' : index === 1 ? 'intake-summary-findings' : 'intake-summary-gaps'}">${lines.map(esc).join('<br>')}</p>`;
   }).join('');
   return `${prose}
-    ${sources.length ? `<details><summary>Source details · ${sources.length} source${sources.length === 1 ? '' : 's'}</summary>
-      <div class="intake-source-list">${sources.map(source => `<article class="intake-source"><div><strong>${esc(source.name || 'Session description')}</strong><span>${esc(String(source.kind || 'text').toUpperCase())}</span></div><p>${esc(intakeSourceDetails(source))}</p></article>`).join('')}</div>
+    ${sources.length || knowledgeSources.length || structured.knowledgeWarning ? `<details><summary>Source details · ${sources.length + knowledgeSources.length} source${sources.length + knowledgeSources.length === 1 ? '' : 's'}</summary>
+      <div class="intake-source-list">${sources.map(source => `<article class="intake-source"><div><strong>${esc(source.name || 'Session description')}</strong><span>${esc(String(source.kind || 'text').toUpperCase())}</span></div><p>${esc(intakeSourceDetails(source))}</p></article>`).join('')}
+        ${knowledgeSources.map(source => `<article class="intake-source"><div><strong>${esc(source.name)}</strong><span>APPLICATION KNOWLEDGE · ${esc(source.heading)}</span></div><p>${esc(source.excerpt)}</p></article>`).join('')}
+        ${structured.knowledgeWarning ? `<p class="analysis-warning">${esc(structured.knowledgeWarning)}</p>` : ''}
+      </div>
     </details>` : ''}`;
 }
 
@@ -2517,7 +2721,7 @@ function appendDesignIntakeAnalysisMessage(message, intake, { animate = false } 
   wrap.dataset.assistantContextKey = `intake:${intake.id}`;
   wrap.dataset.designIntakeAnalysis = structured.analysisId || '';
   if (!animate) {
-    wrap.innerHTML = designIntakeSummaryHtml(message);
+    wrap.innerHTML = designIntakeSummaryHtml(message, intake);
     wrap.dataset.streamComplete = 'true';
     document.getElementById('chat-msgs').appendChild(wrap);
     return wrap;
@@ -2531,7 +2735,7 @@ function appendDesignIntakeAnalysisMessage(message, intake, { animate = false } 
     wrapClass: 'intake-analysis-message',
     bubbleClass: 'intake-analysis-stream',
     finalize: ({ wrap: target }) => {
-      target.innerHTML = designIntakeSummaryHtml(message);
+      target.innerHTML = designIntakeSummaryHtml(message, activeDesignIntake || intake);
       target.dataset.assistantMessageId = message.id;
       target.dataset.assistantContextKey = `intake:${intake.id}`;
       target.dataset.designIntakeAnalysis = structured.analysisId || '';
@@ -2609,12 +2813,12 @@ function appendDesignIntakeFailureMessage(message, intake) {
 
 function intakeCommentaryPhase(message) {
   const kind = message.structured?.kind;
-  if (kind === 'validation_summary' || kind === 'certification_summary') return null;
   if (message.structured?.failure || message.structured?.issue) return null;
   if (message.kind !== 'certification') return null;
-  return kind === 'preflight' || /prepar|sandbox|selector|certif|verification/i.test(message.text || '')
+  return message.structured?.semanticMoment && /prepar|preflight|certif|converting|final/i.test(message.structured.semanticMoment)
+    || kind === 'preflight' || /prepar|sandbox|selector|certif|verification|browser steps|reset application/i.test(message.text || '')
     ? 'Preparation'
-    : 'Thinking';
+    : 'Analysis';
 }
 
 function appendDesignIntakeCommentary(message, intake, phase) {
@@ -2624,16 +2828,11 @@ function appendDesignIntakeCommentary(message, intake, phase) {
   });
   wrap.classList.add('intake-commentary-message');
   wrap.dataset.intakeCommentaryPhase = phase;
+  wrap.dataset.messageAt = message.at || '';
 }
 
 function collapseDesignIntakeCommentary(intake) {
-  const terminal = new Set([
-    'preflight_blocked',
-    'validation_complete',
-    'certification_blocked',
-    'converted',
-    'failed',
-  ]);
+  const terminal = new Set(['converted', 'superseded']);
   if (!terminal.has(intake.status)) return;
   const messages = document.getElementById('chat-msgs');
   messages.querySelectorAll(
@@ -2642,17 +2841,16 @@ function collapseDesignIntakeCommentary(intake) {
   const commentary = [...messages.querySelectorAll(
     `.intake-commentary-message[data-assistant-context-key="intake:${CSS.escape(intake.id)}"]`,
   )];
-  for (const phase of ['Thinking', 'Preparation']) {
-    const rows = commentary.filter(row => row.dataset.intakeCommentaryPhase === phase);
-    if (!rows.length) continue;
-    const section = document.createElement('details');
-    section.className = 'intake-commentary-history';
-    section.dataset.intakeCommentaryId = intake.id;
-    section.dataset.assistantContextKey = `intake:${intake.id}`;
-    section.innerHTML = `<summary>${esc(phase)} <span>${rows.length} update${rows.length === 1 ? '' : 's'}</span></summary><div>${rows.map(row => `<p>${esc(row.querySelector('.bubble')?.textContent || '')}</p>`).join('')}</div>`;
-    rows[0].replaceWith(section);
-    rows.slice(1).forEach(row => row.remove());
-  }
+  if (!commentary.length) return;
+  const section = document.createElement('details');
+  section.className = 'intake-commentary-history';
+  section.dataset.intakeCommentaryId = intake.id;
+  section.dataset.assistantContextKey = `intake:${intake.id}`;
+  const elapsedSeconds = Math.floor(Math.max(0, Number(intake.processClock?.elapsedMs) || 0) / 1000);
+  const elapsedLabel = `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
+  section.innerHTML = `<summary>All process updates <span>${commentary.length} updates · elapsed ${elapsedLabel}</span></summary><div>${commentary.map(row => `<p><time>${esc(row.dataset.messageAt ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(new Date(row.dataset.messageAt)) : '')}</time> ${esc(row.querySelector('.bubble')?.textContent || '')}</p>`).join('')}</div>`;
+  commentary[0].replaceWith(section);
+  commentary.slice(1).forEach(row => row.remove());
 }
 
 function pageDesignIntakeQuestion(intakeId, direction) {
@@ -2686,6 +2884,14 @@ function persistDesignIntakeGapDrafts() {
 
 function selectDesignIntakeGapDraft(intakeId, gapId, optionId) {
   if (!activeDesignIntake || activeDesignIntake.id !== intakeId) return;
+  if (gapId === 'performance_scope_target' && optionId === 'performance_include') {
+    const input = document.getElementById(`intake-custom-answer-${gapId}`);
+    if (input) {
+      input.placeholder = 'Enter a target, e.g. P95 under 500 ms';
+      input.focus();
+    }
+    return;
+  }
   activeDesignIntake = {
     ...activeDesignIntake,
     draftGapAnswers: {
@@ -2837,13 +3043,47 @@ function renderDesignIntakeQuestion(intake) {
   }
 }
 
+function designReviewMarkup(review) {
+  if (!review || !review.scopeHash) return '';
+  if (review.status !== 'completed') {
+    const message = review.status === 'stale'
+      ? 'The proposal changed after this advisory review. The cases remain editable and the previous findings are no longer current.'
+      : 'The local advisory review is unavailable. The grounded proposal remains available for QA review.';
+    return `<section class="design-review unavailable" aria-label="AI Test Design Review"><header><div><span>Design Review</span><h4>Advisory review unavailable</h4></div><small>${esc(review.status)}</small></header><p>${esc(message)}</p></section>`;
+  }
+  const findings = Array.isArray(review.findings) ? review.findings : [];
+  const sections = [
+    ['Strong coverage', findings.filter(item => item.type === 'strength')],
+    ['Needs attention', findings.filter(item => ['gap', 'weak_coverage', 'risk', 'review_priority'].includes(item.type))],
+    ['Possible overlap', findings.filter(item => item.type === 'redundancy')],
+    ['Ambiguity or conflict', findings.filter(item => ['ambiguity', 'conflict'].includes(item.type))],
+  ].filter(([, items]) => items.length);
+  const findingMarkup = finding => `<article class="design-review-finding ${esc(finding.priority)}">
+    <div><strong>${esc(finding.title)}</strong><span>${esc(finding.priority)} · ${esc(finding.confidence)} confidence</span></div>
+    <p>${esc(finding.explanation)}</p>
+    ${finding.rationale || finding.caseIds?.length || finding.intelligenceIds?.length ? `<details><summary>Why this was surfaced</summary>${finding.rationale ? `<p>${esc(finding.rationale)}</p>` : ''}<div class="design-review-refs">${(finding.caseIds || []).map(id => `<span>Case · ${esc(id)}</span>`).join('')}${(finding.intelligenceIds || []).map(id => `<span>Requirement · ${esc(id)}</span>`).join('')}</div></details>` : ''}
+  </article>`;
+  return `<section class="design-review" aria-label="AI Test Design Review">
+    <header><div><span>AI Test Design Review</span><h4>Behavioral coverage review</h4></div><small>Advisory</small></header>
+    ${review.summary ? `<p>${esc(review.summary)}</p>` : ''}
+    ${sections.length ? `<div class="design-review-sections">${sections.map(([title, items]) => `<section><h5>${esc(title)} <span>${items.length}</span></h5>${items.map(findingMarkup).join('')}</section>`).join('')}</div>` : '<p>No material coverage concerns were returned by the local review.</p>'}
+  </section>`;
+}
+
 function renderDesignIntakeWorkflow(intake) {
   const messages = document.getElementById('chat-msgs');
-  removeAssistantActivity();
-  messages.querySelectorAll(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`).forEach(element => element.remove());
+  const transientActivity = document.getElementById('assistant-activity-wrap');
+  if (transientActivity?.dataset.designIntakeWorkflow !== intake.id) transientActivity?.remove();
+  const workflowSelector = `[data-design-intake-workflow="${CSS.escape(intake.id)}"]`;
+  const existingWorkflow = messages.querySelector(workflowSelector);
+  messages.querySelectorAll(workflowSelector).forEach(element => {
+    if (element !== existingWorkflow) element.remove();
+  });
   renderDesignIntakeQuestion(intake);
   const activeSummaryStream = messages.querySelector(`[data-design-intake-analysis][data-assistant-context-key="intake:${CSS.escape(intake.id)}"][data-stream-complete="false"]`);
-  if (activeSummaryStream && ['awaiting_answers', 'waiting_for_confirmation'].includes(intake?.status)) {
+  const summaryStreamIsRunning = activeSummaryStream
+    && [...assistantStreams.values()].some(stream => stream.wrap === activeSummaryStream);
+  if (summaryStreamIsRunning && ['awaiting_answers', 'awaiting_layer_selection', 'waiting_for_confirmation'].includes(intake?.status)) {
     return messages.lastElementChild;
   }
   const status = intake.status || 'collecting_context';
@@ -2855,24 +3095,27 @@ function renderDesignIntakeWorkflow(intake) {
   const certification = intake.certification || null;
   const preflight = intake.preflight || null;
   const reconnaissance = intake.reconnaissance || {};
+  const testStrategy = intake.testStrategy || analysis.testStrategy || {};
   const statusCopy = {
     analyzing: ['Reading context', 'AEGIS is extracting requirements and checking for gaps.'],
     awaiting_answers: ['Requirement decisions needed', 'Review every question, then submit all answers together.'],
+    awaiting_layer_selection: ['Choose testing layers', 'Review the recommendations, then choose which runnable layer to generate.'],
     generating_cases: ['Preparing proposals', 'AEGIS is generating risk-ranked cases from confirmed facts.'],
-    waiting_for_confirmation: ['Test proposal ready', 'Review, approve, or modify the proposed cases. Sandbox validation has not started.'],
-    environment_blocked: ['Application alignment blocked', 'The documented requirements do not currently match the configured application environment.'],
-    preflighting: ['Checking executable coverage', preflight?.activity?.message || 'AEGIS is compiling and running the proposal in the reset sandbox.'],
-    preflight_blocked: ['Sandbox preflight needs review', preflight?.activity?.message || 'A proposed test could not be verified without hiding a real issue.'],
-    validation_complete: ['Validation complete', 'Review selector corrections and possible defects before creating the test plan.'],
-    reviewing_cases: ['Review preflighted coverage', preflight?.status === 'passed'
-      ? 'Every selected case passed the reset-sandbox preflight. Review the evidence before final certification.'
-      : 'AEGIS is preparing executable evidence for the proposed cases.'],
-    preparing_plan: ['Preparing browser steps', certification?.activity?.message || 'AEGIS is validating every selected case before execution.'],
-    certifying: ['Certifying the proposed tests', certification?.activity?.message || 'AEGIS is running the approved tests in the background.'],
+    waiting_for_confirmation: ['Test proposal ready', 'Review the cases and approve the ones you want. Nothing runs until you approve.'],
+    environment_blocked: ['Application page needs attention', 'The documented behavior does not match what is currently available in the application.'],
+    preflighting: ['Preparing and checking tests', preflight?.activity?.message || 'I’m matching each browser action to the page and checking that every case has a clear expected result.'],
+    preparation_complete: ['Tests ready to run', 'The browser steps are ready. I’m starting the application checks automatically now.'],
+    preflight_blocked: ['Some cases need attention', preflight?.activity?.message || 'Review the case shown below. Cases that passed are still saved.'],
+    validation_complete: ['Application check complete', 'Review any selector changes or possible product issues before creating the Test Design.'],
+    reviewing_cases: ['Review checked cases', preflight?.status === 'passed'
+      ? 'Every selected case passed a clean-start application check. The final approval runs them again before saving the design.'
+      : 'I’m preparing the browser actions and expected results for the approved cases.'],
+    preparing_plan: ['Preparing tests', certification?.activity?.message || 'I’m checking that each approved case has usable browser actions and expected results.'],
+    certifying: ['Running approved tests', certification?.activity?.message || 'I’m running the approved cases in the application and checking their expected results.'],
     awaiting_repair_review: ['Automation repair needs review', certification?.activity?.message || 'Review the exact step change before certification continues.'],
     certification_blocked: ['Certification needs QA review', certification?.activity?.message || 'A test could not be safely repaired or verified.'],
-    converting: ['Creating Test Design', 'All browser steps are valid. The ready plan and private sources are being committed.'],
-    converted: ['Test Design ready', 'The approved cases and prepared browser plan are ready to run.'],
+    converting: ['Saving Test Design', 'The approved tests passed. I’m saving the Test Design and starting its application run.'],
+    converted: ['Test Design ready', 'The approved tests have run in the application. Open Run to review their results; promotion is optional.'],
     superseded: ['Intake closed', 'A newer intake or unrelated conversation replaced this draft.'],
     failed: ['Analysis paused', analysis.error || 'AEGIS could not safely complete grounded analysis. Your sources remain available.'],
     stale: ['Analysis needs refresh', analysis.error || 'Analyze the retained sources again before continuing.'],
@@ -2889,9 +3132,11 @@ function renderDesignIntakeWorkflow(intake) {
     'waiting_for_confirmation',
     'collecting_context',
     'analyzing',
+    'awaiting_layer_selection',
     'generating_cases',
     'environment_blocked',
     'preflighting',
+    'preparation_complete',
     'preflight_blocked',
     'validation_complete',
     'preparing_plan',
@@ -2906,7 +3151,7 @@ function renderDesignIntakeWorkflow(intake) {
     return messages.lastElementChild;
   }
   const card = document.createElement('article');
-  card.className = ['reviewing_cases', 'waiting_for_confirmation', 'validation_complete'].includes(status)
+  card.className = ['awaiting_layer_selection', 'reviewing_cases', 'waiting_for_confirmation', 'validation_complete', 'preparation_complete'].includes(status)
     ? 'design-intake-workflow'
     : ['awaiting_repair_review', 'certification_blocked', 'preflight_blocked', 'environment_blocked'].includes(status)
       ? 'design-intake-decision'
@@ -2931,7 +3176,7 @@ function renderDesignIntakeWorkflow(intake) {
     return `<div class="intake-risk-group" data-risk="${risk}">
       <header><strong>${esc(risk)}</strong><span>${group.length} case${group.length === 1 ? '' : 's'}</span></header>
       ${group.map(testCase => `<article class="intake-case-card intake-proposal-case" data-design-intake-proposal-case="${esc(testCase.id)}">
-        <input type="checkbox" data-intake-proposal-selected ${selected.has(testCase.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''} aria-label="Include ${esc(testCase.title)}">
+        <input type="checkbox" data-intake-proposal-selected ${selected.has(testCase.id) ? 'checked' : ''} ${disabled || !new Set(testStrategy.selectedLayers || ['UI']).has(testCase.layer || 'UI') ? 'disabled' : ''} aria-label="Include ${esc(testCase.title)}">
         <div class="intake-case-fields">
           <input data-intake-proposal-field="title" value="${esc(testCase.title)}" ${disabled ? 'disabled' : ''} aria-label="Case title">
           <select data-intake-proposal-field="priority" ${disabled ? 'disabled' : ''} aria-label="Priority">${['critical', 'high', 'medium', 'low'].map(value => `<option value="${value}" ${testCase.priority === value ? 'selected' : ''}>${value[0].toUpperCase() + value.slice(1)}</option>`).join('')}</select>
@@ -2941,17 +3186,43 @@ function renderDesignIntakeWorkflow(intake) {
       </article>`).join('')}
     </div>`;
   }).join('');
+  const strategyLayers = (testStrategy.recommendations || [])
+    .filter(item => item?.type && Array.isArray(item.evidenceIds) && item.evidenceIds.length && item.reason)
+    .map(item => [item.type, item.label || item.type, item]);
+  const selectedLayers = new Set(testStrategy.selectedLayers || ['UI']);
+  const strategyLocked = ['converted', 'superseded', 'preparing_plan', 'certifying', 'awaiting_repair_review', 'converting'].includes(status);
+  const proposalStrategyMarkup = `<section class="intake-test-strategy" data-design-intake-strategy="${esc(intake.id)}" aria-label="Testing layers">
+    <header><strong>Recommended testing layers</strong><span>Only layers supported by your requirements or observed application behavior are shown. UI cases are the only layer runnable in this Test Design today.</span></header>
+    ${strategyLayers.length ? `<div class="intake-test-strategy-options">${strategyLayers.map(([type, label, item]) => {
+      const available = type === 'UI';
+      const explanation = testingScopeExplanation(item, intake);
+      const details = `<p>${esc(explanation.reason)}</p>${explanation.basis ? `<p>${esc(explanation.basis)}</p>` : ''}`;
+      return `<label class="intake-test-strategy-option ${available ? 'available' : 'deferred'}">
+        <input type="checkbox" role="switch" data-intake-test-layer="${type}" ${selectedLayers.has(type) ? 'checked' : ''} ${strategyLocked ? 'disabled' : ''} aria-label="${esc(label)}">
+        <span><strong>${esc(label)} · Recommended${!available ? ' · Not yet runnable' : ''}</strong>
+          <details><summary>Why this fits</summary>${details}</details>
+          ${!available ? '<small class="strategy-prerequisites">Selecting this layer records your preference only; it adds no cases and will not be executed.</small>' : ''}
+        </span>
+      </label>`;
+    }).join('')}</div>` : '<p class="intake-test-strategy-empty">There is not enough evidence to recommend a testing layer yet.</p>'}<small data-intake-strategy-status aria-live="polite">${testStrategy.updatedAt ? 'Saved with this design.' : ''}</small>
+  </section>`;
   const activePreflightIssue = preflightIssues[0] || null;
   const preflightIssueCards = (activePreflightIssue ? [activePreflightIssue] : []).map(issue => {
-    const autoFix = issue.availableActions?.includes('auto_fix');
     const manualDecision = ['functional_defect', 'unknown'].includes(issue.type);
+    const environmentDecision = issue.type === 'environment_error';
+    const preparationDecision = issue.type === 'preparation_error';
+    const selectorDecision = ['selector_issue', 'automation_unresolved'].includes(issue.type);
+    const issueMessage = preparationDecision || selectorDecision
+      ? 'I could not match one of this case’s steps to a usable control or expected result, so I stopped before treating it as an application failure. Edit this case or exclude it; other prepared cases are kept.'
+      : issue.error || 'This test case needs QA review.';
     return `<article class="intake-preflight-issue" data-preflight-case-issue="${esc(issue.caseId)}">
       <header><span>${esc(issue.type.replace(/_/g, ' '))}</span><strong>${esc(issue.caseTitle || issue.caseId)}</strong></header>
-      <p>${esc(issue.error || 'This test case needs QA review.')}</p>
+      <p>${esc(issueMessage)}</p>
       <details><summary>Review evidence</summary><p>Failed step: ${esc(stepLabel(issue.failedStep))}</p><pre>${esc(JSON.stringify(issue.evidence || {}, null, 2))}</pre></details>
       <footer>
-        ${autoFix ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Auto-fix available</button>` : ''}
-        ${!manualDecision && !autoFix ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Retry this case</button>` : ''}
+        ${environmentDecision ? `<button class="btn primary compact" ${actionAttrs('retryDesignIntakePreflightCase', [issue.caseId])}>Retry after environment fix</button>` : ''}
+        ${preparationDecision || selectorDecision ? `<button class="btn primary compact" data-ui-action="edit-blocked-design-intake">Edit test case</button><button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>` : ''}
+        ${!manualDecision && !environmentDecision && !preparationDecision && !selectorDecision ? '<span class="preflight-review-required">No safe automatic change was available. Review the case details before deciding what to do.</span>' : ''}
         ${manualDecision ? `<details class="intake-manual-decision"><summary>Review manually</summary><div>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="keep">Keep and retry later</button>
           <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(issue.caseId)}" data-decision="exclude">Exclude from plan</button>
@@ -2980,7 +3251,7 @@ function renderDesignIntakeWorkflow(intake) {
         </article>`).join('')}</section>
         <footer><button class="btn primary compact" data-ui-action="recheck-design-intake-environment">Recheck application</button></footer>`
     : status === 'preflight_blocked'
-      ? `<header><span>Targeted preflight review</span><strong>Case 1 of ${preflightIssues.length || 1} needing attention</strong><p>Resolve this case to continue to the next. Passed cases and prepared steps are preserved.</p></header>
+      ? `<header><span>Case review</span><strong>Case 1 of ${preflightIssues.length || 1} needing attention</strong><p>Choose what to do with this case. Cases that passed and their prepared steps are kept.</p></header>
         <section class="intake-preflight-issues">${preflightIssueCards || `<article class="intake-preflight-issue"><p>${esc(preflightIssue?.error || statusCopy[1])}</p></article>`}</section>
         <footer>${preflightIssue?.type === 'environment_error' && !preflightIssue?.caseId ? '<button class="btn primary compact" data-ui-action="recheck-design-intake-environment">Recheck application</button>' : ''}</footer>`
     : status === 'certification_blocked'
@@ -2992,9 +3263,15 @@ function renderDesignIntakeWorkflow(intake) {
         <footer><button class="btn ghost compact" data-ui-action="edit-blocked-design-intake">Edit test cases</button><button class="btn primary compact" data-ui-action="${certification?.status === 'interrupted' ? 'resume-design-intake-certification' : 'retry-design-intake-case'}">${certification?.status === 'interrupted' ? 'Resume certification' : 'Retry after application fix'}</button></footer>`
     : status === 'failed'
       ? `<span>Analysis paused</span><p>${esc(statusCopy[1])}</p>${analysis.technicalError ? `<details><summary>Technical details</summary><pre>${esc(analysis.technicalError)}</pre></details>` : ''}<button class="btn primary compact" data-ui-action="retry-design-intake-analysis">Retry analysis</button>`
+    : status === 'awaiting_layer_selection'
+      ? `<header><span>Testing scope</span><strong>Choose what to generate</strong><p>Only selected UI testing can generate cases and run today. Other selected layers are saved as recommendations, but will not create or execute cases.</p></header>
+        ${proposalStrategyMarkup}
+        <footer><button class="btn primary compact" data-ui-action="generate-design-intake-cases" ${selectedLayers.has('UI') && strategyLayers.some(([type]) => type === 'UI') ? '' : 'disabled'}>Generate UI cases</button></footer>`
     : ['waiting_for_confirmation', 'reviewing_cases'].includes(status)
       ? `<header><span>Test proposal</span><strong>${cases.length} cases proposed</strong><p>${status === 'reviewing_cases' ? 'Update these fields directly or describe the change in chat. Nothing will run until you approve the selection.' : 'Edit the proposed coverage directly, exclude cases with their checkboxes, or use Modify for conversational changes.'}</p></header>
         <section class="intake-proposal-counts">${['critical', 'high', 'medium', 'low'].map(risk => `<div><span>${risk[0].toUpperCase() + risk.slice(1)}</span><strong>${cases.filter(testCase => testCase.priority === risk).length}</strong></div>`).join('')}</section>
+        ${proposalStrategyMarkup}
+        ${designReviewMarkup(analysis.testDesignReview)}
         <section class="intake-case-review" data-intake-case-review>
           <div class="intake-case-review-scroll" data-intake-case-review-scroll>
             ${proposalCaseGroups()}
@@ -3009,7 +3286,7 @@ function renderDesignIntakeWorkflow(intake) {
           const passed = (preflight?.caseResults || []).filter(result => result.status === 'passed').length;
           const corrections = preflight?.selectorCorrections || [];
           const defects = preflight?.excludedDefects || [];
-          return `<header><span>Validation complete</span><strong>Sandbox validation finished</strong><p>The automation loop corrected selectors only. Possible application defects remain visible and are excluded from this plan.</p></header>
+          return `<header><span>Application check complete</span><strong>Here’s what passed and what needs review</strong><p>Passed cases are ready. Any listed correction changes test automation only; possible application issues remain visible for your decision.</p></header>
             <section class="intake-validation-counts">
               <div><span>Passed</span><strong>${passed} cases</strong></div>
               <div><span>Auto-corrected</span><strong>${corrections.length} selector issue${corrections.length === 1 ? '' : 's'}</strong></div>
@@ -3022,30 +3299,60 @@ function renderDesignIntakeWorkflow(intake) {
               <button class="btn ghost compact" data-ui-action="resolve-design-intake-defect" data-case-id="${esc(item.caseId)}" data-decision="known_defect" ${item.decision === 'known_defect' ? 'disabled' : ''}>${item.decision === 'known_defect' ? 'Known defect' : 'Mark as known defect'}</button>
             </div></li>`).join('')}</ul><p>Kept cases remain in the real execution plan. Excluded and known-defect cases stay in the intake audit.</p></section>` : ''}
             <footer>
-              <button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Create test plan (${selected.size})</button>
+              <button class="btn primary compact" data-ui-action="approve-design-intake" ${selected.size ? '' : 'disabled'}>Approve &amp; create (${selected.size})</button>
               ${corrections.length ? '<button class="btn ghost compact" data-ui-action="review-intake-validation-detail" data-detail="corrections">Review corrections</button>' : ''}
               ${defects.length ? '<button class="btn ghost compact" data-ui-action="review-intake-validation-detail" data-detail="defects">Review defect</button>' : ''}
             </footer>`;
         })()
+    : status === 'preparation_complete'
+      ? (() => {
+          const handoffFailed = [...(intake.conversation || [])].reverse().some(message =>
+            message.structured?.kind === 'automatic_certification_handoff_error'
+          );
+          return `<header><span>${handoffFailed ? 'Application checks need a retry' : 'Ready for your approval'}</span><strong>${preflight?.preparedPlans?.length || 0} cases are ready</strong><p>${handoffFailed
+            ? 'The browser steps are prepared, but the application checks did not start. Retry the approved cases here; you do not need to review them again.'
+            : 'The browser steps are ready. AEGIS is creating the Test Design and starting the approved application run.'}</p></header>
+            ${handoffFailed ? '<footer><span>The automatic handoff needs attention. Review the Test Design in Run before retrying.</span></footer>' : '<footer><button class="btn primary compact" disabled>Starting automatic run…</button></footer>'}`;
+        })()
     : (() => {
       const activity = preflight?.activity || certification?.activity || intake.transientActivity || {};
-      const progress = (preflight || certification) && (preflight?.totalCases || certification?.totalCases)
-        ? `${preflight?.completedCases || certification?.completedCases || 0} of ${preflight?.totalCases || certification?.totalCases || 0}`
+      const preparationProgress = preflight?.preparationProgress;
+      const isPreparing = ['queued', 'preparing'].includes(preflight?.status)
+        || status === 'preflighting' && ['preparing_steps', 'preparing_preflight'].includes(preflight?.activity?.phase);
+      const progressCurrent = isPreparing
+        ? preparationProgress?.completedPreparations ?? preparationProgress?.completedCases ?? preflight?.completedCases ?? 0
+        : preflight?.completedCases ?? certification?.completedCases ?? 0;
+      const progressTotal = isPreparing
+        ? preparationProgress?.totalCases ?? preflight?.totalCases ?? selected.size
+        : preflight?.totalCases ?? certification?.totalCases ?? 0;
+      const progress = progressTotal > 0
+        ? `${Math.min(progressCurrent, progressTotal)} of ${progressTotal}`
         : '';
       return `<span class="assistant-activity-label">${esc(activity.label || statusCopy[0])}</span>${progress ? `<small>${esc(progress)}</small>` : ''}`;
     })();
+  if (existingWorkflow?.isConnected) {
+    const caseList = existingWorkflow.querySelector('[data-intake-case-review-scroll]');
+    const caseListScrollTop = caseList?.scrollTop || 0;
+    existingWorkflow.className = card.className;
+    if (card.id) existingWorkflow.id = card.id;
+    else existingWorkflow.removeAttribute('id');
+    if (card.hasAttribute('role')) existingWorkflow.setAttribute('role', card.getAttribute('role'));
+    else existingWorkflow.removeAttribute('role');
+    if (card.hasAttribute('aria-live')) existingWorkflow.setAttribute('aria-live', card.getAttribute('aria-live'));
+    else existingWorkflow.removeAttribute('aria-live');
+    existingWorkflow.innerHTML = card.innerHTML;
+    const nextCaseList = existingWorkflow.querySelector('[data-intake-case-review-scroll]');
+    if (nextCaseList) nextCaseList.scrollTop = caseListScrollTop;
+    return existingWorkflow;
+  }
   messages.appendChild(card);
-  const space = document.createElement('div');
-  space.className = 'assistant-context-reset-space';
-  space.setAttribute('aria-hidden', 'true');
-  messages.appendChild(space);
   return card;
 }
 
 function upgradeStreamedIntakeSummary(existing, message, intake) {
   const streamId = existing.dataset.assistantStreamId;
   const stream = streamId ? assistantStreams.get(streamId) : null;
-  if (stream?.raf) window.clearTimeout(stream.raf);
+  if (stream?.raf) window.cancelAnimationFrame(stream.raf);
   if (streamId) assistantStreams.delete(streamId);
 
   existing.className = 'intake-analysis-message';
@@ -3054,7 +3361,7 @@ function upgradeStreamedIntakeSummary(existing, message, intake) {
   existing.dataset.assistantContextKey = `intake:${intake.id}`;
   existing.dataset.designIntakeAnalysis = message.structured?.analysisId || intake.analysis?.id || '';
   existing.dataset.streamComplete = 'true';
-  existing.innerHTML = designIntakeSummaryHtml(message);
+  existing.innerHTML = designIntakeSummaryHtml(message, intake);
   streamedAssistantMessageIds.add(message.id);
   return existing;
 }
@@ -3130,13 +3437,23 @@ function appendDesignIntakeMessage(message, intake, { animate = false } = {}) {
 function showDesignIntakeConversation(intake, { announce = false, passive = false } = {}) {
   if (!intake?.id) return;
   const messages = document.getElementById('chat-msgs');
+  const contextKey = `intake:${intake.id}`;
   const wasNearLatest = !messages
     || messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
   if (intake.status === 'superseded') {
+    delete assistantConversationRegistry[contextKey];
+    delete assistantConversationEntities[contextKey];
     if (activeDesignIntake?.id === intake.id) clearAssistantContext({ supersede: false });
+    else renderAssistantConversationPicker();
     return;
   }
-  if (passive && activeDesignIntake?.id && activeDesignIntake.id !== intake.id) return;
+  registerAssistantConversation(contextKey, {
+    type: 'test_design_intake',
+    label: intake.title || 'New test design',
+    updatedAt: intake.updatedAt,
+  }, intake);
+  if (passive && assistantCanvasKey() !== contextKey && activeDesignIntake?.id !== intake.id) return;
+  prepareAssistantCanvas(contextKey);
   document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
     if (workflow.dataset.designIntakeWorkflow === intake.id) return;
     workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
@@ -3147,7 +3464,7 @@ function showDesignIntakeConversation(intake, { announce = false, passive = fals
   activeSessionChatId = null;
   activeExplanationContext = null;
   activeDesignIntake = intake;
-  activeAssistantContextKey = `intake:${intake.id}`;
+  activeAssistantContextKey = contextKey;
   activeAssistantContextLabel = 'New test design';
   messages.querySelectorAll(
     `.intake-summary-coverage[data-assistant-context-key="intake:${CSS.escape(intake.id)}"],
@@ -3158,14 +3475,15 @@ function showDesignIntakeConversation(intake, { announce = false, passive = fals
   ).forEach(element => element.remove());
   const hydrated = hydratedDesignIntakes.has(intake.id);
   (intake.conversation || []).slice(-30).forEach(message => appendDesignIntakeMessage(message, intake, { animate: hydrated }));
-  const introId = `intake-intro:${intake.id}`;
+  renderDesignIntakeQuestion(intake);
   if (announce && !(intake.conversation || []).length
-    && !document.querySelector(`[data-assistant-message-id="${CSS.escape(introId)}"]`)) {
-    const intro = streamDesignIntakeText({
-      id: introId,
-      text: 'What feature or product change are you testing? Add a brief description and attach requirements or test data in the same message.',
-    }, intake);
-    intro?.classList.add('assistant-intake-start');
+    && !messages.querySelector(`[data-assistant-intake-empty="${CSS.escape(intake.id)}"]`)) {
+    const intro = document.createElement('div');
+    intro.className = 'assistant-thread-empty assistant-intake-start';
+    intro.dataset.assistantIntakeEmpty = intake.id;
+    intro.dataset.assistantContextKey = contextKey;
+    intro.innerHTML = '<strong>Start a new Test Design</strong><p>Describe the feature or product change, then attach requirements or test data in the same message.</p>';
+    messages.appendChild(intro);
   }
   document.querySelectorAll('.assistant-context-reset-space').forEach(element => element.remove());
   renderDesignIntakeWorkflow(intake);
@@ -3185,6 +3503,8 @@ async function discardDesignIntake() {
   const intakeId = activeDesignIntake.id;
   try {
     await uiTesting?.discardDesignIntake?.(intakeId);
+    delete assistantConversationRegistry[`intake:${intakeId}`];
+    delete assistantConversationEntities[`intake:${intakeId}`];
     activeDesignIntake = null;
     clearAssistantContext({ supersede: false });
     addChatMsg('The provisional Test Design was discarded. No Test Design entry was created.', 'agent');
@@ -3198,13 +3518,20 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
     if (activeSessionChatId) clearAssistantContext();
     return;
   }
+  const contextKey = `session:${session.id}`;
+  registerAssistantConversation(contextKey, {
+    type: 'test_design',
+    label: /^untitled\b/i.test(session.title || '') ? 'New test design' : session.title,
+    updatedAt: session.updatedAt,
+  }, session);
   if (passive && activeSessionChatId !== session.id) return;
+  prepareAssistantCanvas(contextKey);
   document.querySelectorAll('.design-intake-workflow').forEach(workflow => {
     workflow.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = true; });
   });
   activeDesignIntake = null;
   activeExplanationContext = null;
-  activeAssistantContextKey = `session:${session.id}`;
+  activeAssistantContextKey = contextKey;
   activeAssistantContextLabel = /^untitled\b/i.test(session.title) ? 'New test design' : session.title;
   activeSessionChatId = session.id;
   const sessionActions = document.getElementById('session-chat-actions');
@@ -3215,7 +3542,13 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
     analyzeButton.title = ready ? 'Analyze the saved design context' : 'Save a meaningful title and testing goal before analysis';
   }
   renderAttachedAssistantContext();
-  (session.conversation || []).slice(-30).forEach(message => appendFeatureSessionMessage(message, session));
+  const summarizedMessages = new Set((session.processSummary?.updates || []).map(update => update.id));
+  (session.conversation || []).slice(-100).filter(message =>
+    message.kind !== 'process_summary'
+      && (message.role !== 'agent' || (!session.processSummary
+        ? !summarizedMessages.has(message.id)
+        : ['case_change', 'context_update'].includes(message.kind)))
+  ).forEach(message => appendFeatureSessionMessage(message, session));
   const introId = `session-intro:${session.id}`;
   if (announce && !(session.conversation || []).length
     && !document.querySelector(`[data-assistant-message-id="${CSS.escape(introId)}"]`)) {
@@ -3226,6 +3559,26 @@ function showFeatureSessionConversation(session, { announce = false, passive = f
   }
   ensureSessionContextSummary(session, { fresh: freshContext });
   focusAssistantContext(`session:${session.id}`, freshContext ? 'start' : 'nearest');
+  if (session.processSummary) {
+    const messages = document.getElementById('chat-msgs');
+    const summaryId = `process-summary:${session.sourceIntakeId || session.id}`;
+    let wrap = [...messages.querySelectorAll('.session-process-summary-message')]
+      .find(item => item.dataset.assistantMessageId === summaryId);
+    if (!wrap) {
+      wrap = document.createElement('article');
+      wrap.className = 'session-process-summary-message';
+      wrap.dataset.assistantMessageId = summaryId;
+      wrap.dataset.assistantContextKey = contextKey;
+      messages.appendChild(wrap);
+    }
+    const history = new Map((session.processSummary.updates || []).map(update => [update.id, update]));
+    (session.conversation || []).filter(message => message.role === 'agent' && message.kind !== 'process_summary')
+      .forEach(message => history.set(message.id, { id: message.id, at: message.at || null, text: message.text || '' }));
+    renderProcessSummaryMessage(wrap, {
+      ...session.processSummary,
+      updates: [...history.values()].filter(update => update.text?.trim()),
+    });
+  }
   document.getElementById('chat-intent-badge').textContent = 'test design';
   saveCurrentUiWorkspace();
 }
@@ -3285,6 +3638,7 @@ function discussFeatureSession(session) {
 
 function triggerSessionAttachment() {
   if (activeDesignIntake?.status === 'awaiting_answers') return toast('Answer the active requirement question before attaching more files.');
+  if (activeDesignIntake?.status === 'awaiting_layer_selection') return toast('Choose testing layers before attaching more files.');
   if (['preparing_plan', 'certifying', 'awaiting_repair_review', 'certification_blocked', 'converting'].includes(activeDesignIntake?.status)) {
     return toast('Complete the active Test Design certification step before attaching more files.');
   }
@@ -3337,8 +3691,34 @@ uiTesting = initUiTesting({
   onNavigate: switchWorkspaceTab,
   onSessionConversation: showFeatureSessionConversation,
   onDesignIntake: (intake, options = {}) => {
-    showDesignIntakeConversation(intake, { announce: !!options.creation, passive: !!options.passive });
+    if (options.workflowOnly) {
+      if (activeDesignIntake?.id === intake?.id) activeDesignIntake = intake;
+      if (activeDesignIntake?.id === intake?.id) renderDesignIntakeWorkflow(intake);
+      return;
+    }
+    if (options.activityOnly) {
+      if (activeDesignIntake?.id === intake?.id) {
+        activeDesignIntake = intake;
+        const activity = intake.transientActivity || intake.preflight?.activity || intake.certification?.activity;
+        if (activity?.label) {
+          const workflow = document.querySelector(`[data-design-intake-workflow="${CSS.escape(intake.id)}"]`);
+          const label = workflow?.classList.contains('assistant-activity')
+            ? workflow.querySelector('.assistant-activity-label') : null;
+          if (label) label.textContent = activity.label;
+          else showAssistantActivity(activity.label, { contextKey: `intake:${intake.id}` });
+        }
+      }
+      return;
+    }
+    showDesignIntakeConversation(intake, {
+      announce: !!options.creation,
+      passive: !!options.passive,
+    });
     if (options.creation) setAssistantOpen(true);
+  },
+  onProcessState: processState => {
+    testDesignProcessState = processState;
+    setAgentState(processState);
   },
   onExplain: openExplanation,
   onDiscuss: discussFeatureSession,
@@ -3397,11 +3777,13 @@ bindActions({
   runScenario,
   selectApiStep,
   selectApp,
+  selectAssistantConversation,
   sendChat,
   sendHealAnswer,
   submitDesignIntakeGapAnswers,
   setActiveRunner,
   startNewTestDesignFromChat,
+  startNewGeneralConversation,
   switchTab,
   switchJourneyStage,
   switchExecutionTab,
@@ -3422,6 +3804,10 @@ document.getElementById('session-chat-files')?.addEventListener('change', event 
   const files = event.target.files;
   if (files?.length) stageChatFiles(files);
   event.target.value = '';
+});
+
+document.getElementById('assistant-conversation-select')?.addEventListener('change', event => {
+  selectAssistantConversation(event.target.value);
 });
 
 document.getElementById('chat-msgs')?.addEventListener('input', event => {
@@ -3449,8 +3835,8 @@ document.getElementById('chat-msgs')?.addEventListener('change', event => {
   const approval = workflow?.querySelector('[data-ui-action="approve-design-intake"]');
   if (approval && !workflow.classList.contains('dirty')) {
     approval.disabled = selectedCount === 0 || !selectedPassed;
-    approval.title = selectedPassed ? 'Run the final certification sweep' : 'Save the selection and rerun sandbox preflight';
-    approval.textContent = `Approve & certify (${selectedCount})`;
+    approval.title = selectedPassed ? 'Run final application checks' : 'Save the selection and repeat the clean-start check';
+    approval.textContent = `Approve & create (${selectedCount})`;
   }
 });
 

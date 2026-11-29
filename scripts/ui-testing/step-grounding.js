@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { canonicalUiAction } from '../../shared/ui-actions.js';
 
-export const STEP_GROUNDING_VERSION = 4;
+export const STEP_GROUNDING_VERSION = 6;
 
 function cleanCandidate(value) {
   return String(value || '').trim().replace(/^[`("' ]+|[`)",.; ]+$/g, '');
@@ -65,7 +65,7 @@ export function buildReadOnlyGroundedPlan({
     if (state.empty && new RegExp(`\\binput\\s+${escaped}\\b[^\\n]*placeholder=`, 'i').test(browserContext)) {
       steps.push({ action: 'expect', selector: `${selector}:placeholder-shown` });
     } else if (state.selected && state.value && new RegExp(`\\bselect\\s+${escaped}\\b`, 'i').test(browserContext)) {
-      steps.push({ action: 'assertText', selector: `${selector} option:checked`, value: state.value });
+      steps.push({ action: 'assertText', selector, value: state.value });
     } else if (state.value) {
       steps.push({ action: 'assertText', selector, value: state.value });
     } else if (/\b(?:visible|displayed|appears?|present)\b/i.test(state.text)) {
@@ -88,6 +88,7 @@ export function normalizeGroundedPlanState(plan, {
 } = {}) {
   const states = expectedStateBySelector(expectedResults);
   const expectedSelectors = new Set(states.keys());
+  const browserSelectors = extractBrowserSelectors(browserContext);
   const expectedText = (Array.isArray(expectedResults) ? expectedResults : []).join('\n').toLowerCase();
   let targetPath = null;
   try {
@@ -97,8 +98,16 @@ export function normalizeGroundedPlanState(plan, {
   const steps = (plan?.steps || []).map(step => {
       const action = canonicalUiAction(step.action);
       let selector = String(step.selector || '').trim();
+      if (['expect', 'assertText'].includes(action) && selector.startsWith('#')
+        && !browserSelectors.has(selector) && !expectedSelectors.has(selector)) {
+        const suffix = selector.split('-').at(-1);
+        const matches = [...expectedSelectors].filter(candidate =>
+          candidate.split('-').at(-1) === suffix && browserSelectors.has(candidate));
+        if (matches.length === 1) selector = matches[0];
+      }
       if (action === 'assertText' && expectedText
-        && !expectedText.includes(String(step.value || '').trim().toLowerCase())) {
+        && String(step.value || '').trim()
+        && !expectedText.includes(String(step.value).trim().toLowerCase())) {
         return null;
       }
       if (action === 'assertText' && expectedSelectors.size && !expectedSelectors.has(selector)) {
@@ -114,12 +123,18 @@ export function normalizeGroundedPlanState(plan, {
       }
       if (action === 'assertText' && state?.selected && state.value
         && new RegExp(`\\bselect\\s+${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(browserContext)) {
-        return { ...step, action, selector: `${selector} option:checked`, value: state.value };
+        return { ...step, action, selector, value: state.value };
       }
       if (action === 'assertText' && !String(step.value || '').trim()) {
-        if (state?.value) return { ...step, action, value: state.value };
+        if (state?.value) return { ...step, action, selector, value: state.value };
         if (state?.empty && new RegExp(`\\binput\\s+${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b[^\\n]*placeholder=`, 'i').test(browserContext)) {
           const normalized = { ...step, action: 'expect', selector: `${selector}:placeholder-shown` };
+          delete normalized.value;
+          return normalized;
+        }
+        if (state && /\b(?:visible|displayed|appears?|present)\b/i.test(state.text)
+          && browserSelectors.has(selector)) {
+          const normalized = { ...step, action: 'expect', selector };
           delete normalized.value;
           return normalized;
         }
@@ -246,6 +261,25 @@ export function validatePlanGrounding(plan, {
       }
       if (!sameOriginUrl(step.value, application)) {
         throw new Error(`Step ${index + 1} navigation leaves the active application origin.`);
+      }
+    }
+  }
+  // Explicit text belongs to its own outcome, not any other requirement.
+  // A visibility check (or a short shared substring) cannot verify that text.
+  for (const result of Array.isArray(expectedResults) ? expectedResults : []) {
+    const selectors = [...extractBrowserSelectors(String(result))];
+    if (selectors.length !== 1) continue; // Do not infer ambiguous text ownership.
+    const selector = selectors[0];
+    const values = [...String(result).matchAll(/`([^`]+)`|'([^']+)'|"([^"]+)"/g)]
+      .map(match => match[1] || match[2] || match[3])
+      .filter(value => value.trim() && !value.startsWith('#') && !value.startsWith('/'));
+    for (const value of values) {
+      const verified = (plan?.steps || []).some(step =>
+        ['expect', 'assertText'].includes(canonicalUiAction(step.action))
+        && String(step.selector || '').trim().replace(/\s+option:checked$/i, '') === selector
+        && String(step.value ?? '').includes(value));
+      if (!verified) {
+        throw new Error(`The generated plan does not verify the documented text "${value}" for ${selector}. A visibility check or partial text is insufficient.`);
       }
     }
   }

@@ -84,6 +84,12 @@ Starting from the Dashboard, selecting Team opens the Team access page.
 - A later successful submission replaces an earlier error.
 - A later invalid submission replaces an earlier success.
 
+### R8 - Pending Invitation Count
+
+- The pending-invitation note must show the total number of pending invitations created during the current page session.
+- After two valid invitations for different email addresses, the page must display `2 pending invitations.`
+- The count must increase once for each successful invitation and must not change for rejected submissions.
+
 ## Role Definitions
 
 - Viewer: Read-only project access.
@@ -119,6 +125,7 @@ Stable UI identifiers are provided as implementation context:
 - Prefer one behavior objective per generated test case.
 - Observable text and table results are the source of truth.
 - Generated browser steps must use the application's supported actions and the stable selectors above.
+- Use the `/team` page for these selectors. Inspect the current page DOM before relying on selectors; do not substitute guessed selectors or selectors from another route.
 
 ## Out Of Scope
 
@@ -128,3 +135,11 @@ Stable UI identifiers are provided as implementation context:
 - Enforcing role permissions.
 - Persisting invitations after a page reload.
 - API, performance, accessibility, and security testing for this experiment.
+
+## Known Functional Defect To Detect
+
+The pending-invitation count is currently defective in the TestApp implementation. After two different valid invitations are added, both rows appear with `Pending` status, but the note still says `1 pending invitation.` R8 describes expected behavior; it is not a statement that the application currently passes it.
+
+Reproduction steps: open `/team` in a fresh browser context; submit `qa.one@testapp.com` with any available role; submit `qa.two@testapp.com` with any available role; then confirm two new rows show `Pending` while the note incorrectly reports one pending invitation.
+
+Expected: `2 pending invitations.` Actual: `1 pending invitation.` Report this as a functional defect and include the reproduction steps in the developer report.

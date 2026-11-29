@@ -12,12 +12,13 @@ const AUTOMATION_PATTERNS = [
   /no element.*matching/i,
   /element.*not visible/i,
   /waiting for.*selector/i,
-  /timeout.*exceeded/i,
+  /waiting for.*locator/i,
+  /timeout.*(?:locator|selector|element)/i,
+  /(?:locator|selector|element).*timeout/i,
   /element.*not attached/i,
   /element.*detached/i,
   /selector.*did not match/i,
   /failed to find/i,
-  /target page.*closed/i,
   /strict mode violation/i,
   /element.*intercept.*pointer/i,
   // The exact phrase from screenshot 2:
@@ -31,6 +32,14 @@ const AUTOMATION_PATTERNS = [
   /unable to find/i,
   /no node found/i,
 ];
+
+const ENVIRONMENT_PATTERNS = [
+  /target (?:page|browser|context).*closed/i,
+  /(?:page|browser|context).*(?:closed|crashed|disconnected)/i,
+  /browser.*(?:launch|start).*(?:timed?\s*out|timeout)/i,
+  /(?:reset|seed|health check).*(?:failed|unavailable|timed?\s*out)/i,
+];
+const TIMEOUT_PATTERN = /timed?\s*out|timeout.*exceeded/i;
 
 // Patterns = real bug (element found but wrong state/value/url) → NOT healable
 const FUNCTIONAL_PATTERNS = [
@@ -56,6 +65,7 @@ export const FAILURE_TYPE = {
   ASSERTION:   'ASSERTION',
   NAVIGATION:  'NAVIGATION',
   NETWORK:     'NETWORK',
+  ENVIRONMENT: 'ENVIRONMENT',
   UNKNOWN:     'UNKNOWN',
 };
 
@@ -73,15 +83,27 @@ function expectedAssertionText(errorMessage) {
 export function classifyFailure(step, errorMessage, results = [], context = {}) {
   const err    = errorMessage || '';
   const action = (step?.action || '').toLowerCase();
+  const automationEvidence = AUTOMATION_PATTERNS.some(pattern => pattern.test(err));
 
   // Network errors
-  if (/net::err|ERR_CONNECTION|ECONNREFUSED|ENOTFOUND/i.test(err)) {
+  if (/net::err|ERR_CONNECTION|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ERR_TIMED_OUT/i.test(err)) {
     return { type: FAILURE_TYPE.NETWORK, decision: HEAL_DECISION.RETRY, confidence: 'high', reason: 'Network or connection error — the app may not be running.' };
   }
 
-  // Navigation assertions — always a real bug
-  if (['expecturl', 'verifyurl'].includes(action) || NAVIGATION_PATTERNS.some(p => p.test(err))) {
+  if (ENVIRONMENT_PATTERNS.some(pattern => pattern.test(err))) {
+    return { type: FAILURE_TYPE.ENVIRONMENT, decision: HEAL_DECISION.ASK, confidence: 'high', reason: 'Browser or test-environment infrastructure prevented valid application verification.' };
+  }
+
+  // A grounded URL assertion can establish a product mismatch. A navigation
+  // action with the same error text cannot distinguish test input from app behavior.
+  if (['expecturl', 'verifyurl'].includes(action)) {
     return { type: FAILURE_TYPE.NAVIGATION, decision: HEAL_DECISION.BUG_REPORT, confidence: 'high', reason: 'Navigation went to the wrong URL — this is a functional bug, not a selector issue.' };
+  }
+  if (NAVIGATION_PATTERNS.some(pattern => pattern.test(err))) {
+    return { type: FAILURE_TYPE.UNKNOWN, decision: HEAL_DECISION.ASK, confidence: 'low', reason: 'The URL differed, but the available evidence does not show whether the test navigated incorrectly or the application did.' };
+  }
+  if (TIMEOUT_PATTERN.test(err) && !automationEvidence) {
+    return { type: FAILURE_TYPE.UNKNOWN, decision: HEAL_DECISION.ASK, confidence: 'low', reason: 'The operation timed out without enough locator, network, or browser evidence to determine the cause.' };
   }
 
   // expect/assert/verify steps
@@ -103,7 +125,7 @@ export function classifyFailure(step, errorMessage, results = [], context = {}) 
         reason: 'The expected outcome is absent from the live page, so changing the assertion would hide a possible application defect.',
       };
     }
-    if (AUTOMATION_PATTERNS.some(p => p.test(err))) {
+    if (automationEvidence) {
       return { type: FAILURE_TYPE.AUTOMATION, decision: HEAL_DECISION.HEAL, confidence: 'high', reason: 'Expected element was not found in the DOM — likely a selector or timing issue.' };
     }
     return { type: FAILURE_TYPE.ASSERTION, decision: HEAL_DECISION.BUG_REPORT, confidence: 'high', reason: 'Assertion failed — the element exists but its content or state is wrong. This is a real application bug.' };
@@ -111,7 +133,7 @@ export function classifyFailure(step, errorMessage, results = [], context = {}) 
 
   // click / type / fill — selector errors are automation problems
   if (['click', 'type', 'fill', 'press'].includes(action)) {
-    if (AUTOMATION_PATTERNS.some(p => p.test(err))) {
+    if (automationEvidence) {
       return { type: FAILURE_TYPE.AUTOMATION, decision: HEAL_DECISION.HEAL, confidence: 'high', reason: 'Element not found or not interactable — the selector may have changed in the application.' };
     }
     if (FUNCTIONAL_PATTERNS.some(p => p.test(err))) {
@@ -120,7 +142,7 @@ export function classifyFailure(step, errorMessage, results = [], context = {}) 
   }
 
   // Generic fallback matching
-  if (AUTOMATION_PATTERNS.some(p => p.test(err))) {
+  if (automationEvidence) {
     return { type: FAILURE_TYPE.AUTOMATION, decision: HEAL_DECISION.HEAL, confidence: 'medium', reason: 'Element not found or timing issue — auto-heal may resolve this.' };
   }
   if (FUNCTIONAL_PATTERNS.some(p => p.test(err))) {

@@ -11,7 +11,6 @@ export const UI_ACTIONS = Object.freeze([
   'select',
 ]);
 
-const ACTION_LOOKUP = new Map(UI_ACTIONS.map(action => [action.toLowerCase(), action]));
 const GENERATED_ACTION_ALIASES = new Map([
   ['goto', 'navigate'],
   ['navigateto', 'navigate'],
@@ -25,14 +24,16 @@ const GENERATED_ACTION_ALIASES = new Map([
   ['checkurl', 'expectUrl'],
   ['asserturl', 'expectUrl'],
 ]);
+const ACTION_LOOKUP = new Map(UI_ACTIONS.map(action => [action.toLowerCase(), action]));
 
 export function canonicalUiAction(action) {
-  return ACTION_LOOKUP.get(String(action || '').trim().toLowerCase()) || null;
+  const raw = String(action || '').trim().toLowerCase();
+  return ACTION_LOOKUP.get(raw) || GENERATED_ACTION_ALIASES.get(raw) || null;
 }
 
 export function normalizeGeneratedUiAction(action) {
   const raw = String(action || '').trim();
-  return canonicalUiAction(raw) || GENERATED_ACTION_ALIASES.get(raw.toLowerCase()) || raw;
+  return canonicalUiAction(raw) || raw;
 }
 
 export function uiActionPromptList() {

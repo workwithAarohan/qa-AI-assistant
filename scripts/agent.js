@@ -11,7 +11,6 @@
 
 import fs   from 'fs';
 import path from 'path';
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { IDENTITY_ANCHOR } from './guard.js';
 import { generate as llmGenerate } from './llm.js';
 import { normalizeGeneratedUiAction, uiActionPromptList } from '../shared/ui-actions.js';

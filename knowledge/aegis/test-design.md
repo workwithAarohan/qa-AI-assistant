@@ -11,3 +11,9 @@ Generated cases are temporary proposals. QA can edit, accept, reject, or add cas
 ## Promotion
 
 Promotion is case-by-case. Promoted cases become Draft Test Library entries under an existing or new feature. Unpromoted cases remain isolated in the design.
+
+## Expected Outcome Checks
+
+When an expected result names one selector and quotes its expected text, prepared steps must assert that full text against that selector. Visibility alone, a partial phrase, or text assigned to a different outcome is insufficient. Multiple explicit messages for the same selector each need a check. Existing prepared plans must be revalidated when the grounding version changes.
+
+This check covers explicit text outcomes. It does not establish semantic correctness for unstructured requirements or infer which text belongs to which element when a result names multiple selectors. QA must review those assertions.

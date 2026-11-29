@@ -5,6 +5,7 @@ import { loadAllDocs } from '../context.js';
 import { findSimilarPlan, saveToMemory } from '../memory.js';
 import { ingestArtifact, MAX_SESSION_FILES, MAX_UPLOAD_BYTES } from './artifact-service.js';
 import { cachedPlanIsUsable } from './repository.js';
+import { projectTestDesignActivity } from './test-design-activity.js';
 
 function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -22,6 +23,24 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
     if (!app || app.id !== req.params.appId) throw Object.assign(new Error('Application not found.'), { status: 404 });
     repository.migrateApplication(app, loadAllDocs(app.docsDir), findSimilarPlan);
     return app;
+  }
+
+  function sessionWithActivity(appId, session) {
+    if (!session) return session;
+    const plan = session.planId ? repository.getPlan(appId, session.planId) : null;
+    const runId = session.initialAutoRun?.runId || session.runIds?.at(-1) || null;
+    const run = runId ? repository.getRun(appId, runId) : null;
+    return {
+      ...session,
+      activityTimeline: projectTestDesignActivity({ session, plan, run }),
+    };
+  }
+
+  function intakeWithActivity(intake) {
+    return intake ? {
+      ...intake,
+      activityTimeline: projectTestDesignActivity({ intake }),
+    } : intake;
   }
 
   router.get('/library', (req, res) => {
@@ -54,12 +73,15 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
 
   router.get('/sessions', (req, res) => {
     const app = appContext(req);
-    res.json({ sessions: repository.listSessions(app.id, req.query.status || null) });
+    res.json({
+      sessions: repository.listSessions(app.id, req.query.status || null)
+        .map(session => sessionWithActivity(app.id, session)),
+    });
   });
 
   router.post('/sessions', (req, res) => {
     const app = appContext(req);
-    res.status(201).json(repository.createSession(app.id, req.body || {}));
+    res.status(201).json(sessionWithActivity(app.id, repository.createSession(app.id, req.body || {})));
   });
 
   router.post('/intakes', (req, res) => {
@@ -67,14 +89,14 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
     if (req.body?.supersedeIntakeId) {
       repository.supersedeIntake(app.id, req.body.supersedeIntakeId, 'new_intake_started');
     }
-    res.status(201).json(repository.createIntake(app.id));
+    res.status(201).json(intakeWithActivity(repository.createIntake(app.id)));
   });
 
   router.get('/intakes/:intakeId', (req, res) => {
     const app = appContext(req);
     const intake = repository.getIntake(app.id, req.params.intakeId);
     if (!intake) return res.status(404).json({ error: 'Test design intake not found.' });
-    res.json({ ...intake, artifacts: repository.listArtifacts(app.id, intake.id) });
+    res.json({ ...intakeWithActivity(intake), artifacts: repository.listArtifacts(app.id, intake.id) });
   });
 
   router.patch('/intakes/:intakeId', (req, res) => {
@@ -85,7 +107,7 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
     if (unsupported.length) {
       return res.status(400).json({ error: `Intake workflow state must be changed through validated commands: ${unsupported.join(', ')}` });
     }
-    res.json(repository.updateIntake(app.id, req.params.intakeId, body));
+    res.json(intakeWithActivity(repository.updateIntake(app.id, req.params.intakeId, body)));
   });
 
   router.delete('/intakes/:intakeId', (req, res) => {
@@ -140,12 +162,12 @@ export function createUiTestingRouter({ repository, featureSessionService }) {
     const app = appContext(req);
     const session = repository.getSession(app.id, req.params.sessionId);
     if (!session) return res.status(404).json({ error: 'Feature test session not found.' });
-    res.json({ ...session, artifacts: repository.listArtifacts(app.id, session.id) });
+    res.json({ ...sessionWithActivity(app.id, session), artifacts: repository.listArtifacts(app.id, session.id) });
   });
 
   router.patch('/sessions/:sessionId', (req, res) => {
     const app = appContext(req);
-    res.json(repository.updateSession(app.id, req.params.sessionId, req.body || {}));
+    res.json(sessionWithActivity(app.id, repository.updateSession(app.id, req.params.sessionId, req.body || {})));
   });
 
   router.delete('/sessions/:sessionId', (req, res) => {

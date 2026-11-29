@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkspaceStore, pushHistory } from '../../scripts/workspaces/workspace-store.js';
+import { createWorkspaceStore, pushHistory, resetHistory } from '../../scripts/workspaces/workspace-store.js';
 
 test('workspace store isolates state by application and restores sessions', () => {
   const connection = {};
@@ -26,4 +26,16 @@ test('history remains bounded to ten messages', () => {
   for (let index = 0; index < 12; index++) pushHistory(workspace, 'user', `message ${index}`);
   assert.equal(workspace.history.length, 10);
   assert.equal(workspace.history[0].text, 'message 2');
+});
+
+test('starting a new general conversation clears history and contextual selection only', () => {
+  const workspace = {
+    history: [{ role: 'user', text: 'old question' }],
+    activeAssistantContextKey: 'run:one',
+    assistantThreads: { 'run:one': { messages: [{ role: 'assistant', text: 'evidence' }] } },
+  };
+  resetHistory(workspace);
+  assert.deepEqual(workspace.history, []);
+  assert.equal(workspace.activeAssistantContextKey, null);
+  assert.equal(workspace.assistantThreads['run:one'].messages.length, 1);
 });

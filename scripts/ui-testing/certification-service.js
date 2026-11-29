@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { RECOVERY_BUDGETS } from './recovery-policy.js';
 
 function now() {
   return new Date().toISOString();
@@ -20,6 +21,11 @@ function passed(result) {
   return ['success', 'pass', 'passed'].includes(String(result?.status || '').toLowerCase());
 }
 
+function isApplicationAssertion(step) {
+  return ['assert', 'asserttext', 'expect', 'expecturl', 'verify', 'verifyurl']
+    .includes(String(step?.action || '').toLowerCase());
+}
+
 export function createIntakeCertificationService({
   repository,
   preparePlans,
@@ -30,8 +36,10 @@ export function createIntakeCertificationService({
   getApplication = null,
   executionLeases = null,
   onEvent = () => {},
-  maxCycles = 3,
-  maxRepairs = 2,
+  onCompleted = () => {},
+  onCompletedError = () => {},
+  maxCycles = RECOVERY_BUDGETS.certification.cycles,
+  maxRepairs = RECOVERY_BUDGETS.certification.automationRepairs,
 } = {}) {
   if (!repository) throw new Error('Certification repository is required.');
   if (typeof preparePlans !== 'function') throw new Error('Certification plan preparation is required.');
@@ -124,9 +132,11 @@ export function createIntakeCertificationService({
       runtime: {
         ...runtime,
         onProgress: progress => {
-          const completed = progress.status === 'ready'
-            ? Number(progress.index) + 1
-            : Number(progress.index);
+          const completed = Number.isFinite(Number(progress.completedCount))
+            ? Number(progress.completedCount)
+            : progress.status === 'ready'
+              ? Number(progress.index) + 1
+              : Number(progress.index);
           state(appId, intakeId, {
             status: 'preparing',
             completedCases: completed,
@@ -188,16 +198,18 @@ export function createIntakeCertificationService({
     }
 
     if (finalSweep) {
+      const applicationMismatch = classification.decision === 'BUG_REPORT'
+        && isApplicationAssertion(row?.step);
       return {
         status: 'blocked',
         failure: {
           caseId: testCase.id,
           caseTitle: testCase.title,
-          type: classification.decision === 'BUG_REPORT' ? 'product_mismatch' : classification.type || 'unknown',
+          type: applicationMismatch ? 'product_mismatch' : classification.type || 'unknown',
           classification,
           failedStep: row?.step || null,
           failedIndex: index,
-          error: execution.result?.error || row?.error || 'The application changed after sandbox preflight.',
+          error: execution.result?.error || row?.error || 'The application changed after the clean-start check.',
           evidence: execution.evidence || null,
         },
       };
@@ -452,6 +464,27 @@ export function createIntakeCertificationService({
     if (jobs.has(jobKey)) return jobs.get(jobKey);
     const job = Promise.resolve()
       .then(() => runJob(appId, intakeId, options))
+      .then(async result => {
+        const intake = repository.getIntake(appId, intakeId);
+        if (intake?.status === 'converted'
+          && intake.convertedSessionId
+          && intake.certification?.status === 'completed') {
+          const session = repository.getSession(appId, intake.convertedSessionId);
+          const plan = session?.planId ? repository.getPlan(appId, session.planId) : null;
+          if (session && plan) {
+            try {
+              await onCompleted({ appId, intake, session, plan });
+            } catch (error) {
+              try {
+                await onCompletedError({ appId, intake, session, plan, error });
+              } catch {
+                // Conversion remains authoritative if reporting the handoff failure also fails.
+              }
+            }
+          }
+        }
+        return result;
+      })
       .finally(() => jobs.delete(jobKey));
     jobs.set(jobKey, job);
     return job;
@@ -469,7 +502,7 @@ export function createIntakeCertificationService({
       milestone(
         appId,
         intakeId,
-        `You approved ${approval.selectedCases.length} test case${approval.selectedCases.length === 1 ? '' : 's'}. I will verify the prepared steps in a clean application state before creating the Test Design.`,
+        `I’m checking your ${approval.selectedCases.length} approved test case${approval.selectedCases.length === 1 ? '' : 's'} from a clean application state. If a case needs attention, I’ll show you that case and keep the others.`,
         {
           kind: 'certification_started',
           certificationId,

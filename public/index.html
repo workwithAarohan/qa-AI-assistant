@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="/assets/styles/app.css?v=20260806-live-question-upgrade">
+<link rel="stylesheet" href="/assets/styles/chat-readability.css">
 </head>
 <body>
 <div id="root">
@@ -295,7 +296,18 @@
           <h2 id="assistant-title">AEGIS QA Assistant</h2>
         </div>
       </div>
-      <span class="col-badge" id="chat-intent-badge">ready</span>
+      <div class="assistant-header-actions">
+        <label class="assistant-conversation-picker" title="Switch conversation">
+          <span class="sr-only">Conversation</span>
+          <select id="assistant-conversation-select" aria-label="Assistant conversation">
+            <option value="general">General QA</option>
+          </select>
+        </label>
+        <button id="assistant-new-chat" class="assistant-header-action" data-action="startNewGeneralConversation" aria-label="Start a new general conversation" title="New chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
+        </button>
+        <span class="col-badge" id="chat-intent-badge">ready</span>
+      </div>
     </div>
     <div id="chat-msgs">
       <div class="msg-wrap agent">
