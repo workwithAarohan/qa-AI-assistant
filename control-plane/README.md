@@ -79,7 +79,7 @@ Production migrations are disabled in the application by default. Run the migrat
 
 All API reads use transaction-local identity and tenant context. PostgreSQL policies also restrict project visibility through direct/team grants. HTTP paths are selectors, not authority. Composite foreign keys reject references across organizations/projects. `/api/session` exposes the masked CSRF token for authenticated mutations such as logout; it is held in frontend memory, not browser persistent storage.
 
-Environment creation APIs, organizational SSO onboarding, session sharing across replicas, audit events, invitation flows and durable execution are not implemented yet. Existing Express endpoints remain a local legacy application and must not be exposed as an alternative SaaS API.
+Organization-specific SSO onboarding, session sharing across replicas and durable execution are not implemented yet. Existing Express endpoints remain a local legacy application and must not be exposed as an alternative SaaS API.
 
 ## Administration slice
 
@@ -87,7 +87,7 @@ Organization owners and administrators can create projects from the Angular admi
 
 PATCH `/api/organizations/{id}` renames an organization for its administrators. PATCH `/api/organizations/{id}/projects/{project}` renames a project for its project administrators. Both accept `{ "name": "New name", "revision": 1 }` and return 409 for stale revisions. Angular exposes organization rename inside administration and project rename for the selected project when its role permits it. Conflicts block further edits until the workspace is reloaded. Use Refresh history to see subsequent rename events. All mutations require the authenticated session's CSRF token.
 
-Migration V2 permits narrowly scoped catalog writes and records organization updates, project creation/updates and administrative bindings with database triggers. Audit rows include actor, subject, before/after state and database timestamp. Runtime credentials cannot update/delete history. Trusted superuser provisioning sessions bypass these interactive triggers; database operators remain outside this application-level integrity guarantee. Organization creation, invitations, membership/role management and audit export/pagination remain subsequent work.
+Migration V2 permits narrowly scoped catalog writes and records organization updates, project creation/updates and administrative bindings with database triggers. Audit rows include actor, subject, before/after state and database timestamp. Runtime credentials cannot update/delete history. Trusted superuser provisioning sessions bypass these interactive triggers; database operators remain outside this application-level integrity guarantee. Organization creation and audit export/pagination remain subsequent work.
 
 ## Teams and project roles
 
@@ -95,7 +95,7 @@ Organization owners/administrators can use Teams and project access to create te
 
 GET `/api/organizations/{organization}/access` returns the management directory. POST `/access/teams` creates a team. PUT/DELETE `/access/teams/{team}/members/{user}` changes its roster. POST `/access/project-roles` accepts projectId, exactly one of userId/teamId, and a project role. DELETE `/access/project-roles/{binding}` revokes that exact immutable binding. These paths are relative to `/api/organizations/{organization}`. Mutations require CSRF. Duplicate additions and already-removed bindings are idempotent. Environment grants remain separate.
 
-Migration V4 adds audited access changes. Narrow SECURITY DEFINER directory/revocation functions use the migration-owner role with explicit organization-admin checks and fixed search paths. Runtime binding-read policies remain principal-scoped; broadening these policies would incorrectly broaden project access. Team/role changes are effective on subsequent requests. Existing content already loaded in another browser is not remotely erased, and active execution cancellation remains future execution-policy work. Team deletion and environment-grant editing remain subsequent work.
+Migration V4 adds audited access changes. Narrow SECURITY DEFINER directory/revocation functions use the migration-owner role with explicit organization-admin checks and fixed search paths. Runtime binding-read policies remain principal-scoped; broadening these policies would incorrectly broaden project access. Team/role changes are effective on subsequent requests. Existing content already loaded in another browser is not remotely erased, and active execution cancellation remains future execution-policy work. Team deletion remains subsequent work; environment-grant editing is described below.
 
 ## Invitations and ownership
 
@@ -106,3 +106,51 @@ Recipients use `/accept-invitation#TOKEN`. The Angular app removes the fragment 
 Acceptance creates an account if needed and adds MEMBER membership without project grants. It does not change an existing active membership's role or restore a suspended membership/account. Expired, revoked, used or email-mismatched links fail. Inviter authority is rechecked at acceptance. Provisioning, token consumption and audit insertion share a transaction. No external OIDC provider was contacted by integration tests; they use Spring's authenticated OIDC test principal. The deployed issuer must be configured and validated before customer onboarding. Organization-specific SSO policy remains separate work.
 
 GET `/api/organizations/{organization}/membership-management` returns organization membership and invitation metadata to admins. POST `/invitations` creates a link from an email address; DELETE `/invitations/{id}` revokes it. PATCH `/members/{user}/role` accepts expectedRole and role, and is OWNER-only. The mutation locks the organization row, verifies current authority and expected role, and prevents removing the last active owner even under concurrent requests. Promote a second owner before demoting the previous owner. This changes organization roles; it does not directly grant project-content access or environment execution. These paths are relative to `/api/organizations/{organization}` and require CSRF.
+
+## Application and environment management
+
+Project administrators can create and rename applications, register logical hosted/private runner pools, and create environments through the Angular panel below the selected project. Each environment is classified as DEVELOPMENT, STAGING or PRODUCTION at creation; classification cannot be changed by the API or runtime database role.
+
+An environment save creates an immutable configuration version containing the target URL, allowed origins, organization-scoped secret references, optional runner-pool assignment and actor/time. Existing environments without configuration have no fabricated history. Optimistic revision checks reject stale edits. Creating an environment explicitly grants its creator ENVIRONMENT_CONFIGURE, never RUN_REQUEST. Subsequent saves require project administration and that separate configuration grant. Project administrators can grant/revoke environment permissions for active organization users and teams. Execution still requires the project Executor role plus the environment's RUN_REQUEST grant.
+
+Target URLs cannot contain user credentials, query strings or fragments. Allowed origins must include the target's origin. Secret references must use `secret://ORGANIZATION_UUID/reference-name`; no secret values are accepted. References are syntactically validated, but secret-store resolution is not implemented. Runner pools are project-scoped registry entries with no connected workers or job dispatch yet. Network egress enforcement and execution-time approval validation remain part of the worker milestone; saving a URL does not fetch it.
+
+Migration V6 adds configuration history, runner pools and audited environment permissions. Raw configuration versions cannot be updated or deleted by runtime credentials. Audit failure rolls back environment revisions, snapshots and permissions in the same transaction.
+
+Project-scoped endpoints under `/api/organizations/{org}/projects/{project}`:
+
+- POST `/applications`; PATCH `/applications/{app}` with name and revision.
+- GET/POST `/runner-pools`; POST supplies name and HOSTED or PRIVATE mode.
+- POST `/applications/{app}/environments` with name, classification and configuration.
+- GET/PUT `/applications/{app}/environments/{env}/settings`; PUT includes the current revision. GET includes current configuration, history and canConfigure.
+- GET/POST `/applications/{app}/environments/{env}/grants`; DELETE `/grants/{grant}` beneath that environment.
+- GET `/environment-subjects` for project-admin grant selection.
+
+## Real local OIDC verification
+
+A development Keycloak realm is provided separately from hosted identity configuration. It contains explicitly verified development identities alice, bob and newmember, with one locally generated password. These fixtures are exclusively for local verification.
+
+From the repository root:
+
+```bash
+python3 tools/setup-dev-oidc.py
+docker compose --env-file infra/keycloak/.env -p aegis-oidc-dev -f compose.oidc-dev.yml up -d
+set -a
+source infra/keycloak/.env
+set +a
+```
+
+Keycloak runs at http://127.0.0.1:8180; issuer is `http://127.0.0.1:8180/realms/aegis-dev`. The confidential client is `aegis-workspace`, with exact callback `http://127.0.0.1:4200/login/oauth2/code/aegis`. The development credentials file is ignored by Git and created with mode 0600. Realm import occurs only on initial startup; changing the file does not update an already imported realm.
+
+After building the backend and installing Angular/Playwright dependencies, with ports 8080 and 4200 free:
+
+```bash
+AEGIS_PG_BIN=/path/to/postgres/bin tools/test-control-plane.sh
+AEGIS_PG_BIN=/path/to/postgres/bin tools/test-oidc-workspace.sh
+```
+
+The OIDC script creates and deletes a disposable PostgreSQL cluster, loads the local fixtures with real realm issuer/subject bindings, and starts Spring and Angular temporarily. It runs actual browser authorization-code login, application/environment versioning, invitation acceptance and replay rejection. It stops its app/database processes afterward and leaves Keycloak running. Set AEGIS_UI_DIR to another installed copy of workspace-ui if needed.
+
+For interactive local OIDC development, use the `dev-oidc` profile (includes oidc), export AEGIS_OIDC_ISSUER, AEGIS_OIDC_CLIENT_ID and the generated AEGIS_OIDC_CLIENT_SECRET, and use the database/runtime credentials from your local setup. Provision issuer/subject bindings from the realm rather than email addresses. This profile binds to loopback, permits HTTP cookies and enables migrations; never use it for hosted deployment. The oidc profile retains secure-cookie defaults. Both profiles now request the email scope needed for invitation matching.
+
+Stop Keycloak with `docker compose --env-file infra/keycloak/.env -p aegis-oidc-dev -f compose.oidc-dev.yml down`. No emails are sent by the browser verification.

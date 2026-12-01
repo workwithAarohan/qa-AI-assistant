@@ -6,7 +6,7 @@ The existing application runs locally on Node/Express with a WebSocket-driven fr
 
 ## Enterprise Foundation
 
-The new [Spring Boot control plane](control-plane/README.md) and [Angular workspace](workspace-ui/README.md) provide authenticated organization, project, application and environment discovery backed by PostgreSQL row-level security. Teams and direct project assignments control visibility. The new workspace includes project creation and administrative audit history, backed by separately provisioned catalog data; existing testing workflows still run through the original application.
+The new [Spring Boot control plane](control-plane/README.md) and [Angular workspace](workspace-ui/README.md) provide authenticated organization, project, application and environment discovery backed by PostgreSQL row-level security. Teams and direct project assignments control visibility. The new workspace includes project/application/environment administration, immutable configuration history, scoped permissions and audit history, backed by separately provisioned catalog data; existing testing workflows still run through the original application.
 
 See the [tenant and authorization contract](architecture/tenant-model-and-authorization.md) and [technology decisions](architecture/technology-decisions.md). Root npm commands continue to operate the existing application. Follow the control-plane setup for the new workspace.
 

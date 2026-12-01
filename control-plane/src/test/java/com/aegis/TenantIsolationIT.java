@@ -371,6 +371,72 @@ class TenantIsolationIT {
             assertThat(outcomes).containsExactlyInAnyOrder("success","40001");
         }
     }
+    @Autowired com.aegis.environments.EnvironmentService environments;
+    @Test void environmentVersionsPreserveHistoryAndRequireSeparateExecutionAuthority() {
+        var project=administration.createProject(BOB,id(12),"Environment project");
+        var app=environments.application(BOB,id(12),project.id(),null,"API Portal",0);
+        var pool=environments.pool(BOB,id(12),project.id(),"Private QA","PRIVATE");
+        var config=new com.aegis.environments.EnvironmentService.Configuration("https://portal.example.test/login",java.util.List.of("https://portal.example.test"),java.util.List.of("secret://"+id(12)+"/login"),pool.id());
+        var env=environments.save(BOB,id(12),project.id(),app.id(),null,"Production","PRODUCTION",0,config);
+        var initial=environments.settings(BOB,id(12),project.id(),app.id(),env.id());
+        assertThat(initial.history()).hasSize(1);assertThat(initial.configuration().version()).isEqualTo(1);
+        environments.save(BOB,id(12),project.id(),app.id(),env.id(),"Production updated",null,1,config);
+        assertThat(environments.settings(BOB,id(12),project.id(),app.id(),env.id()).history()).hasSize(2);
+        assertThatThrownBy(()->environments.save(BOB,id(12),project.id(),app.id(),env.id(),"Stale",null,1,config))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(()->environments.save(BOB,id(12),project.id(),app.id(),env.id(),"Relabeled","STAGING",2,config))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(()->tenants.organization(BOB,id(12),scope->{authorization.requireEnvironmentExecution(scope,project.id(),app.id(),env.id());return null;}))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        access.grant(BOB,id(12),project.id(),id(2),null,"EXECUTOR");
+        environments.grant(BOB,id(12),project.id(),app.id(),env.id(),id(2),null,"RUN_REQUEST");
+        tenants.organization(BOB,id(12),scope->{authorization.requireEnvironmentExecution(scope,project.id(),app.id(),env.id());return null;});
+        UUID grant=tenants.organization(BOB,id(12),scope->jdbc.sql("SELECT id FROM environment_grants WHERE environment_id=:env AND permission='RUN_REQUEST'").param("env",env.id()).query(UUID.class).single());
+        environments.revoke(BOB,id(12),project.id(),app.id(),env.id(),grant);
+        assertThatThrownBy(()->tenants.organization(BOB,id(12),scope->{authorization.requireEnvironmentExecution(scope,project.id(),app.id(),env.id());return null;}))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        assertThatThrownBy(()->jdbc.sql("UPDATE environment_configuration_versions SET target_url='https://changed.test'").update())
+            .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->environments.settings(ALICE,id(12),project.id(),app.id(),env.id()))
+            .isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+    }
+    @Test void unsafeOrCrossOrganizationEnvironmentConfigurationCannotBeSaved() {
+        var project=administration.createProject(BOB,id(12),"Validation project");
+        var app=environments.application(BOB,id(12),project.id(),null,"Portal",0);
+        for(var config:java.util.List.of(
+            new com.aegis.environments.EnvironmentService.Configuration("https://user:password@example.test",java.util.List.of("https://example.test"),java.util.List.of(),null),
+            new com.aegis.environments.EnvironmentService.Configuration("https://example.test",java.util.List.of("https://other.test"),java.util.List.of(),null),
+            new com.aegis.environments.EnvironmentService.Configuration("https://example.test",java.util.List.of("https://example.test"),java.util.List.of("raw-password"),null),
+            new com.aegis.environments.EnvironmentService.Configuration("https://example.test",java.util.List.of("https://example.test"),java.util.List.of("secret://"+id(11)+"/login"),null))) {
+            assertThatThrownBy(()->environments.save(BOB,id(12),project.id(),app.id(),null,"Invalid","STAGING",0,config))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        }
+        assertThat(catalog.environments(BOB,id(12),project.id(),app.id())).isEmpty();
+    }
+    @Test void failedConfigurationAuditRollsBackRevisionAndSnapshot() throws Exception {
+        var project=administration.createProject(BOB,id(12),"Atomic config");
+        var app=environments.application(BOB,id(12),project.id(),null,"Portal",0);
+        var config=new com.aegis.environments.EnvironmentService.Configuration("https://example.test",java.util.List.of("https://example.test"),java.util.List.of(),null);
+        var env=environments.save(BOB,id(12),project.id(),app.id(),null,"Staging","STAGING",0,config);
+        try(var connection=admin();var statement=connection.createStatement()) {
+            statement.execute("ALTER TABLE audit_events ADD CONSTRAINT reject_config_audit CHECK(action <> 'environment_configuration_versions.insert') NOT VALID");
+        }
+        try {
+            assertThatThrownBy(()->environments.save(BOB,id(12),project.id(),app.id(),env.id(),"Changed",null,1,config))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        } finally {
+            try(var connection=admin();var statement=connection.createStatement()){statement.execute("ALTER TABLE audit_events DROP CONSTRAINT reject_config_audit");}
+        }
+        var settings=environments.settings(BOB,id(12),project.id(),app.id(),env.id());
+        assertThat(settings.environment().revision()).isEqualTo(1);
+        assertThat(settings.environment().name()).isEqualTo("Staging");
+        assertThat(settings.history()).hasSize(1);
+        UUID grant=tenants.organization(BOB,id(12),scope->jdbc.sql("SELECT id FROM environment_grants WHERE environment_id=:env AND permission='ENVIRONMENT_CONFIGURE'").param("env",env.id()).query(UUID.class).single());
+        environments.revoke(BOB,id(12),project.id(),app.id(),env.id(),grant);
+        assertThat(environments.settings(BOB,id(12),project.id(),app.id(),env.id()).canConfigure()).isFalse();
+        assertThatThrownBy(()->environments.save(BOB,id(12),project.id(),app.id(),env.id(),"Denied",null,1,config))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
     private java.sql.Connection admin() throws Exception {
         return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),
             System.getenv("AEGIS_TEST_ADMIN_USER"), System.getenv("AEGIS_TEST_ADMIN_PASSWORD"));

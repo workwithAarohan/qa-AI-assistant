@@ -7,7 +7,7 @@ spring:
             provider: aegis
             client-id: ${AEGIS_OIDC_CLIENT_ID}
             client-secret: ${AEGIS_OIDC_CLIENT_SECRET}
-            scope: openid,profile
+            scope: openid,profile,email
         provider:
           aegis:
             issuer-uri: ${AEGIS_OIDC_ISSUER}

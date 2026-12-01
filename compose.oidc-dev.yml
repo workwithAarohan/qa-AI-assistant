@@ -1,0 +1,14 @@
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: aegis-dev-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${AEGIS_DEV_KEYCLOAK_ADMIN_PASSWORD:?Generate infra/keycloak/.env first}
+      KC_HOSTNAME: http://127.0.0.1:8180
+      AEGIS_DEV_SSO_PASSWORD: ${AEGIS_DEV_SSO_PASSWORD:?Generate infra/keycloak/.env first}
+      AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?Generate infra/keycloak/.env first}
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - ./infra/keycloak/aegis-dev-realm.json:/opt/keycloak/data/import/aegis-dev-realm.json:ro

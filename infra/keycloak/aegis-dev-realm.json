@@ -1,0 +1,83 @@
+{
+  "realm": "aegis-dev",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "clients": [
+    {
+      "clientId": "aegis-workspace",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${AEGIS_OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:4200/login/oauth2/code/aegis"
+      ],
+      "webOrigins": [
+        "http://127.0.0.1:4200"
+      ],
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "email",
+        "roles"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "username": "alice",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "alice@example.test",
+      "firstName": "Alice",
+      "lastName": "Development",
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_DEV_SSO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "username": "bob",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "bob@example.test",
+      "firstName": "Bob",
+      "lastName": "Development",
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_DEV_SSO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000004",
+      "username": "newmember",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "newmember@example.test",
+      "firstName": "Newmember",
+      "lastName": "Development",
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_DEV_SSO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

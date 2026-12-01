@@ -8,6 +8,9 @@ server:
         same-site: lax
         secure: ${AEGIS_SECURE_COOKIES:true}
 spring:
+  profiles:
+    group:
+      dev-oidc: oidc
   application:
     name: aegis-control-plane
   datasource:

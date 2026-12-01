@@ -1,3 +1,4 @@
+import { ProjectConfiguration } from './project-configuration';
 import { InvitationAcceptance, PENDING_INVITATION } from './invitation-acceptance';
 import { RenameResource } from './rename-resource';
 import { Administration } from './administration';
@@ -7,7 +8,7 @@ import { firstValueFrom, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CatalogApi, EnvironmentResource, NamedResource, Session } from './catalog-api';
 
-@Component({ imports: [Administration, RenameResource, InvitationAcceptance], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
+@Component({ imports: [Administration, RenameResource, InvitationAcceptance, ProjectConfiguration], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
 export class App implements OnInit {
   private readonly api = inject(CatalogApi);
   private readonly destroy = inject(DestroyRef);
@@ -65,6 +66,14 @@ export class App implements OnInit {
     await this.load(id ? this.api.projects(id) : null, this.projects);
   }
 
+  async refreshApplications() {
+    const project=this.projectId(); const app=this.applicationId();
+    if(!project)return;
+    await this.load(this.api.applications(this.organizationId(),project),this.applications);
+    if(this.projectId()===project && app && this.applications().some(item=>item.id===app)) {
+      await this.load(this.api.environments(this.organizationId(),project,app),this.environments);
+    }
+  }
   async refreshProjects() {
     const organization=this.organizationId();
     await this.load(this.api.projects(organization),this.projects);

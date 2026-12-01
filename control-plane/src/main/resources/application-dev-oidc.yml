@@ -1,0 +1,10 @@
+# Loopback-only real identity-provider verification, never a hosted deployment profile.
+server:
+  address: 127.0.0.1
+  servlet:
+    session:
+      cookie:
+        secure: false
+spring:
+  flyway:
+    enabled: true
