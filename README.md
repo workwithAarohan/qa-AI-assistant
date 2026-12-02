@@ -4,6 +4,10 @@ AEGIS is an application-isolated quality workspace for designing, running, heali
 
 The existing application runs locally on Node/Express with a WebSocket-driven frontend. Enterprise development is proceeding incrementally alongside it.
 
+## Run the enterprise workspace
+
+Use Node 24 LTS (`nvm use`), then run `npm run dev:enterprise` and open http://127.0.0.1:4200. See [interactive local setup](control-plane/README.md#interactive-local-workspace) for development accounts, persistent data and prerequisites. Root `npm start` continues to launch the original Node application.
+
 ## Enterprise Foundation
 
 The new [Spring Boot control plane](control-plane/README.md) and [Angular workspace](workspace-ui/README.md) provide authenticated organization, project, application and environment discovery backed by PostgreSQL row-level security. Teams and direct project assignments control visibility. The new workspace includes project/application/environment administration, immutable configuration history, scoped permissions and audit history, backed by separately provisioned catalog data; existing testing workflows still run through the original application.

@@ -50,6 +50,12 @@ done
 "$PG_BIN/psql" -h 127.0.0.1 -p "$TEST_PORT" -U aegis_oidc_admin -d aegis_oidc -v ON_ERROR_STOP=1 -f control-plane/src/test/resources/catalog-fixture.sql >/dev/null
 "$PG_BIN/psql" -h 127.0.0.1 -p "$TEST_PORT" -U aegis_oidc_admin -d aegis_oidc -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
 UPDATE app_users SET issuer='http://127.0.0.1:8180/realms/aegis-dev',subject=id::text WHERE subject IN ('alice','bob');
+-- Explicit test-only author/reviewer grants for the independent library-review browser flow.
+INSERT INTO organization_memberships(organization_id,user_id,role) VALUES('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000002','MEMBER');
+INSERT INTO project_role_bindings(organization_id,project_id,id,user_id,role) VALUES
+('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000021','00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000001','AUTHOR'),
+('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000021','00000000-0000-0000-0000-000000000082','00000000-0000-0000-0000-000000000002','REVIEWER');
+
 SQL
 # Launch the CLI process directly so cleanup can terminate its actual server process.
 (cd "$UI_DIR" && exec node node_modules/@angular/cli/bin/ng.js serve --host 127.0.0.1 --port 4200 --proxy-config proxy.conf.json) > /tmp/aegis-oidc-ui.log 2>&1 &

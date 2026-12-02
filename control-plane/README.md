@@ -2,6 +2,21 @@
 
 Spring Boot control plane for the shared SaaS architecture. The first slice provides session authentication and a tenant-isolated organization/project/application/environment catalog. The original Node application remains available through the root npm commands.
 
+## Interactive local workspace
+
+Use Node 24 LTS, pinned in the repository root and workspace-ui/.nvmrc:
+
+```bash
+nvm use
+npm run dev:enterprise
+```
+
+The launcher generates private local .env files if missing, starts PostgreSQL and Keycloak, builds Spring with Java 21, and serves Angular at http://127.0.0.1:4200. Docker, Maven, Java 21, Python 3 and curl are required. Logs are under `control-plane/.local-run/`, which is ignored by Git.
+
+Sign in as **bob** for organization administration/review or **alice** for authoring in Acme → Payments → Checkout. The development password is the value of `AEGIS_DEV_SSO_PASSWORD` in `infra/keycloak/.env`. Use separate browser/private windows to test author and reviewer workflows.
+
+Data persists in Docker volume `aegis-workspace-dev_aegis-postgres`. The development catalog is initialized only when both users and organizations are empty; restarts do not restore changed names, roles or revoked permissions. Ctrl+C stops servers started in your terminal. Use `npm run dev:stop` to stop a workspace already running in the background; the database and identity provider remain running. Stop them explicitly with the matching compose project names if needed. The original Node application remains available through root `npm start` on port 4000.
+
 ## Requirements
 
 Java 21, Maven 3.8 or newer, and PostgreSQL. The Angular workspace requires a supported Node version; use Node 24 as pinned in workspace-ui/.nvmrc.
@@ -154,3 +169,36 @@ The OIDC script creates and deletes a disposable PostgreSQL cluster, loads the l
 For interactive local OIDC development, use the `dev-oidc` profile (includes oidc), export AEGIS_OIDC_ISSUER, AEGIS_OIDC_CLIENT_ID and the generated AEGIS_OIDC_CLIENT_SECRET, and use the database/runtime credentials from your local setup. Provision issuer/subject bindings from the realm rather than email addresses. This profile binds to loopback, permits HTTP cookies and enables migrations; never use it for hosted deployment. The oidc profile retains secure-cookie defaults. Both profiles now request the email scope needed for invitation matching.
 
 Stop Keycloak with `docker compose --env-file infra/keycloak/.env -p aegis-oidc-dev -f compose.oidc-dev.yml down`. No emails are sent by the browser verification.
+
+## Versioned Test Library and reviewed import
+
+Migration V7 adds tenant/application-scoped features, canonical cases, immutable definition versions, private drafts and append-only reviews. Open an application in Angular to use its Test Library. Authors create/edit private drafts and submit an exact revision. A different reviewer with TEST_PUBLISH permission must publish it; project administration alone grants neither authoring nor publication. Changes requested by a reviewer return the draft to its author, and edits invalidate the submitted revision. Review decisions bind the revision and definition hash. Concurrent publications from an old case version are rejected rather than overwriting a newer version.
+
+Publication creates a shared Draft definition with Needs preparation readiness. It does not establish Verified execution, generate executable steps or copy cached automation. Execution evidence and prepared-plan migration remain separate work. Version history is immutable; dependency references must point to other published cases in the same application. An application-scoped transaction lock serializes publication graph checks so concurrent updates cannot introduce a dependency cycle. Database foreign keys bind published pointers and review results to actual versions.
+
+Private draft/review contents are excluded from organization-wide audit payloads. Audit entries contain IDs, revisions, hashes, state and decision metadata. Definitions, review notes and source references remain subject to project/draft access controls. Publishing the case, recording its review, closing the draft and adding audit events share a transaction; a failed audit write rolls back the publication.
+
+The legacy JSON application remains authoritative. No source libraries were cut over and no execution memory was rewritten. Prepare an offline reviewed-import preview with:
+
+```bash
+node tools/prepare-library-import.mjs --source-app testapp \
+  --input data/ui-testing/testapp/library.json --output /tmp/new-testapp-preview.json
+```
+
+The output file must not already exist; it is created with mode 0600. It includes the original source-file digest, source case IDs, prior lifecycle/readiness labels as provenance, importable definitions and explicit issues. It never promotes historical Verified/Ready claims or cached steps. Unsupported test types, malformed definitions, missing/ambiguous dependencies and cycles are blocked. Previews are limited to 5 MiB and 5,000 records.
+
+In Angular, choose the original legacy library JSON and source application ID, inspect the preview and select up to 100 cases per import action. Each selected case prepares an individually transactional private draft in the currently selected target application. A partial failure reports how many drafts were prepared; it does not publish anything. The source reference is immutable, and a uniqueness constraint prevents duplicate same-source drafts per author/application. Imported dependency IDs remain unresolved until the author explicitly maps every source dependency to an existing published case. Submission is blocked until that mapping is complete. Import prerequisite cases first, have them independently reviewed, then map dependent drafts.
+
+Library endpoints under `/api/organizations/{org}/projects/{project}/applications/{app}/library`:
+
+- GET `/`, `/capabilities`, `/drafts` and `/reviews` return only authorized records.
+- POST `/drafts` accepts definition, optional targetCaseId/baseVersion, and unresolvedDependencies for reviewed imports.
+- PUT `/drafts/{id}` requires revision and the complete definition; only its author can edit it.
+- POST `/drafts/{id}/submit` requires revision.
+- POST `/drafts/{id}/resolve-dependencies` requires revision and a complete source-ID-to-published-case-ID mapping.
+- POST `/drafts/{id}/review` requires revision, definitionHash, decision (PUBLISHED or CHANGES_REQUESTED) and note.
+- GET `/cases/{id}/versions` returns immutable shared versions.
+
+A definition contains featureName, title, objective, preconditions, expectedResults, dependencies, priority and optional sourceReference. New-case proposals use no targetCaseId. Amendments bind an existing case and baseVersion; a stale proposal must be replaced from the current version rather than rebased silently.
+
+Verification includes PostgreSQL access/privacy and rollback tests, Angular request/conflict/import tests, and `node --test tests/characterization/library-migration.test.js`. The real Keycloak browser smoke now also exercises private-draft isolation, independent publication, subsequent versions, immutable history and a private synthetic legacy import. Its disposable fixtures explicitly grant Alice AUTHOR and Bob REVIEWER in Acme's Payments project; these grants are not applied to a persistent customer database.

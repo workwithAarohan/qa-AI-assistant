@@ -1,3 +1,4 @@
+import { TestLibrary } from './test-library';
 import { ProjectConfiguration } from './project-configuration';
 import { InvitationAcceptance, PENDING_INVITATION } from './invitation-acceptance';
 import { RenameResource } from './rename-resource';
@@ -8,7 +9,7 @@ import { firstValueFrom, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CatalogApi, EnvironmentResource, NamedResource, Session } from './catalog-api';
 
-@Component({ imports: [Administration, RenameResource, InvitationAcceptance, ProjectConfiguration], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
+@Component({ imports: [Administration, RenameResource, InvitationAcceptance, ProjectConfiguration, TestLibrary], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
 export class App implements OnInit {
   private readonly api = inject(CatalogApi);
   private readonly destroy = inject(DestroyRef);

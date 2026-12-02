@@ -6,7 +6,7 @@ public enum ProjectRole {
     VIEWER(Set.of(Permission.PROJECT_READ)),
     AUTHOR(Set.of(Permission.PROJECT_READ, Permission.TEST_AUTHOR)),
     EXECUTOR(Set.of(Permission.PROJECT_READ, Permission.RUN_REQUEST)),
-    REVIEWER(Set.of(Permission.PROJECT_READ, Permission.TEST_AUTHOR, Permission.REPAIR_APPROVE)),
+    REVIEWER(Set.of(Permission.PROJECT_READ, Permission.TEST_AUTHOR, Permission.TEST_PUBLISH, Permission.REPAIR_APPROVE)),
     ADMINISTRATOR(Set.of(Permission.PROJECT_READ, Permission.PROJECT_ADMINISTER));
 
     private final Set<Permission> permissions;

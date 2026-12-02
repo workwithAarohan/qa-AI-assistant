@@ -1,0 +1,11 @@
+import fs from 'node:fs/promises';
+import crypto from 'node:crypto';
+import { prepareLegacyLibrary } from '../shared/library-migration.js';
+const options = {};
+for (let index=2;index<process.argv.length;index+=2) options[process.argv[index]]=process.argv[index+1];
+if(!options['--source-app'] || !options['--input'] || !options['--output']) throw new Error('Usage: node tools/prepare-library-import.mjs --source-app testapp --input path/library.json --output new-preview.json');
+const path=options['--input'];if((await fs.stat(path)).size>5*1024*1024)throw new Error('Source exceeds 5 MiB.');
+const bytes=await fs.readFile(path);const sourceDigest=crypto.createHash('sha256').update(bytes).digest('hex');
+const preview=prepareLegacyLibrary(JSON.parse(bytes.toString('utf8')),{sourceAppId:options['--source-app'],sourceDigest});
+await fs.writeFile(options['--output'],JSON.stringify(preview,null,2)+'\n',{flag:'wx',mode:0o600});
+console.log(`Prepared ${preview.summary.total} cases: ${preview.summary.importable} importable, ${preview.summary.blocked} blocked. No database or source files changed.`);

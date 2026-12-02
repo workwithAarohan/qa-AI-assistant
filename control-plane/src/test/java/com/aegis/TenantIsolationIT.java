@@ -437,6 +437,97 @@ class TenantIsolationIT {
         assertThatThrownBy(()->environments.save(BOB,id(12),project.id(),app.id(),env.id(),"Denied",null,1,config))
             .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
     }
+    @Autowired com.aegis.library.LibraryService library;
+    private final AuthenticatedIdentity CHARLIE=new AuthenticatedIdentity("local","charlie");
+    private void libraryRoles(){
+        access.grant(CHARLIE,id(11),id(21),id(1),null,"AUTHOR");
+        access.grant(CHARLIE,id(11),id(21),id(3),null,"REVIEWER");
+    }
+    private com.aegis.library.LibraryService.Definition definition(String title,java.util.List<UUID> dependencies){
+        return new com.aegis.library.LibraryService.Definition("Login",title,"Verify user-visible outcome",java.util.List.of("User exists"),java.util.List.of("Welcome message is visible"),dependencies,"high",null);
+    }
+    @Test void privateDraftsPublishOnlyAfterExactIndependentReviewAndRemainUnverified(){
+        libraryRoles();
+        var draft=library.create(ALICE,id(11),id(21),id(41),definition("Successful login",java.util.List.of()),null,null,java.util.List.of());
+        assertThat(library.drafts(CHARLIE,id(11),id(21),id(41))).isEmpty();
+        assertThat(library.library(ALICE,id(11),id(21),id(41))).isEmpty();
+        var submitted=library.submit(ALICE,id(11),id(21),id(41),draft.id(),draft.revision());
+        assertThat(library.drafts(CHARLIE,id(11),id(21),id(41))).hasSize(1);
+        assertThatThrownBy(()->library.review(CHARLIE,id(11),id(21),id(41),draft.id(),submitted.revision(),"wrong-hash","PUBLISHED","Reviewed"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var review=library.review(CHARLIE,id(11),id(21),id(41),draft.id(),submitted.revision(),submitted.definitionHash(),"PUBLISHED","Expected outcome reviewed");
+        assertThat(review.caseId()).isNotNull();assertThat(review.createdAt()).isNotEqualTo("now");
+        var shared=library.library(ALICE,id(11),id(21),id(41));
+        assertThat(shared).hasSize(1);assertThat(shared.getFirst().status()).isEqualTo("draft");
+        assertThat(shared.getFirst().stepReadiness()).isEqualTo("needs_preparation");
+        assertThatThrownBy(()->library.library(BOB,id(11),id(21),id(41))).isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        assertThatThrownBy(()->jdbc.sql("UPDATE library_versions SET title='Weakened'").update()).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(administration.audit(CHARLIE,id(11))).allSatisfy(event->{assertThat(java.util.Objects.toString(event.afterState(),"")).doesNotContain("Welcome message");});
+    }
+    @Test void reviewRejectsSelfApprovalAndConcurrentDraftEdits(){
+        libraryRoles();access.grant(CHARLIE,id(11),id(21),id(1),null,"REVIEWER");
+        var draft=library.create(ALICE,id(11),id(21),id(41),definition("Login",java.util.List.of()),null,null,java.util.List.of());
+        var submitted=library.submit(ALICE,id(11),id(21),id(41),draft.id(),1);
+        assertThatThrownBy(()->library.review(ALICE,id(11),id(21),id(41),draft.id(),submitted.revision(),submitted.definitionHash(),"PUBLISHED","Self review"))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        var edited=library.edit(ALICE,id(11),id(21),id(41),draft.id(),submitted.revision(),definition("Changed login",java.util.List.of()));
+        assertThat(edited.submitted()).isFalse();
+        assertThat(library.drafts(CHARLIE,id(11),id(21),id(41))).isEmpty();
+        var resubmitted=library.submit(ALICE,id(11),id(21),id(41),draft.id(),edited.revision());
+        assertThatThrownBy(()->library.review(CHARLIE,id(11),id(21),id(41),draft.id(),submitted.revision(),submitted.definitionHash(),"PUBLISHED","Stale review"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        library.review(CHARLIE,id(11),id(21),id(41),draft.id(),resubmitted.revision(),resubmitted.definitionHash(),"CHANGES_REQUESTED","Add negative outcome");
+        assertThat(library.reviews(ALICE,id(11),id(21),id(41))).hasSize(1);
+        assertThat(library.library(ALICE,id(11),id(21),id(41))).isEmpty();
+    }
+    private UUID publishLibraryCase(String title,java.util.List<UUID> dependencies){
+        var draft=library.create(ALICE,id(11),id(21),id(41),definition(title,dependencies),null,null,java.util.List.of());
+        var submitted=library.submit(ALICE,id(11),id(21),id(41),draft.id(),draft.revision());
+        return library.review(CHARLIE,id(11),id(21),id(41),draft.id(),submitted.revision(),submitted.definitionHash(),"PUBLISHED","Reviewed expected outcomes").caseId();
+    }
+    @Test void libraryVersionsRejectLostUpdatesAndDependencyCycles(){
+        libraryRoles();UUID first=publishLibraryCase("First",java.util.List.of());UUID second=publishLibraryCase("Second",java.util.List.of(first));
+        assertThatThrownBy(()->library.create(ALICE,id(11),id(21),id(41),definition("Cycle",java.util.List.of(second)),first,1L,java.util.List.of()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var one=library.create(ALICE,id(11),id(21),id(41),definition("Updated first",java.util.List.of()),first,1L,java.util.List.of());
+        var two=library.create(ALICE,id(11),id(21),id(41),definition("Conflicting first",java.util.List.of()),first,1L,java.util.List.of());
+        one=library.submit(ALICE,id(11),id(21),id(41),one.id(),one.revision());
+        two=library.submit(ALICE,id(11),id(21),id(41),two.id(),two.revision());
+        library.review(CHARLIE,id(11),id(21),id(41),one.id(),one.revision(),one.definitionHash(),"PUBLISHED","Reviewed");
+        var stale=two;
+        assertThatThrownBy(()->library.review(CHARLIE,id(11),id(21),id(41),stale.id(),stale.revision(),stale.definitionHash(),"PUBLISHED","Stale base"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var history=library.history(ALICE,id(11),id(21),id(41),first);
+        assertThat(history).hasSize(2);assertThat(history.get(1).definition().title()).isEqualTo("First");
+        assertThat(history.get(0).definitionHash()).isNotEqualTo(history.get(1).definitionHash());
+    }
+    @Test void importedDependenciesRequireExplicitMappingAndRepeatedImportIsIdempotent(){
+        libraryRoles();UUID dependency=publishLibraryCase("Dependency",java.util.List.of());
+        var base=definition("Imported",java.util.List.of());
+        var imported=new com.aegis.library.LibraryService.Definition(base.featureName(),base.title(),base.objective(),base.preconditions(),base.expectedResults(),base.dependencies(),base.priority(),"legacy://testapp/imported?sha256="+"a".repeat(64));
+        var draft=library.create(ALICE,id(11),id(21),id(41),imported,null,null,java.util.List.of("old_dependency"));
+        assertThat(library.create(ALICE,id(11),id(21),id(41),imported,null,null,java.util.List.of("old_dependency")).id()).isEqualTo(draft.id());
+        assertThatThrownBy(()->library.submit(ALICE,id(11),id(21),id(41),draft.id(),draft.revision()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var mapped=library.resolve(ALICE,id(11),id(21),id(41),draft.id(),draft.revision(),java.util.Map.of("old_dependency",dependency));
+        assertThat(mapped.unresolvedDependencies()).isEmpty();assertThat(mapped.definition().dependencies()).containsExactly(dependency);
+        var submitted=library.submit(ALICE,id(11),id(21),id(41),draft.id(),mapped.revision());
+        library.review(CHARLIE,id(11),id(21),id(41),draft.id(),submitted.revision(),submitted.definitionHash(),"PUBLISHED","Source and dependency mapping reviewed");
+        assertThat(library.library(ALICE,id(11),id(21),id(41))).hasSize(2);
+    }
+    @Test void publicationAuditFailureRollsBackEveryPublicationRecord() throws Exception {
+        libraryRoles();var draft=library.create(ALICE,id(11),id(21),id(41),definition("Atomic publication",java.util.List.of()),null,null,java.util.List.of());
+        var submitted=library.submit(ALICE,id(11),id(21),id(41),draft.id(),1);
+        try(var connection=admin();var statement=connection.createStatement()){statement.execute("ALTER TABLE audit_events ADD CONSTRAINT reject_library_publication CHECK(action <> 'library_versions.insert') NOT VALID");}
+        try {
+            assertThatThrownBy(()->library.review(CHARLIE,id(11),id(21),id(41),draft.id(),submitted.revision(),submitted.definitionHash(),"PUBLISHED","Reviewed"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        }finally{try(var connection=admin();var statement=connection.createStatement()){statement.execute("ALTER TABLE audit_events DROP CONSTRAINT reject_library_publication");}}
+        assertThat(library.library(ALICE,id(11),id(21),id(41))).isEmpty();assertThat(library.reviews(ALICE,id(11),id(21),id(41))).isEmpty();
+        assertThat(library.drafts(CHARLIE,id(11),id(21),id(41)).getFirst().submitted()).isTrue();
+        library.review(CHARLIE,id(11),id(21),id(41),draft.id(),submitted.revision(),submitted.definitionHash(),"PUBLISHED","Reviewed after retry");
+        assertThat(library.library(ALICE,id(11),id(21),id(41))).hasSize(1);
+    }
     private java.sql.Connection admin() throws Exception {
         return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),
             System.getenv("AEGIS_TEST_ADMIN_USER"), System.getenv("AEGIS_TEST_ADMIN_PASSWORD"));

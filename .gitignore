@@ -10,3 +10,5 @@ workspace-ui/dist/
 workspace-ui/.angular/
 workspace-ui/coverage/
 workspace-ui/.env
+
+control-plane/.local-run/

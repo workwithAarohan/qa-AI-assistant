@@ -139,6 +139,13 @@
       }
     }
   }
+  @if (session()) {
+    @for (application of applications(); track application.id) {
+      @if (application.id === applicationId()) {
+        <app-test-library [organization]="organizationId()" [project]="projectId()" [application]="application.id" [session]="session()!" />
+      }
+    }
+  }
   @if (loading()) {
     <p class="loading" role="status">Loading workspace…</p>
   }
