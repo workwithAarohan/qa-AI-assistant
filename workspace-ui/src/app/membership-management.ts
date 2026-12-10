@@ -17,11 +17,11 @@ interface MembershipDirectory {
       @if(notice()){<p role="status">{{notice()}}</p>}
       <button type="button" (click)="refresh()" [disabled]="busy()">Reload memberships</button>
       @if(directory();as data){
-        <form (submit)="invite($event,email.value)">
+        <details class="create-panel" #invitePanel><summary>＋ Invite person</summary><form (submit)="invite($event,email.value)">
           <label for="invite-email">Invite email address</label><input id="invite-email" #email type="email" required maxlength="254" [disabled]="busy()">
           <button type="submit" [disabled]="busy()">Create invitation link</button>
           <p>Invitations expire after seven days and add members without project access. Share the link with the recipient; AEGIS does not send email here.</p>
-        </form>
+        <button type="button" [disabled]="busy()" (click)="invitePanel.open=false">Cancel</button></form></details>
         @if(inviteLink()){
           <label for="invitation-link">Copy this link now; it is shown only for this session.</label>
           <input id="invitation-link" readonly [value]="inviteLink()">
@@ -36,18 +36,18 @@ interface MembershipDirectory {
         <ul aria-label="Organization members">@for(member of data.members;track member.id){
           <li>{{member.name}} · {{member.role}} · {{member.active?'Active':'Suspended'}}
             @if(data.canManageRoles && member.active){
-              <form (submit)="role($event,member.id,member.role,desired.value)">
+              <details class="secondary-panel"><summary>Change role</summary><form (submit)="role($event,member.id,member.role,desired.value)">
                 <label [for]="'member-role-'+member.id">Role for {{member.name}}</label>
                 <select [id]="'member-role-'+member.id" #desired [disabled]="busy()">
                   @for(item of roles;track item){<option [value]="item" [selected]="item===member.role">{{item}}</option>}
                 </select><button type="submit" [disabled]="busy()">Save organization role</button>
-              </form>
+              </form></details>
             }
           </li>
         }</ul>
       }
     </section>`,
-  styles:`section{margin:24px 0}form{margin:14px 0}input,button,select{padding:9px;border:1px solid #cbd5e1;border-radius:6px;margin:6px}#invitation-link{width:90%}p,li{font-size:13px;line-height:1.8}li{margin:8px 0}`,
+  styleUrl:'./settings-surface.css',
 })
 export class MembershipManagement implements OnInit {
   readonly organization=input.required<string>(); readonly session=input.required<Session>();readonly changed=output<void>();

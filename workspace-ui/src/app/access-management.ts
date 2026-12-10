@@ -18,35 +18,38 @@ export interface AccessDirectory {
       @if (notice()) {<p role="status">{{notice()}}</p>}
       <button type="button" (click)="refresh()" [disabled]="busy()">Reload access</button>
       @if (directory(); as data) {
-        <form (submit)="createTeam($event, teamName.value)">
+        <details class="create-panel" #teamCreate><summary>＋ New team</summary><form (submit)="createTeam($event, teamName.value)">
           <label for="new-team-name">Team name</label><input id="new-team-name" #teamName required maxlength="120" [disabled]="busy()">
-          <button type="submit" [disabled]="busy()">Create team</button>
-        </form>
+          <button type="submit" [disabled]="busy()">Create team</button><button type="button" [disabled]="busy()" (click)="teamCreate.open=false">Cancel</button>
+        </form></details>
+        <h3>Your teams</h3><div class="resource-grid">@for(item of data.teams;track item.id){<div class="resource-card"><strong>{{item.name}}</strong><span>{{memberCount(item.id)}} members</span></div>} @empty {<div class="empty-state"><h3>No teams yet</h3><p>Create a team to manage access for a group of people.</p></div>}</div>
+        <details class="secondary-panel"><summary>Add a member to a team</summary>
         <form (submit)="addMember($event, team.value, person.value)">
           <label for="roster-team">Team</label><select id="roster-team" #team required [disabled]="busy()"><option value="">Choose team</option>@for(item of data.teams;track item.id){<option [value]="item.id">{{item.name}}</option>}</select>
           <label for="roster-person">Member</label><select id="roster-person" #person required [disabled]="busy()"><option value="">Choose member</option>@for(item of data.members;track item.id){<option [value]="item.id">{{item.name}}</option>}</select>
           <button type="submit" [disabled]="busy()">Add to team</button>
         </form>
-        <ul aria-label="Team memberships">@for(member of data.memberships;track member.team_id+':'+member.user_id){
+        </details><ul aria-label="Team memberships">@for(member of data.memberships;track member.team_id+':'+member.user_id){
           <li>{{name(data.teams,member.team_id)}} · {{name(data.members,member.user_id)}}
             <button type="button" [disabled]="busy()" (click)="removeMember(member.team_id,member.user_id)">Remove from team</button></li>
         } @empty {<li>No team memberships.</li>}</ul>
-        <form (submit)="grant($event,project.value,subject.value,role.value)">
+        <details class="secondary-panel"><summary>Assign project access</summary><p>Choose who can access a project and the role they need.</p><form (submit)="grant($event,project.value,subject.value,role.value)">
           <label for="grant-project">Project</label><select id="grant-project" #project required [disabled]="busy()"><option value="">Choose project</option>@for(item of data.projects;track item.id){<option [value]="item.id">{{item.name}}</option>}</select>
           <label for="grant-subject">User or team</label><select id="grant-subject" #subject required [disabled]="busy()"><option value="">Choose user or team</option>@for(item of data.members;track item.id){<option [value]="'user:'+item.id">User · {{item.name}}</option>}@for(item of data.teams;track item.id){<option [value]="'team:'+item.id">Team · {{item.name}}</option>}</select>
           <label for="grant-role">Project role</label><select id="grant-role" #role [disabled]="busy()">@for(item of roles;track item){<option [value]="item">{{item}}</option>}</select>
           <button type="submit" [disabled]="busy()">Grant project role</button>
         </form>
-        <ul aria-label="Project role assignments">@for(binding of data.bindings;track binding.id){
+        </details><h3>Project access</h3><ul aria-label="Project role assignments">@for(binding of data.bindings;track binding.id){
           <li>{{name(data.projects,binding.project_id)}} · {{binding.user_id ? name(data.members,binding.user_id) : name(data.teams,binding.team_id!)}} · {{binding.role}}
             <button type="button" [disabled]="busy()" (click)="revoke(binding.id)">Revoke role</button></li>
         } @empty {<li>No project roles assigned.</li>}</ul>
       }
       @if(busy()){<p role="status">Updating access…</p>}
     </section>`,
-  styles:`section{margin:24px 0;border-top:1px solid #dce3eb;padding-top:16px}form{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0}input,select,button{padding:9px;border:1px solid #cbd5e1;border-radius:6px}li,p{font-size:13px;line-height:1.8}li{margin:8px 0}li button{margin-left:12px}`,
+  styleUrl:'./settings-surface.css',
 })
 export class AccessManagement implements OnInit {
+  memberCount(team:string){return this.directory()?.memberships.filter(member=>member.team_id===team).length || 0;}
   readonly organization=input.required<string>(); readonly session=input.required<Session>(); readonly changed=output<void>();
   readonly directory=signal<AccessDirectory|null>(null);readonly busy=signal(false);readonly error=signal('');readonly notice=signal('');
   readonly roles=['VIEWER','AUTHOR','EXECUTOR','REVIEWER','ADMINISTRATOR'];

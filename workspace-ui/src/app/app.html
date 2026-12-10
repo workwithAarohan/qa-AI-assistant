@@ -119,9 +119,9 @@
     }
   }
   @if (organizationId() && session()) {
-    <button type="button" (click)="showAdministration.set(!showAdministration())">Organization administration</button>
+    <button class="settings-toggle" type="button" [attr.aria-expanded]="showAdministration()" aria-controls="organization-settings" (click)="showAdministration.set(!showAdministration())">Organization settings</button>
     @if (showAdministration()) {
-      <app-administration [organization]="organizationId()" [session]="session()!" (created)="projectCreated($event)" (accessChanged)="refreshProjects()" />
+      <app-administration id="organization-settings" [organization]="organizationId()" [session]="session()!" (created)="projectCreated($event)" (accessChanged)="refreshProjects()" />
     }
   }
   @if (session() && showAdministration()) {
@@ -134,8 +134,10 @@
   @if (session()) {
     @for (project of projects(); track project.id) {
       @if (project.id === projectId()) {
+        <details class="project-settings"><summary>Project settings · {{project.name}}</summary>
         <app-project-configuration [organization]="organizationId()" [project]="project.id" [session]="session()!" (changed)="refreshApplications()" />
         <app-rename-resource [resource]="project" [endpoint]="'/api/organizations/'+organizationId()+'/projects/'+project.id" kind="Project" [session]="session()!" (renamed)="resourceRenamed('project', $event)" (reload)="initialize()" />
+        </details>
       }
     }
   }

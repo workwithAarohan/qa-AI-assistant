@@ -1,0 +1,342 @@
+@if (allowed()) {
+  <section aria-labelledby="configuration-title">
+    <header class="page-heading">
+      <div>
+        <p class="eyebrow">Project settings</p>
+        <h2 id="configuration-title">Applications & environments</h2>
+        <p>Organize the applications you test and where they run.</p>
+      </div>
+    </header>
+    <nav class="settings-nav" aria-label="Project settings">
+      <button
+        type="button"
+        [attr.aria-current]="view() === 'applications' ? 'page' : null"
+        (click)="view.set('applications')"
+      >
+        Applications <span>{{ applications().length }}</span></button
+      ><button
+        type="button"
+        [attr.aria-current]="view() === 'runners' ? 'page' : null"
+        (click)="view.set('runners')"
+      >
+        Runner pools <span>{{ pools().length }}</span>
+      </button>
+    </nav>
+    @if (error()) {
+      <p role="alert">{{ error() }}</p>
+    }
+    @if (notice()) {
+      <p role="status">{{ notice() }}</p>
+    }
+    @if (view() === 'applications') {
+      <div class="section-heading">
+        <div>
+          <h3>Your applications</h3>
+          <p>Select an application to manage its environments.</p>
+        </div>
+      </div>
+      <details class="create-panel" #appCreate>
+        <summary>＋ New application</summary>
+        <form (submit)="createApplication($event, newApp.value)">
+          <h3>Create application</h3>
+          <label for="new-application">Application name</label
+          ><input
+            id="new-application"
+            #newApp
+            placeholder="e.g. Customer portal"
+            required
+            maxlength="120"
+            [disabled]="busy()"
+          />
+          <div class="actions">
+            <button type="button" (click)="appCreate.open = false" [disabled]="busy()">
+              Cancel</button
+            ><button type="submit" class="primary" [disabled]="busy()">Create application</button>
+          </div>
+        </form>
+      </details>
+      <div class="resource-grid" aria-label="Applications">
+        @for (item of applications(); track item.id) {
+          <button
+            class="resource-card"
+            type="button"
+            [attr.aria-pressed]="applicationId() === item.id"
+            (click)="selectApplication(item.id)"
+            [disabled]="busy()"
+          >
+            <span class="resource-icon" aria-hidden="true">▦</span><strong>{{ item.name }}</strong
+            ><span>Manage environments →</span>
+          </button>
+        } @empty {
+          <div class="empty-state">
+            <h3>No applications yet</h3>
+            <p>Create your first application to organize its test environments.</p>
+          </div>
+        }
+      </div>
+      @if (selectedApplication(); as current) {
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Selected application</p>
+            <h3>{{ current.name }}</h3>
+          </div>
+          <button type="button" class="primary" [disabled]="busy()" (click)="newEnvironment()">
+            ＋ New environment
+          </button>
+        </div>
+        <details class="secondary-panel">
+          <summary>Rename application</summary>
+          <form (submit)="renameApplication($event, appName.value)">
+            <label for="application-name">Application name</label
+            ><input
+              id="application-name"
+              #appName
+              [value]="current.name"
+              required
+              maxlength="120"
+              [disabled]="busy()"
+            /><button type="submit" [disabled]="busy()">Save application name</button>
+          </form>
+        </details>
+        <div class="resource-grid" aria-label="Environments">
+          @for (item of environments(); track item.id) {
+            <button
+              class="resource-card"
+              type="button"
+              [attr.aria-pressed]="environmentId() === item.id"
+              [disabled]="busy()"
+              (click)="selectEnvironment(item.id)"
+            >
+              <strong>{{ item.name }}</strong
+              ><span class="badge">{{ item.classification }}</span
+              ><span>View configuration →</span>
+            </button>
+          } @empty {
+            <div class="empty-state">
+              <h3>No environments yet</h3>
+              <p>Add a development, staging, or production environment for {{ current.name }}.</p>
+            </div>
+          }
+        </div>
+        @if (environmentId() && settings(); as selected) {
+          <div class="environment-summary">
+            <div>
+              <h3>{{ selected.environment.name }}</h3>
+              <p>{{ selected.configuration?.targetUrl || 'No target configured' }}</p>
+              <span class="badge">{{ selected.environment.classification }}</span>
+            </div>
+            <button
+              type="button"
+              [disabled]="busy() || !selected.canConfigure"
+              (click)="environmentEditor.set(true)"
+            >
+              Edit configuration
+            </button>
+          </div>
+        }
+        @if (environmentEditor()) {
+          <div class="editor-panel">
+            <h3>{{ environmentId() ? 'Edit environment' : 'Create environment' }}</h3>
+            <p>Start with a name and target. Configure access separately after saving.</p>
+            <form
+              (submit)="
+                save(
+                  $event,
+                  envName.value,
+                  classification.value,
+                  target.value,
+                  origins.value,
+                  secrets.value,
+                  pool.value
+                )
+              "
+            >
+              <label for="environment-name">Environment name</label
+              ><input
+                id="environment-name"
+                #envName
+                [value]="settings()?.environment?.name || ''"
+                required
+                maxlength="120"
+                [disabled]="busy()"
+              />
+              <label for="environment-classification">Classification</label
+              ><select
+                id="environment-classification"
+                #classification
+                [disabled]="busy() || !!environmentId()"
+              >
+                <option
+                  value="DEVELOPMENT"
+                  [selected]="settings()?.environment?.classification === 'DEVELOPMENT'"
+                >
+                  Development
+                </option>
+                <option
+                  value="STAGING"
+                  [selected]="settings()?.environment?.classification === 'STAGING'"
+                >
+                  Staging
+                </option>
+                <option
+                  value="PRODUCTION"
+                  [selected]="settings()?.environment?.classification === 'PRODUCTION'"
+                >
+                  Production
+                </option>
+              </select>
+              <p>
+                Classification is fixed after creation. Production cannot be relabeled as staging.
+              </p>
+              <label for="environment-url">Target URL</label
+              ><input
+                id="environment-url"
+                #target
+                type="url"
+                [value]="settings()?.configuration?.targetUrl || ''"
+                required
+                [disabled]="busy()"
+              />
+              <label for="allowed-origins">Allowed origins, one per line</label
+              ><textarea
+                id="allowed-origins"
+                #origins
+                [value]="settings()?.configuration?.allowedOrigins?.join('\n') || ''"
+                required
+                [disabled]="busy()"
+              ></textarea>
+              <details class="secondary-panel">
+                <summary>Optional: secrets & runner pool</summary>
+                <label for="secret-references">Secret references, one per line</label
+                ><textarea
+                  id="secret-references"
+                  #secrets
+                  [value]="settings()?.configuration?.secretReferences?.join('\n') || ''"
+                  [disabled]="busy()"
+                ></textarea>
+                <p>
+                  Use secret://{{ organization() }}/reference-name. Secret resolution is not
+                  connected yet; do not enter secret values.
+                </p>
+                <label for="assigned-pool">Runner pool</label
+                ><select
+                  id="assigned-pool"
+                  #pool
+                  [value]="settings()?.configuration?.runnerPoolId || ''"
+                  [disabled]="busy()"
+                >
+                  <option value="">Not assigned</option>
+                  @for (item of pools(); track item.id) {
+                    <option [value]="item.id">{{ item.name }} · {{ item.mode }}</option>
+                  }
+                </select>
+              </details>
+              @if (environmentId() && !settings()?.canConfigure) {
+                <p>An explicit environment configuration grant is required before saving.</p>
+              }
+              <div class="actions">
+                <button type="button" [disabled]="busy()" (click)="environmentEditor.set(false)">
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  [disabled]="
+                    busy() || conflict() || (!!environmentId() && !settings()?.canConfigure)
+                  "
+                >
+                  {{ environmentId() ? 'Save configuration version' : 'Create environment' }}
+                </button>
+              </div>
+            </form>
+          </div>
+        }
+        @if (environmentId()) {
+          <button type="button" [disabled]="busy()" (click)="selectEnvironment(environmentId())">
+            Reload environment
+          </button>
+          <details class="secondary-panel">
+            <summary>Configuration history</summary>
+            <ul>
+              @for (version of settings()?.history || []; track version.id) {
+                <li>
+                  Version {{ version.version }} · {{ version.targetUrl }} ·
+                  {{ version.createdAt }} · By {{ version.createdBy }}
+                </li>
+              } @empty {
+                <li>No configuration versions saved.</li>
+              }
+            </ul>
+          </details>
+          <details class="secondary-panel">
+            <summary>Environment permissions</summary>
+            <p>
+              Execution also requires the project Executor role. Configuration permission does not
+              permit execution.
+            </p>
+            <form (submit)="grant($event, subject.value, permission.value)">
+              <label for="environment-subject">Member or team</label
+              ><select id="environment-subject" #subject required [disabled]="busy()">
+                <option value="">Choose member or team</option>
+                @for (item of subjects().members; track item.id) {
+                  <option [value]="'user:' + item.id">User · {{ item.name }}</option>
+                }
+                @for (item of subjects().teams; track item.id) {
+                  <option [value]="'team:' + item.id">Team · {{ item.name }}</option>
+                }
+              </select>
+              <label for="environment-permission">Permission</label
+              ><select id="environment-permission" #permission [disabled]="busy()">
+                @for (item of permissions; track item) {
+                  <option [value]="item">{{ item }}</option>
+                }</select
+              ><button type="submit" [disabled]="busy()">Grant permission</button>
+            </form>
+            <ul>
+              @for (item of grants(); track item.id) {
+                <li>
+                  {{ subjectName(item) }} · {{ item.permission }}
+                  <button type="button" [disabled]="busy()" (click)="revoke(item.id)">
+                    Revoke permission
+                  </button>
+                </li>
+              } @empty {
+                <li>No permissions assigned.</li>
+              }
+            </ul>
+          </details>
+        }
+      }
+    } @else {
+      <h3>Runner pools</h3>
+      <p>
+        Choose where this project’s tests will run. Pools can be registered now; connecting runners
+        is not available yet.
+      </p>
+      <details class="create-panel" #poolCreate>
+        <summary>＋ Register runner pool</summary>
+        <form (submit)="createPool($event, poolName.value, poolMode.value)">
+          <label for="pool-name">Pool name</label
+          ><input id="pool-name" #poolName required maxlength="120" [disabled]="busy()" /><label
+            for="pool-mode"
+            >Pool mode</label
+          ><select id="pool-mode" #poolMode [disabled]="busy()">
+            <option value="HOSTED">Hosted</option>
+            <option value="PRIVATE">Private</option></select
+          ><button type="submit" [disabled]="busy()">Register pool</button
+          ><button type="button" (click)="poolCreate.open = false" [disabled]="busy()">
+            Cancel
+          </button>
+        </form>
+      </details>
+      <ul>
+        @for (item of pools(); track item.id) {
+          <li>{{ item.name }} · {{ item.mode }} · No workers connected</li>
+        } @empty {
+          <li>No runner pools registered.</li>
+        }
+      </ul>
+    }
+  </section>
+} @else if (error()) {
+  <p role="alert">{{ error() }}</p>
+}

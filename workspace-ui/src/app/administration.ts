@@ -11,29 +11,36 @@ interface AuditEvent { id: string; action: string; actorId: string; occurredAt: 
   imports: [AccessManagement, MembershipManagement],
   template: `
     <section aria-labelledby="admin-title">
-      <h2 id="admin-title">Organization administration</h2>
+      <p class="eyebrow">Organization settings</p><h2 id="admin-title">Manage your organization</h2><p>Manage people, organize teams, and control project access.</p>
       @if (error()) { <p role="alert">{{error()}}</p> }
       @if (allowed()) {
+        <nav class="settings-nav" aria-label="Organization settings">@for(item of sections;track item.id){<button type="button" [attr.aria-current]="activeSection()===item.id?'page':null" (click)="activeSection.set(item.id)">{{item.label}}</button>}</nav>
+        @if(activeSection()==='projects'){
+        <h3>Projects</h3><p>Create a dedicated space for related applications and testing work.</p>
+        <details class="create-panel" #projectCreate><summary>＋ New project</summary>
         <form (submit)="create($event, name.value)">
           <label for="project-name">New project name</label>
           <input id="project-name" #name required maxlength="120" [disabled]="busy()">
           <p>Creating a project assigns you its project administrator role.</p>
           <button type="submit" [disabled]="busy()">Create project</button>
-        </form>
+        <button type="button" [disabled]="busy()" (click)="projectCreate.open=false">Cancel</button></form></details>
+        }
         @if (notice()) { <p role="status">{{notice()}}</p> }
-        <app-membership-management [organization]="organization()" [session]="session()" (changed)="accessChanged.emit(); ngOnInit()" />
-        <app-access-management [organization]="organization()" [session]="session()" (changed)="accessChanged.emit(); refreshAudit()" />
-        <h3>Recent administrative changes</h3><button type="button" (click)="refreshAudit()" [disabled]="busy()">Refresh history</button>
+        @if(activeSection()==='people'){<app-membership-management [organization]="organization()" [session]="session()" (changed)="accessChanged.emit(); ngOnInit()" />}
+        @if(activeSection()==='teams'){<app-access-management [organization]="organization()" [session]="session()" (changed)="accessChanged.emit(); refreshAudit()" />}
+        @if(activeSection()==='activity'){<h3>Recent administrative changes</h3><button type="button" (click)="refreshAudit()" [disabled]="busy()">Refresh history</button>
         <p>Showing the latest 100 events.</p>
         <ul>@for (event of events(); track event.id) {
           <li>{{event.action}} · {{event.occurredAt}} · Actor {{event.actorId}}</li>
-        } @empty { <li>No administrative changes recorded.</li> }</ul>
+        } @empty { <li>No administrative changes recorded.</li> }</ul>}
       }
       @if (busy()) { <p role="status">Loading…</p> }
     </section>`,
-  styles: `section{background:white;border:1px solid #dce3eb;border-radius:12px;padding:24px;margin:24px 0}input,button{padding:10px;margin:8px;border:1px solid #cbd5e1;border-radius:6px}p,li{font-size:13px;line-height:1.7}li{overflow-wrap:anywhere}`,
+  styleUrl:'./settings-surface.css',
 })
 export class Administration implements OnInit {
+  readonly activeSection=signal('people');
+  readonly sections=[{id:'people',label:'People'},{id:'teams',label:'Teams & access'},{id:'projects',label:'Projects'},{id:'activity',label:'Activity'}];
   readonly organization = input.required<string>();
   readonly session = input.required<Session>();
   readonly created = output<NamedResource>();

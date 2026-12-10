@@ -13,10 +13,12 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "redirectUris": [
-        "http://127.0.0.1:4200/login/oauth2/code/aegis"
+        "http://127.0.0.1:4200/login/oauth2/code/aegis",
+        "http://localhost:4200/login/oauth2/code/aegis"
       ],
       "webOrigins": [
-        "http://127.0.0.1:4200"
+        "http://127.0.0.1:4200",
+        "http://localhost:4200"
       ],
       "defaultClientScopes": [
         "web-origins",
