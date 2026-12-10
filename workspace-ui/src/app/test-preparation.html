@@ -1,0 +1,273 @@
+<section aria-label="Test preparation" [attr.aria-busy]="busy()">
+  <header>
+    <div>
+      <p class="eyebrow">Test preparation</p>
+      <h3>Prepare {{ testCase().definition.title }}</h3>
+      <p>Definition version {{ testCase().version }} · Execution not verified</p>
+    </div>
+    <button type="button" (click)="refresh()" [disabled]="busy()">Reload preparation</button>
+  </header>
+  <p>
+    Plans are reusable across environments. A separate reviewer checks the steps and their expected
+    outcomes before a plan becomes prepared.
+  </p>
+  @if (error()) {
+    <p class="error" role="alert">{{ error() }}</p>
+  }
+  @if (notice()) {
+    <p class="notice" role="status">{{ notice() }}</p>
+  }
+  <details>
+    <summary>Requirements to preserve</summary>
+    <h4>Preconditions</h4>
+    <ul>
+      @for (item of testCase().definition.preconditions; track $index) {
+        <li>{{ item }}</li>
+      } @empty {
+        <li>No preconditions recorded.</li>
+      }
+    </ul>
+    <h4>Expected results</h4>
+    <ol>
+      @for (item of testCase().definition.expectedResults; track $index) {
+        <li>{{ item }}</li>
+      }
+    </ol>
+    <p>
+      Outcome links establish structural coverage. Reviewers must check that each assertion actually
+      tests its linked outcome.
+    </p>
+  </details>
+  @if (canAuthor() && !steps()) {
+    <button type="button" class="primary" [disabled]="busy() || conflict()" (click)="start()">
+      Prepare new plan
+    </button>
+  }
+  @if (steps(); as draft) {
+    <form (submit)="submit($event)">
+      <h4>Compose a plan for definition version {{ testCase().version }}</h4>
+      <p>
+        The starter only uses selectors and quoted text stated in the definition. Add the necessary
+        actions and complete missing selectors. Use secret references for credentials.
+      </p>
+      @for (step of draft; track $index; let index = $index) {
+        <fieldset [disabled]="busy()">
+          <legend>Step {{ index + 1 }}</legend>
+          <div class="step-heading">
+            <label
+              >Action<select
+                [ngModel]="step.action"
+                (ngModelChange)="action(index, $event)"
+                [ngModelOptions]="{ standalone: true }"
+              >
+                @for (item of actions; track item.id) {
+                  <option [value]="item.id">{{ item.label }}</option>
+                }
+              </select></label
+            >
+            <div class="step-actions">
+              <button
+                type="button"
+                [disabled]="index === 0"
+                (click)="move(index, -1)"
+                [attr.aria-label]="'Move step ' + (index + 1) + ' up'"
+              >
+                ↑</button
+              ><button
+                type="button"
+                [disabled]="index === draft.length - 1"
+                (click)="move(index, 1)"
+                [attr.aria-label]="'Move step ' + (index + 1) + ' down'"
+              >
+                ↓</button
+              ><button
+                type="button"
+                (click)="remove(index)"
+                [attr.aria-label]="'Remove step ' + (index + 1)"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+          @if (!url(step.action)) {
+            <label
+              >Element selector<input
+                required
+                maxlength="1000"
+                placeholder="e.g. #sign-in-button"
+                [ngModel]="step.selector"
+                (ngModelChange)="update(index, 'selector', $event)"
+                [ngModelOptions]="{ standalone: true }"
+            /></label>
+          }
+          @if (needsValue(step.action)) {
+            <label
+              >{{
+                url(step.action)
+                  ? 'Application path'
+                  : step.action === 'assertText'
+                    ? 'Exact visible text'
+                    : 'Value'
+              }}<input
+                [required]="step.action !== 'fill'"
+                maxlength="4000"
+                [placeholder]="url(step.action) ? '/login' : ''"
+                [disabled]="!!step.secretReference"
+                [ngModel]="step.value"
+                (ngModelChange)="update(index, 'value', $event)"
+                [ngModelOptions]="{ standalone: true }"
+            /></label>
+          }
+          @if (step.action === 'fill') {
+            <label
+              >Secret reference (optional)<input
+                placeholder="secret://organization-id/test-user-password"
+                [ngModel]="step.secretReference"
+                (ngModelChange)="update(index, 'secretReference', $event)"
+                [ngModelOptions]="{ standalone: true }"
+            /></label>
+            <p>
+              Enter a reference instead of a password or token. Secret resolution becomes available
+              with execution.
+            </p>
+          }
+          @if (assertion(step.action)) {
+            <label
+              >Verifies expected result<select
+                required
+                [ngModel]="step.expectedResult"
+                (ngModelChange)="update(index, 'expectedResult', $event)"
+                [ngModelOptions]="{ standalone: true }"
+              >
+                <option [ngValue]="null">Choose an expected result</option>
+                @for (item of testCase().definition.expectedResults; track $index) {
+                  <option [ngValue]="$index + 1">{{ $index + 1 }}. {{ item }}</option>
+                }
+              </select></label
+            >
+          }
+        </fieldset>
+      }
+      <div class="actions">
+        <button type="button" [disabled]="busy() || draft.length >= 200" (click)="add()">
+          ＋ Add step</button
+        ><button type="button" [disabled]="busy()" (click)="steps.set(null)">Cancel</button
+        ><button
+          class="primary"
+          type="submit"
+          [disabled]="busy() || conflict() || draft.length < 2"
+        >
+          Submit plan for review
+        </button>
+      </div>
+    </form>
+  }
+  <h4>Plan history</h4>
+  <p>Latest 100 proposals. Submitted plans and review decisions are immutable.</p>
+  @for (plan of plans(); track plan.id) {
+    <article>
+      <div class="plan-heading">
+        <h4>Plan {{ plan.version }} · Definition {{ plan.definitionVersion }}</h4>
+        <span class="badge" [class.approved]="plan.decision === 'APPROVED' && !plan.stale">{{
+          plan.stale
+            ? 'Outdated'
+            : plan.decision === 'APPROVED'
+              ? 'Prepared · Not run'
+              : plan.decision === 'CHANGES_REQUESTED'
+                ? 'Changes requested'
+                : 'Awaiting review'
+        }}</span>
+      </div>
+      <p>Submitted {{ plan.createdAt }} · Author {{ plan.authorId }}</p>
+      @if (plan.stale) {
+        <p class="warning">
+          The definition or a prerequisite changed. Prepare a new plan against the current
+          requirements.
+        </p>
+      }
+      <details>
+        <summary>Inspect steps, coverage, and pinned prerequisites</summary>
+        <ol>
+          @for (step of plan.steps; track $index) {
+            <li>
+              <strong>{{ label(step.action) }}</strong> <code>{{ step.selector }}</code>
+              {{ step.value }}
+              @if (step.secretReference) {
+                <span>Secret reference: {{ step.secretReference }}</span>
+              }
+              @if (step.expectedResult) {
+                <p>
+                  Expected result {{ step.expectedResult }}
+                  @if (plan.definitionVersion === testCase().version) {
+                    : {{ outcome(step.expectedResult) }}
+                  }
+                </p>
+              }
+            </li>
+          }
+        </ol>
+        <h5>Pinned prerequisite definitions</h5>
+        <ul>
+          @for (dependency of plan.dependencies; track dependency.caseId) {
+            <li>
+              {{ dependency.caseId }} · Definition {{ dependency.definitionVersion
+              }}<code>{{ dependency.definitionHash }}</code>
+            </li>
+          } @empty {
+            <li>No prerequisites.</li>
+          }
+        </ul>
+        <p>
+          Schema {{ plan.schemaVersion }} · Snapshot hash <code>{{ plan.planHash }}</code>
+        </p>
+      </details>
+      @if (plan.note) {
+        <p>
+          <strong>{{ plan.decision === 'APPROVED' ? 'Approved' : 'Changes requested' }}</strong> by
+          {{ plan.reviewerId }} · {{ plan.note }}
+        </p>
+      }
+      @if (canAuthor() && !steps()) {
+        <button type="button" [disabled]="busy() || conflict()" (click)="copy(plan)">
+          Use as a new proposal
+        </button>
+      }
+      @if (
+        plan.decision === 'AWAITING_REVIEW' && canReview() && plan.authorId !== session().userId
+      ) {
+        <form (submit)="review($event, plan, 'APPROVED', note.value)">
+          <label [for]="'plan-note-' + plan.id">Review note</label
+          ><textarea
+            [id]="'plan-note-' + plan.id"
+            #note
+            required
+            maxlength="2000"
+            [disabled]="busy()"
+          ></textarea>
+          <p>
+            Confirm the selectors, preconditions, and every outcome assertion. Approval does not
+            grant permission to execute.
+          </p>
+          <div class="actions">
+            <button
+              type="button"
+              [disabled]="busy() || conflict()"
+              (click)="review($event, plan, 'CHANGES_REQUESTED', note.value)"
+            >
+              Request changes</button
+            ><button class="primary" type="submit" [disabled]="busy() || conflict() || plan.stale">
+              Approve prepared plan
+            </button>
+          </div>
+        </form>
+      } @else if (plan.decision === 'AWAITING_REVIEW' && plan.authorId === session().userId) {
+        <p>Another reviewer must approve this plan.</p>
+      }
+    </article>
+  } @empty {
+    <div class="empty">
+      <h4>No prepared plans yet</h4>
+      <p>Prepare the browser actions and outcome assertions for this published definition.</p>
+    </div>
+  }
+</section>

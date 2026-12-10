@@ -202,3 +202,23 @@ Library endpoints under `/api/organizations/{org}/projects/{project}/application
 A definition contains featureName, title, objective, preconditions, expectedResults, dependencies, priority and optional sourceReference. New-case proposals use no targetCaseId. Amendments bind an existing case and baseVersion; a stale proposal must be replaced from the current version rather than rebased silently.
 
 Verification includes PostgreSQL access/privacy and rollback tests, Angular request/conflict/import tests, and `node --test tests/characterization/library-migration.test.js`. The real Keycloak browser smoke now also exercises private-draft isolation, independent publication, subsequent versions, immutable history and a private synthetic legacy import. Its disposable fixtures explicitly grant Alice AUTHOR and Bob REVIEWER in Acme's Payments project; these grants are not applied to a persistent customer database.
+
+## Reviewed test preparation
+
+From a published Test Library case, open **Preparation & plans**. An author composes an environment-neutral browser plan and submits an immutable proposal. The starter extracts only documented selectors and complete quoted text; missing selectors and interaction steps require author input. There is no model call, browser discovery, or execution in this milestone.
+
+Schema version 1 supports `navigate`, `click`, `fill`, `select`, `assertText`, `assertVisible`, and `assertUrl`. Navigation and URL assertions use relative application paths starting with a single `/`. Text assertions describe exact rendered visible text, never hidden DOM text; the future worker must implement this contract. Arbitrary code, JavaScript evaluation, shell commands, and absolute navigation are unsupported. Credentials belong in organization-scoped `secret://` references on fill steps, not literal values. Secret resolution remains execution work.
+
+Every assertion names its expected-result number, starting at 1, and every expected result needs an assertion. Explicit quoted text must be asserted in full; a visibility check or shared substring is insufficient. When an outcome names one element ID, the text assertion must use that selector. These are structural safeguards, not proof that the selectors exist or that an assertion expresses the intended behavior. An independent reviewer must check selectors, actions, preconditions, prerequisite ordering, and assertion semantics.
+
+Plans pin the exact published definition version/hash and the complete transitive prerequisite definition versions/hashes. Proposals and decisions are append-only; corrections create a new numbered proposal. Reviewers approve the exact plan hash or request changes with a note. Authors cannot approve their own plans. Project authors can submit and project reviewers can approve; organization administration alone grants neither permission. Submitted plans and review notes are shared with project readers, so do not place private information in them. Audit records contain identifiers, hashes, versions, and decisions, without step values or notes.
+
+Readiness is derived: **Prepared** requires an independent approval matching the current definition and prerequisite versions. A changed definition or prerequisite makes an existing plan outdated and returns the case to **Needs preparation**. An unapproved newer proposal does not invalidate an older current approval. Approval grants no environment execution access and does not mark a test Verified. No worker is dispatched by these endpoints. Durable execution will bind an exact approved plan to an immutable environment configuration, check prerequisite plans and execution grants, resolve secrets, enforce network policy, and collect evidence.
+
+API, relative to `/api/organizations/{org}/projects/{project}/applications/{app}/library/cases/{case}/plans`:
+
+- `GET /`: latest 100 proposals, review decisions, and derived stale flags.
+- `POST /`: `{definitionVersion, definitionHash, steps}`. Every step supplies `{action, selector, value, secretReference, expectedResult}`; unused fields can be empty/null. The server validates and hashes the normalized snapshot and pins prerequisite definitions.
+- `POST /{id}/review`: `{planHash, decision, note}` with decision `APPROVED` or `CHANGES_REQUESTED`.
+
+Mutations require session CSRF. Creation and review use the same application transaction lock as definition publication, and audit failure rolls back the change. Runtime SQL cannot update or delete proposals or decisions. The legacy application and its execution plans remain authoritative for legacy runs; this feature does not migrate those plans or claim their verification history.

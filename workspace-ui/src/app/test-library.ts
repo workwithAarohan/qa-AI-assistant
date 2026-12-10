@@ -1,3 +1,4 @@
+import { TestPreparation } from './test-preparation';
 import { Component, DestroyRef, inject, input, signal, OnInit } from '@angular/core';
 import { HttpClient,HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom,Observable } from 'rxjs';
@@ -10,7 +11,7 @@ interface Published {caseId:string;version:number;definition:Definition;definiti
 interface Review {id:string;draftId:string;revision:number;decision:string;note:string;definitionHash:string;createdAt:string;}
 interface Editor {draft:Draft|null;definition:Definition;targetCaseId:string|null;baseVersion:number;}
 @Component({
-  selector:'app-test-library',
+  selector:'app-test-library',imports:[TestPreparation],
   template:`
   <section aria-labelledby="test-library-title">
     <h2 id="test-library-title">Test Library</h2><p>Reviewed definitions are shared here. Execution verification and browser-step preparation remain separate.</p>
@@ -21,9 +22,11 @@ interface Editor {draft:Draft|null;definition:Definition;targetCaseId:string|nul
       <h3>{{item.definition.title}}</h3><p>{{item.definition.featureName}} · Version {{item.version}} · {{item.definition.priority}}</p><p>{{item.definition.objective}}</p>
       <strong>Expected results</strong><ul>@for(result of item.definition.expectedResults;track $index){<li>{{result}}</li>}</ul>
       <details><summary>Preconditions and required tests</summary><ul>@for(condition of item.definition.preconditions;track $index){<li>{{condition}}</li>} @empty {<li>No preconditions recorded.</li>}</ul><ul>@for(dependency of item.definition.dependencies;track dependency){<li>{{dependencyName(dependency)}}</li>} @empty {<li>No required tests.</li>}</ul></details>
-      <p>Definition reviewed · Execution not verified · Needs preparation</p>
+      <p>Definition reviewed · Execution not verified · {{item.stepReadiness==='prepared'?'Prepared':'Needs preparation'}}</p>
       @if(capabilities().canAuthor){<button type="button" [disabled]="busy()" (click)="amend(item)">Propose new version</button>}
       <button type="button" [disabled]="busy()" (click)="history(item.caseId)">Version history</button>
+      <button type="button" [disabled]="busy()" [attr.aria-expanded]="preparingCaseId()===item.caseId" (click)="preparingCaseId.set(preparingCaseId()===item.caseId?null:item.caseId)">Preparation & plans</button>
+      @if(preparingCaseId()===item.caseId){<app-test-preparation [organization]="organization()" [project]="project()" [application]="application()" [session]="session()" [testCase]="item" [canAuthor]="capabilities().canAuthor" [canReview]="capabilities().canReview" (changed)="refreshReadiness()" />}
     </article>} @empty {<p>No shared definitions in this application.</p>}</div>
     @if(versions().length){<h3>Immutable version history</h3><ul>@for(item of versions();track item.version){<li>Version {{item.version}} · {{item.definition.title}} · {{item.createdAt}} · {{item.definitionHash}}<details><summary>Inspect this version</summary><p>{{item.definition.featureName}} · {{item.definition.priority}}</p><p>{{item.definition.objective}}</p><strong>Preconditions</strong><ul>@for(condition of item.definition.preconditions;track $index){<li>{{condition}}</li>}</ul><strong>Expected results</strong><ul>@for(result of item.definition.expectedResults;track $index){<li>{{result}}</li>}</ul><strong>Required tests</strong><ul>@for(dependency of item.definition.dependencies;track dependency){<li>{{dependencyName(dependency)}} · {{dependency}}</li>}</ul>@if(item.definition.sourceReference){<p>Source: {{item.definition.sourceReference}}</p>}</details></li>}</ul>}
     @if(editor();as current){
@@ -76,6 +79,8 @@ interface Editor {draft:Draft|null;definition:Definition;targetCaseId:string|nul
 })
 export class TestLibrary implements OnInit {
   readonly organization=input.required<string>();readonly project=input.required<string>();readonly application=input.required<string>();readonly session=input.required<Session>();
+  async refreshReadiness(){try{const items=await this.read(this.http.get<Published[]>(this.base()));this.library.set(items);}catch{this.error.set('Plan saved. Reload the library to refresh preparation status.');}}
+  readonly preparingCaseId=signal<string|null>(null);
   readonly library=signal<Published[]>([]);readonly drafts=signal<Draft[]>([]);readonly reviews=signal<Review[]>([]);readonly versions=signal<Published[]>([]);
   readonly capabilities=signal({canAuthor:false,canReview:false});readonly editor=signal<Editor|null>(null);readonly error=signal('');readonly notice=signal('');readonly busy=signal(false);readonly conflict=signal(false);
   readonly importPreview=signal<ImportPreview|null>(null);readonly selectedImports=signal(new Set<number>());readonly priorities=['low','medium','high','critical'];

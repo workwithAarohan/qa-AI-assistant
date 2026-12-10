@@ -532,4 +532,85 @@ class TenantIsolationIT {
         return DriverManager.getConnection(System.getenv("AEGIS_DATABASE_URL"),
             System.getenv("AEGIS_TEST_ADMIN_USER"), System.getenv("AEGIS_TEST_ADMIN_PASSWORD"));
     }
+
+    @Autowired com.aegis.preparation.PreparationService preparation;
+    private java.util.List<com.aegis.preparation.PlanValidator.Step> preparedSteps(){return java.util.List.of(
+        new com.aegis.preparation.PlanValidator.Step("navigate","","/login",null,null),
+        new com.aegis.preparation.PlanValidator.Step("assertVisible","#welcome","",null,1));}
+    private com.aegis.preparation.PreparationService.Plan prepare(UUID caseId){
+        var definition=library.history(ALICE,id(11),id(21),id(41),caseId).getFirst();
+        return preparation.propose(ALICE,id(11),id(21),id(41),caseId,definition.version(),definition.definitionHash(),preparedSteps());
+    }
+    @Test void preparationRequiresExactIndependentApprovalAndNeverClaimsExecution(){
+        libraryRoles();var caseId=publishLibraryCase("Prepared login",java.util.List.of());var plan=prepare(caseId);
+        assertThat(plan.decision()).isEqualTo("AWAITING_REVIEW");assertThat(plan.stale()).isFalse();assertThat(plan.schemaVersion()).isEqualTo(1);
+        access.grant(CHARLIE,id(11),id(21),id(1),null,"REVIEWER");
+        assertThatThrownBy(()->preparation.review(ALICE,id(11),id(21),id(41),caseId,plan.id(),plan.planHash(),"APPROVED","Self review"))
+            .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        assertThatThrownBy(()->preparation.review(CHARLIE,id(11),id(21),id(41),caseId,plan.id(),"wrong","APPROVED","Wrong snapshot"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var approved=preparation.review(CHARLIE,id(11),id(21),id(41),caseId,plan.id(),plan.planHash(),"APPROVED","Assertion coverage reviewed");
+        assertThat(approved.decision()).isEqualTo("APPROVED");assertThat(approved.reviewerId()).isEqualTo(id(3));
+        assertThat(library.library(ALICE,id(11),id(21),id(41)).getFirst().stepReadiness()).isEqualTo("prepared");
+        assertThat(library.library(ALICE,id(11),id(21),id(41)).getFirst().status()).isEqualTo("draft");
+        assertThatThrownBy(()->preparation.review(CHARLIE,id(11),id(21),id(41),caseId,plan.id(),plan.planHash(),"CHANGES_REQUESTED","Replay"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(()->tenants.organization(ALICE,id(11),scope->jdbc.sql("UPDATE preparation_plans SET steps='[]'::jsonb").update())).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->tenants.organization(ALICE,id(11),scope->jdbc.sql("DELETE FROM preparation_reviews").update())).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+    @Test void preparationPreservesRejectedProposalsAndImmutableHistory(){
+        libraryRoles();var caseId=publishLibraryCase("Reviewed steps",java.util.List.of());var first=prepare(caseId);
+        preparation.review(CHARLIE,id(11),id(21),id(41),caseId,first.id(),first.planHash(),"CHANGES_REQUESTED","Check the welcome text");
+        var second=prepare(caseId);assertThat(second.version()).isEqualTo(2);
+        var history=preparation.plans(ALICE,id(11),id(21),id(41),caseId);
+        assertThat(history).hasSize(2);assertThat(history.getLast().decision()).isEqualTo("CHANGES_REQUESTED");
+        assertThat(history.getLast().note()).isEqualTo("Check the welcome text");
+    }
+    @Test void preparationPinsTransitiveDependenciesAndInvalidatesOnDefinitionChanges(){
+        libraryRoles();var leaf=publishLibraryCase("Leaf",java.util.List.of());var middle=publishLibraryCase("Middle",java.util.List.of(leaf));var root=publishLibraryCase("Root",java.util.List.of(middle));
+        var approvedPlan=prepare(root);preparation.review(CHARLIE,id(11),id(21),id(41),root,approvedPlan.id(),approvedPlan.planHash(),"APPROVED","Prerequisites reviewed");
+        assertThat(library.library(ALICE,id(11),id(21),id(41)).stream().filter(p->p.caseId().equals(root)).findFirst().orElseThrow().stepReadiness()).isEqualTo("prepared");
+        var plan=prepare(root);assertThat(plan.dependencies()).extracting(com.aegis.preparation.PreparationService.Dependency::caseId).containsExactlyInAnyOrder(leaf,middle);
+        var draft=library.create(ALICE,id(11),id(21),id(41),definition("Updated leaf",java.util.List.of()),leaf,1L,java.util.List.of());
+        draft=library.submit(ALICE,id(11),id(21),id(41),draft.id(),draft.revision());
+        library.review(CHARLIE,id(11),id(21),id(41),draft.id(),draft.revision(),draft.definitionHash(),"PUBLISHED","Changed prerequisite");
+        assertThat(preparation.plans(ALICE,id(11),id(21),id(41),root)).allMatch(com.aegis.preparation.PreparationService.Plan::stale);
+        assertThat(library.library(ALICE,id(11),id(21),id(41)).stream().filter(p->p.caseId().equals(root)).findFirst().orElseThrow().stepReadiness()).isEqualTo("needs_preparation");
+        assertThatThrownBy(()->preparation.review(CHARLIE,id(11),id(21),id(41),root,plan.id(),plan.planHash(),"APPROVED","Stale graph"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(prepare(root).dependencies().stream().filter(d->d.caseId().equals(leaf)).findFirst().orElseThrow().definitionVersion()).isEqualTo(2);
+    }
+    @Test void preparationDoesNotAllowStaleDefinitionInputOrWeakenedCoverage(){
+        libraryRoles();var caseId=publishLibraryCase("Exact definition",java.util.List.of());
+        assertThatThrownBy(()->preparation.propose(ALICE,id(11),id(21),id(41),caseId,1,"wrong",preparedSteps()))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var definition=library.history(ALICE,id(11),id(21),id(41),caseId).getFirst();
+        assertThatThrownBy(()->preparation.propose(ALICE,id(11),id(21),id(41),caseId,1,definition.definitionHash(),java.util.List.of(
+            new com.aegis.preparation.PlanValidator.Step("navigate","","/",null,null),new com.aegis.preparation.PlanValidator.Step("click","#button","",null,null))))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(preparation.plans(ALICE,id(11),id(21),id(41),caseId)).isEmpty();
+    }
+    @Test void preparationEnforcesTenantProjectAndCsrfBoundaries() throws Exception{
+        libraryRoles();var caseId=publishLibraryCase("Scoped plan",java.util.List.of());var plan=prepare(caseId);
+        assertThatThrownBy(()->preparation.plans(BOB,id(11),id(21),id(41),caseId)).isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        assertThatThrownBy(()->preparation.plans(ALICE,id(11),id(21),id(42),caseId)).isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        assertThat(jdbc.sql("SELECT id FROM preparation_plans").query(UUID.class).list()).isEmpty();
+        tenants.organization(BOB,id(12),scope->{assertThat(jdbc.sql("SELECT id FROM preparation_plans").query(UUID.class).list()).isEmpty();return null;});
+        mvc.perform(post("/api/organizations/"+id(11)+"/projects/"+id(21)+"/applications/"+id(41)+"/library/cases/"+caseId+"/plans").with(user("alice")).contentType("application/json").content("{}"))
+            .andExpect(status().isForbidden());
+        try(var connection=admin();var statement=connection.createStatement()){statement.executeUpdate("DELETE FROM project_role_bindings WHERE user_id='"+id(1)+"' AND role='AUTHOR'");}
+        assertThatThrownBy(()->prepare(caseId)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+    @Test void preparationApprovalAndAuditAreAtomic() throws Exception{
+        libraryRoles();var caseId=publishLibraryCase("Atomic preparation",java.util.List.of());var plan=prepare(caseId);
+        try(var connection=admin();var statement=connection.createStatement()){statement.execute("ALTER TABLE audit_events ADD CONSTRAINT reject_preparation_review CHECK(action <> 'preparation_reviews.insert') NOT VALID");}
+        try{assertThatThrownBy(()->preparation.review(CHARLIE,id(11),id(21),id(41),caseId,plan.id(),plan.planHash(),"APPROVED","Audited approval"))
+            .isInstanceOf(org.springframework.dao.DataAccessException.class);}
+        finally{try(var connection=admin();var statement=connection.createStatement()){statement.execute("ALTER TABLE audit_events DROP CONSTRAINT reject_preparation_review");}}
+        assertThat(preparation.plans(ALICE,id(11),id(21),id(41),caseId).getFirst().decision()).isEqualTo("AWAITING_REVIEW");
+        preparation.review(CHARLIE,id(11),id(21),id(41),caseId,plan.id(),plan.planHash(),"APPROVED","Audited approval");
+        tenants.organization(CHARLIE,id(11),scope->{
+            var metadata=jdbc.sql("SELECT after_state::text FROM audit_events WHERE action LIKE 'preparation_%'").query(String.class).list();
+            assertThat(metadata).hasSize(2);assertThat(String.join("",metadata)).doesNotContain("#welcome","Audited approval","/login");return null;});
+    }
 }
