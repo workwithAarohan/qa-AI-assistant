@@ -15,6 +15,16 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
 @Configuration
 public class SecurityConfiguration {
     @Bean
+    @org.springframework.core.annotation.Order(1)
+    SecurityFilterChain runnerSecurity(HttpSecurity http) throws Exception {
+        return http.securityMatcher("/internal/runner/**")
+            .csrf(csrf->csrf.disable())
+            .sessionManagement(session->session.sessionCreationPolicy(org.springframework.security.config.http.SessionCreationPolicy.STATELESS))
+            .requestCache(cache->cache.disable())
+            .authorizeHttpRequests(access->access.anyRequest().permitAll()).build();
+    }
+    @Bean
+    @org.springframework.core.annotation.Order(2)
     SecurityFilterChain security(HttpSecurity http, Environment environment) throws Exception {
         boolean local = environment.acceptsProfiles(Profiles.of("local"));
         boolean oidc = environment.acceptsProfiles(Profiles.of("oidc"));

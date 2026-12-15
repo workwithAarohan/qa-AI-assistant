@@ -613,4 +613,52 @@ class TenantIsolationIT {
             var metadata=jdbc.sql("SELECT after_state::text FROM audit_events WHERE action LIKE 'preparation_%'").query(String.class).list();
             assertThat(metadata).hasSize(2);assertThat(String.join("",metadata)).doesNotContain("#welcome","Audited approval","/login");return null;});
     }
+
+    @Autowired com.aegis.execution.ExecutionService executions;
+    private record ExecutionFixture(UUID plan,UUID environment,UUID pool,com.aegis.execution.ExecutionService.Credential credential){}
+    private ExecutionFixture executionFixture(){
+        libraryRoles();access.grant(CHARLIE,id(11),id(21),id(3),null,"EXECUTOR");access.grant(CHARLIE,id(11),id(21),id(3),null,"ADMINISTRATOR");
+        var pool=environments.pool(CHARLIE,id(11),id(21),"Local runner","HOSTED");
+        var environment=environments.save(CHARLIE,id(11),id(21),id(41),null,"Local checkout","DEVELOPMENT",0,new com.aegis.environments.EnvironmentService.Configuration("http://127.0.0.1:4001/checkout",java.util.List.of("http://127.0.0.1:4001"),java.util.List.of(),pool.id()));
+        environments.grant(CHARLIE,id(11),id(21),id(41),environment.id(),id(3),null,"RUN_REQUEST");
+        environments.grant(CHARLIE,id(11),id(21),id(41),environment.id(),id(3),null,"RUN_CANCEL_OWN");
+        var test=publishLibraryCase("Execution fixture",java.util.List.of());var plan=prepare(test);
+        preparation.review(CHARLIE,id(11),id(21),id(41),test,plan.id(),plan.planHash(),"APPROVED","Execution fixture reviewed");
+        return new ExecutionFixture(plan.id(),environment.id(),pool.id(),executions.credential(CHARLIE,id(11),id(21),pool.id()));
+    }
+    private com.aegis.execution.ExecutionService.Run queue(ExecutionFixture fixture,UUID key){return executions.request(CHARLIE,id(11),id(21),id(41),fixture.plan(),fixture.environment(),key);}
+    @Test void executionQueueIsIdempotentLeasedAndImmutable(){
+        var fixture=executionFixture();UUID key=UUID.randomUUID();var run=queue(fixture,key);assertThat(queue(fixture,key).id()).isEqualTo(run.id());
+        var json=tools.jackson.databind.json.JsonMapper.builder().build();var claimed=json.readTree(executions.claim(fixture.credential().token()));UUID lease=UUID.fromString(claimed.get("leaseId").asString());
+        assertThat(executions.claim(fixture.credential().token())).isNull();assertThat(executions.alive(fixture.credential().token(),run.id(),lease)).isTrue();
+        assertThatThrownBy(()->executions.finish(fixture.credential().token(),run.id(),lease,"{\"status\":\"PASSED\",\"steps\":[]}" )).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        String result="{\"status\":\"PASSED\",\"durationMs\":42,\"steps\":[{\"step\":1,\"status\":\"PASSED\"},{\"step\":2,\"status\":\"PASSED\"}]}";
+        assertThat(executions.finish(fixture.credential().token(),run.id(),lease,result)).isTrue();assertThat(executions.finish(fixture.credential().token(),run.id(),lease,result)).isFalse();
+        assertThat(executions.runs(CHARLIE,id(11),id(21),id(41)).getFirst().status()).isEqualTo("PASSED");
+        assertThatThrownBy(()->jdbc.sql("UPDATE execution_runs SET status='PASSED'").update()).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->executions.runs(BOB,id(11),id(21),id(41))).isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+    }
+    @Test void executionCancellationAndLeaseLossRejectLateCompletion() throws Exception{
+        var fixture=executionFixture();var run=queue(fixture,UUID.randomUUID());var json=tools.jackson.databind.json.JsonMapper.builder().build();var job=json.readTree(executions.claim(fixture.credential().token()));UUID lease=UUID.fromString(job.get("leaseId").asString());
+        assertThat(executions.cancel(CHARLIE,id(11),id(21),id(41),run.id())).isTrue();assertThat(executions.alive(fixture.credential().token(),run.id(),lease)).isFalse();assertThat(executions.finish(fixture.credential().token(),run.id(),lease,"{\"status\":\"ERROR\",\"steps\":[]}")).isFalse();
+        var second=queue(fixture,UUID.randomUUID());job=json.readTree(executions.claim(fixture.credential().token()));UUID secondLease=UUID.fromString(job.get("leaseId").asString());
+        try(var connection=admin();var statement=connection.createStatement()){statement.executeUpdate("UPDATE execution_runs SET lease_until=now()-interval '1 second' WHERE id='"+second.id()+"'");}
+        assertThat(executions.finish(fixture.credential().token(),second.id(),secondLease,"{\"status\":\"ERROR\",\"steps\":[]}")).isFalse();assertThat(executions.runs(CHARLIE,id(11),id(21),id(41)).getFirst().status()).isEqualTo("LOST");
+    }
+    @Test void runnerCredentialsArePoolScopedAndRevocable(){
+        var fixture=executionFixture();queue(fixture,UUID.randomUUID());var other=environments.pool(CHARLIE,id(11),id(21),"Different pool","PRIVATE");var token=executions.credential(CHARLIE,id(11),id(21),other.id());assertThat(executions.claim(token.token())).isNull();
+        executions.revoke(CHARLIE,id(11),id(21),fixture.credential().id());assertThatThrownBy(()->executions.claim(fixture.credential().token())).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+    @Test void runnerEndpointsRequireCredentialsAndBrowserMutationsStillRequireCsrf() throws Exception{
+        mvc.perform(post("/internal/runner/claim")).andExpect(status().isUnauthorized());mvc.perform(post("/internal/runner/claim").header("Authorization","Bearer "+"x".repeat(43))).andExpect(status().isUnauthorized());
+        var fixture=executionFixture();mvc.perform(post("/api/organizations/"+id(11)+"/projects/"+id(21)+"/applications/"+id(41)+"/runs").with(user("alice")).contentType("application/json").content("{}")).andExpect(status().isForbidden());
+        assertThatThrownBy(()->executions.request(ALICE,id(11),id(21),id(41),fixture.plan(),fixture.environment(),UUID.randomUUID())).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+
+    @Test void queuedExecutionRechecksRevokedEnvironmentGrants() throws Exception{
+        var fixture=executionFixture();queue(fixture,UUID.randomUUID());
+        try(var connection=admin();var statement=connection.createStatement()){statement.executeUpdate("DELETE FROM environment_grants WHERE environment_id='"+fixture.environment()+"' AND permission='RUN_REQUEST'");}
+        assertThat(executions.claim(fixture.credential().token())).isNull();assertThat(executions.runs(CHARLIE,id(11),id(21),id(41)).getFirst().status()).isEqualTo("ERROR");
+        assertThat(jdbc.sql("SELECT id FROM execution_runs").query(UUID.class).list()).isEmpty();
+    }
 }

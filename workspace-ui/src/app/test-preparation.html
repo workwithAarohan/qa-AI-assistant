@@ -3,7 +3,7 @@
     <div>
       <p class="eyebrow">Test preparation</p>
       <h3>Prepare {{ testCase().definition.title }}</h3>
-      <p>Definition version {{ testCase().version }} · Execution not verified</p>
+      <p>Definition version {{ testCase().version }} · Versioned preparation</p>
     </div>
     <button type="button" (click)="refresh()" [disabled]="busy()">Reload preparation</button>
   </header>
@@ -172,7 +172,7 @@
           plan.stale
             ? 'Outdated'
             : plan.decision === 'APPROVED'
-              ? 'Prepared · Not run'
+              ? 'Prepared'
               : plan.decision === 'CHANGES_REQUESTED'
                 ? 'Changes requested'
                 : 'Awaiting review'
@@ -226,6 +226,24 @@
           <strong>{{ plan.decision === 'APPROVED' ? 'Approved' : 'Changes requested' }}</strong> by
           {{ plan.reviewerId }} · {{ plan.note }}
         </p>
+      }
+      @if (plan.decision === 'APPROVED' && !plan.stale) {
+        <button
+          type="button"
+          [attr.aria-expanded]="runPlanId() === plan.id"
+          (click)="runPlanId.set(runPlanId() === plan.id ? null : plan.id)"
+        >
+          Run & history
+        </button>
+        @if (runPlanId() === plan.id) {
+          <app-execution-runs
+            [organization]="organization()"
+            [project]="project()"
+            [application]="application()"
+            [planId]="plan.id"
+            [session]="session()"
+          />
+        }
       }
       @if (canAuthor() && !steps()) {
         <button type="button" [disabled]="busy() || conflict()" (click)="copy(plan)">

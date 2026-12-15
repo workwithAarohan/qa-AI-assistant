@@ -12,7 +12,7 @@ export const PENDING_INVITATION='aegis.pending-invitation';
     @if(busy()){<p role="status">Checking invitation…</p>}
     <button type="button" (click)="dismiss()" [disabled]="busy()">Return to workspace</button>
   </main>`,
-  styles:`main{max-width:700px;margin:80px auto;padding:28px}button,a{display:inline-block;padding:12px;margin:10px;border:1px solid #cbd5e1;border-radius:6px}p{line-height:1.7}`,
+  styles:`main{max-width:700px;margin:80px auto;padding:28px}button,a{display:inline-block;padding:12px;margin:10px;border:1px solid var(--border);border-radius:6px}p{line-height:1.7}`,
 })
 export class InvitationAcceptance implements OnInit {
   readonly email=signal('');readonly error=signal('');readonly busy=signal(false);readonly signInRequired=signal(false);

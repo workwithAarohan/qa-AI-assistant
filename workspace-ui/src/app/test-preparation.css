@@ -4,8 +4,8 @@
 section {
   margin: 18px 0;
   padding: 24px;
-  border: 1px solid #ded5ed;
-  background: #fbf9ff;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
   border-radius: 12px;
 }
 header,
@@ -34,7 +34,7 @@ li {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 1.4px;
-  color: #76549e;
+  color: var(--muted);
 }
 input,
 select,
@@ -43,20 +43,20 @@ button {
   box-sizing: border-box;
   font: inherit;
   font-size: 13px;
-  border: 1px solid #cbd1df;
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px;
   min-height: 40px;
 }
 button {
-  background: white;
+  background: var(--surface);
   cursor: pointer;
   margin: 4px 0;
 }
 .primary {
-  background: #7043c4;
-  color: white;
-  border-color: #7043c4;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
 }
 button:disabled {
   opacity: 0.5;
@@ -68,8 +68,8 @@ textarea {
   display: block;
   width: 100%;
   margin: 6px 0 12px;
-  background: white;
-  color: #202534;
+  background: var(--surface);
+  color: var(--text);
 }
 textarea {
   min-height: 70px;
@@ -89,9 +89,9 @@ label {
   gap: 6px;
 }
 fieldset {
-  border: 1px solid #e1dbea;
+  border: 1px solid var(--border);
   border-radius: 10px;
-  background: white;
+  background: var(--surface);
   margin: 18px 0;
   padding: 16px;
 }
@@ -101,7 +101,7 @@ legend {
   padding: 0 6px;
 }
 article {
-  border-top: 1px solid #ded5ed;
+  border-top: 1px solid var(--border);
   padding: 16px 0;
   margin: 18px 0;
 }
@@ -123,23 +123,23 @@ li > code {
 }
 .badge {
   font-size: 11px;
-  background: #eee8f5;
-  color: #69557e;
+  background: var(--accent-soft);
+  color: var(--muted);
   padding: 6px 10px;
   border-radius: 6px;
 }
 .approved,
 .notice {
-  background: #e9f6ee;
-  color: #256a43;
+  background: var(--success-soft);
+  color: var(--success);
 }
 .error {
-  background: #fff0f0;
-  color: #9d3442;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 .warning {
-  background: #fff3db;
-  color: #795818;
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 .error,
 .notice,
@@ -149,7 +149,7 @@ li > code {
 }
 .empty {
   padding: 20px;
-  border: 1px dashed #ded5ed;
+  border: 1px dashed var(--border);
   border-radius: 10px;
   text-align: center;
 }
@@ -162,7 +162,7 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 3px solid #ad91e4;
+  outline: 3px solid var(--accent);
   outline-offset: 3px;
 }
 @media (max-width: 640px) {

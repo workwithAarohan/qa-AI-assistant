@@ -18,7 +18,7 @@ import { NamedResource, Session } from './catalog-api';
     @if (error()) { <p role="alert">{{error()}}</p> }
     @if (conflicted()) { <button type="button" (click)="reload.emit()">Reload workspace</button> }
   `,
-  styles: `:host{display:block;margin:20px 0}input,button{padding:10px;margin:8px;border:1px solid #cbd5e1;border-radius:6px}p{font-size:13px}`,
+  styles: `:host{display:block;margin:20px 0}input,button{padding:10px;margin:8px;border:1px solid var(--border);border-radius:6px}p{font-size:13px}`,
 })
 export class RenameResource implements OnInit {
   readonly resource = input.required<NamedResource>();

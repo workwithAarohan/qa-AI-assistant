@@ -20,6 +20,9 @@ export class ProjectConfiguration implements OnInit {
   readonly applications=signal<NamedResource[]>([]);readonly environments=signal<EnvironmentResource[]>([]);readonly pools=signal<Pool[]>([]);
   readonly applicationId=signal('');readonly environmentId=signal('');readonly settings=signal<Settings|null>(null);readonly grants=signal<Grant[]>([]);
   readonly subjects=signal<{members:NamedResource[];teams:NamedResource[]}>({members:[],teams:[]});
+  readonly runnerCredential=signal<{id:string;token:string}|null>(null);
+  enrollRunner(pool:string){return this.mutate(this.http.post<{id:string;token:string}>(this.base()+'/runner-pools/'+pool+'/credentials',{},{headers:this.headers()}),async credential=>{this.runnerCredential.set(credential);});}
+  revokeRunner(){const credential=this.runnerCredential();if(!credential)return;return this.mutate(this.http.delete(this.base()+'/runner-credentials/'+credential.id,{headers:this.headers()}),async()=>{this.runnerCredential.set(null);});}
   readonly permissions=['RUN_REQUEST','ENVIRONMENT_CONFIGURE','RUN_CANCEL_OWN','RUN_CANCEL_ANY'];
   private readonly http=inject(HttpClient);private readonly destroy=inject(DestroyRef);
   private base(){return `/api/organizations/${encodeURIComponent(this.organization())}/projects/${encodeURIComponent(this.project())}`;}
@@ -50,7 +53,7 @@ export class ProjectConfiguration implements OnInit {
   private fail(error:unknown){
     if(this.destroy.destroyed)return;
     if(error instanceof HttpErrorResponse && error.status===409){this.conflict.set(true);this.error.set('Configuration changed. Reload before saving again.');}
-    else if(error instanceof HttpErrorResponse && [401,403,404].includes(error.status)){this.allowed.set(false);this.settings.set(null);this.grants.set([]);this.error.set('Your access changed or the resource is unavailable. Reload the workspace.');}
+    else if(error instanceof HttpErrorResponse && [401,403,404].includes(error.status)){this.allowed.set(false);this.runnerCredential.set(null);this.settings.set(null);this.grants.set([]);this.error.set('Your access changed or the resource is unavailable. Reload the workspace.');}
     else if(error instanceof HttpErrorResponse && error.status===400)this.error.set('Check the name, target URL, allowed origins and organization-scoped secret references.');
     else this.error.set('The change could not be confirmed. Reload before trying again.');
   }

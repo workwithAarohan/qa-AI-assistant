@@ -15,7 +15,9 @@
     "test:websocket": "node tests/integration/websocket-smoke.js",
     "test:syntax": "find scripts shared public/assets/js tests -name '*.js' -print0 | xargs -0 -n1 node --check",
     "dev:enterprise": "bash tools/run-workspace-dev.sh",
-    "dev:stop": "python3 tools/stop-workspace-dev.py"
+    "dev:stop": "python3 tools/stop-workspace-dev.py",
+    "dev:execution-demo": "bash tools/run-execution-demo.sh",
+    "test:enterprise-execution": "node --test tests/characterization/enterprise-execution.test.js"
   },
   "devDependencies": {
     "playwright": "^1.40.0"

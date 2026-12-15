@@ -309,8 +309,7 @@
     } @else {
       <h3>Runner pools</h3>
       <p>
-        Choose where this project’s tests will run. Pools can be registered now; connecting runners
-        is not available yet.
+        Register a pool, enroll its runner, and assign the pool to an environment.
       </p>
       <details class="create-panel" #poolCreate>
         <summary>＋ Register runner pool</summary>
@@ -328,9 +327,10 @@
           </button>
         </form>
       </details>
+      @if(runnerCredential();as credential){<div class="editor-panel"><h3>Runner enrollment</h3><p>Credential {{credential.id}}. Copy this token into the runner’s private configuration. It is shown only in this session.</p><label for="runner-token">Runner token</label><input id="runner-token" readonly [value]="credential.token"><button type="button" (click)="runnerCredential.set(null)">Hide token</button><button type="button" [disabled]="busy()" (click)="revokeRunner()">Revoke credential</button></div>}
       <ul>
         @for (item of pools(); track item.id) {
-          <li>{{ item.name }} · {{ item.mode }} · No workers connected</li>
+          <li>{{ item.name }} · {{ item.mode }} <button type="button" [disabled]="busy()" (click)="enrollRunner(item.id)">Enroll runner</button></li>
         } @empty {
           <li>No runner pools registered.</li>
         }

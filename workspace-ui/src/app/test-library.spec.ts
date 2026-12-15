@@ -10,7 +10,7 @@ describe('Versioned Test Library',()=>{
   function setup(){
     TestBed.configureTestingModule({imports:[TestLibrary],providers:[provideHttpClient(),provideHttpClientTesting()]});
     const fixture=TestBed.createComponent(TestLibrary);fixture.componentRef.setInput('organization','org');fixture.componentRef.setInput('project','project');fixture.componentRef.setInput('application','app');fixture.componentRef.setInput('session',{userId:'reviewer',csrfHeaderName:'X-CSRF-TOKEN',csrfToken:'csrf'});
-    return {app:fixture.componentInstance,http:TestBed.inject(HttpTestingController)};
+    return {fixture,app:fixture.componentInstance,http:TestBed.inject(HttpTestingController)};
   }
   it('binds review to the displayed revision and hash and blocks stale retries',async()=>{
     const {app,http}=setup();const task=app.review(new Event('submit'),draft,'PUBLISHED','Expected behavior reviewed');
@@ -34,4 +34,14 @@ describe('Versioned Test Library',()=>{
     http.expectOne(base).flush([]);http.expectOne(base+'/drafts').flush([draft]);http.expectOne(base+'/reviews').flush([]);http.expectOne(base+'/capabilities').flush({canAuthor:true,canReview:false});await task;
     expect(app.notice()).toContain('Nothing was published');expect(app.library()).toEqual([]);
   });
+  it('searches published tests and opens details without exposing an editor',async()=>{
+    const {fixture,app,http}=setup();fixture.detectChanges();
+    const published={caseId:'case',version:1,definition:draft.definition,definitionHash:'hash',authorId:'author',reviewerId:'reviewer',status:'draft',stepReadiness:'prepared',createdAt:'today'};
+    http.expectOne(base).flush([published]);http.expectOne(base+'/drafts').flush([]);http.expectOne(base+'/reviews').flush([]);http.expectOne(base+'/capabilities').flush({canAuthor:true,canReview:true});await new Promise(resolve=>setTimeout(resolve,0));await fixture.whenStable();fixture.detectChanges();
+    const page=fixture.nativeElement as HTMLElement;expect(page.querySelector('#case-title')).toBeNull();
+    const search=page.querySelector('input[type=search]') as HTMLInputElement;search.value='missing';search.dispatchEvent(new Event('input'));fixture.detectChanges();expect(page.textContent).toContain('No matching tests');
+    search.value='Valid login';search.dispatchEvent(new Event('input'));fixture.detectChanges();(page.querySelector('.test-title') as HTMLButtonElement).click();fixture.detectChanges();expect(page.querySelector('[aria-label="Selected test details"]')).not.toBeNull();expect(page.querySelector('#case-title')).toBeNull();
+    app.readiness.set('needs_preparation');expect(app.filteredLibrary()).toEqual([]);
+  });
+
 });

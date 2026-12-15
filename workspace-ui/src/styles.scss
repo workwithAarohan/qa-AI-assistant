@@ -1,23 +1,122 @@
+:root {
+  --canvas: #f6f7fb;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-subtle: #f8f9fc;
+  --surface-hover: #f0f2f8;
+  --text: #20263b;
+  --muted: #69748b;
+  --border: #e3e7ef;
+  --accent: #6544c7;
+  --accent-hover: #5535b5;
+  --accent-soft: #eee9fc;
+  --on-accent: #ffffff;
+  --success: #27734e;
+  --success-soft: #e9f6ef;
+  --danger: #a32f46;
+  --danger-soft: #fff0f3;
+  --warning: #845d1b;
+  --warning-soft: #fff5df;
+  --shadow: 0 8px 24px #19244709;
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  --canvas: #10131c;
+  --surface: #191e2b;
+  --surface-raised: #202638;
+  --surface-subtle: #151a26;
+  --surface-hover: #272f43;
+  --text: #e9edf7;
+  --muted: #a0acc5;
+  --border: #303a50;
+  --accent: #b59bff;
+  --accent-hover: #c6b2ff;
+  --accent-soft: #30264b;
+  --on-accent: #1c1233;
+  --success: #8bdfb0;
+  --success-soft: #18372b;
+  --danger: #ffa2b6;
+  --danger-soft: #3d2330;
+  --warning: #f1ce87;
+  --warning-soft: #3d321e;
+  --shadow: 0 8px 24px #00000020;
+  color-scheme: dark;
+}
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
-  background: #f6f8fb;
-  color: #172e48;
+  background: var(--canvas);
+  color: var(--text);
   font-family:
     Inter,
     -apple-system,
     BlinkMacSystemFont,
     'Segoe UI',
     sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
 }
 button,
 input,
-select {
-  font-family: inherit;
+select,
+textarea {
+  font: inherit;
+}
+button {
+  cursor: pointer;
 }
 button:disabled {
-  opacity: 0.55;
-  cursor: default;
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+button,
+input,
+select,
+textarea {
+  accent-color: var(--accent);
+}
+a {
+  color: var(--accent);
+}
+[hidden] {
+  display: none !important;
+}
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.skip-link {
+  position: fixed;
+  left: 16px;
+  top: -60px;
+  z-index: 100;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 12px 20px;
+  border-radius: 8px;
+}
+.skip-link:focus {
+  top: 12px;
 }

@@ -1,3 +1,4 @@
+import { ThemeService } from './theme.service';
 import { TestLibrary } from './test-library';
 import { ProjectConfiguration } from './project-configuration';
 import { InvitationAcceptance, PENDING_INVITATION } from './invitation-acceptance';
@@ -9,17 +10,49 @@ import { firstValueFrom, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CatalogApi, EnvironmentResource, NamedResource, Session } from './catalog-api';
 
-@Component({ imports: [Administration, RenameResource, InvitationAcceptance, ProjectConfiguration, TestLibrary], selector: 'app-root', templateUrl: './app.html', styleUrl: './app.scss' })
+@Component({
+  imports: [
+    Administration,
+    RenameResource,
+    InvitationAcceptance,
+    ProjectConfiguration,
+    TestLibrary,
+  ],
+  selector: 'app-root',
+  templateUrl: './app.html',
+  styleUrl: './app.scss',
+})
 export class App implements OnInit {
   private readonly api = inject(CatalogApi);
   private readonly destroy = inject(DestroyRef);
   private revision = 0;
-  readonly invitationMode = location.pathname === '/accept-invitation' || !!sessionStorage.getItem(PENDING_INVITATION);
+  readonly invitationMode =
+    location.pathname === '/accept-invitation' || !!sessionStorage.getItem(PENDING_INVITATION);
+  private readonly themes = inject(ThemeService);
+  readonly theme = this.themes.mode;
+  readonly workspaceView = signal('library');
+  readonly navigation = [
+    { id: 'library', label: 'Test Library', icon: '◫' },
+    { id: 'settings', label: 'Applications', icon: '▦' },
+    { id: 'organization', label: 'Organization', icon: '◎' },
+  ];
+  setTheme(value: string) {
+    this.themes.set(value);
+  }
+  navigate(view: string) {
+    this.workspaceView.set(view);
+    this.showAdministration.set(view === 'organization');
+  }
+  selectedName(items: NamedResource[], id: string) {
+    return items.find((item) => item.id === id)?.name || '';
+  }
   readonly showAdministration = signal(false);
-  projectCreated(project: NamedResource) { this.projects.update(items => [...items, project]); }
+  projectCreated(project: NamedResource) {
+    this.projects.update((items) => [...items, project]);
+  }
   resourceRenamed(kind: 'organization' | 'project', resource: NamedResource) {
-    const collection=kind==='organization'?this.organizations:this.projects;
-    collection.update(items => items.map(item => item.id===resource.id?resource:item));
+    const collection = kind === 'organization' ? this.organizations : this.projects;
+    collection.update((items) => items.map((item) => (item.id === resource.id ? resource : item)));
   }
   readonly session = signal<Session | null>(null);
   readonly organizations = signal<NamedResource[]>([]);
@@ -34,7 +67,7 @@ export class App implements OnInit {
   readonly error = signal('');
 
   ngOnInit() {
-    if(!this.invitationMode) void this.initialize();
+    if (!this.invitationMode) void this.initialize();
   }
 
   async initialize() {
@@ -68,18 +101,32 @@ export class App implements OnInit {
   }
 
   async refreshApplications() {
-    const project=this.projectId(); const app=this.applicationId();
-    if(!project)return;
-    await this.load(this.api.applications(this.organizationId(),project),this.applications);
-    if(this.projectId()===project && app && this.applications().some(item=>item.id===app)) {
-      await this.load(this.api.environments(this.organizationId(),project,app),this.environments);
+    const project = this.projectId();
+    const app = this.applicationId();
+    if (!project) return;
+    await this.load(this.api.applications(this.organizationId(), project), this.applications);
+    if (
+      this.projectId() === project &&
+      app &&
+      this.applications().some((item) => item.id === app)
+    ) {
+      await this.load(
+        this.api.environments(this.organizationId(), project, app),
+        this.environments,
+      );
     }
   }
   async refreshProjects() {
-    const organization=this.organizationId();
-    await this.load(this.api.projects(organization),this.projects);
-    if(this.organizationId()===organization && !this.projects().some(project=>project.id===this.projectId())) {
-      this.projectId.set('');this.applicationId.set('');this.applications.set([]);this.environments.set([]);
+    const organization = this.organizationId();
+    await this.load(this.api.projects(organization), this.projects);
+    if (
+      this.organizationId() === organization &&
+      !this.projects().some((project) => project.id === this.projectId())
+    ) {
+      this.projectId.set('');
+      this.applicationId.set('');
+      this.applications.set([]);
+      this.environments.set([]);
     }
   }
   async selectProject(id: string) {

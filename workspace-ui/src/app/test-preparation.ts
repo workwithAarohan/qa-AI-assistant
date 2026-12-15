@@ -1,3 +1,4 @@
+import { ExecutionRuns } from './execution-runs';
 import {
   Component,
   DestroyRef,
@@ -47,7 +48,7 @@ export interface PreparedPlan {
 }
 @Component({
   selector: 'app-test-preparation',
-  imports: [FormsModule],
+  imports: [FormsModule, ExecutionRuns],
   templateUrl: './test-preparation.html',
   styleUrl: './test-preparation.css',
 })
@@ -60,6 +61,7 @@ export class TestPreparation implements OnInit, OnChanges {
   readonly canAuthor = input(false);
   readonly canReview = input(false);
   readonly changed = output<void>();
+  readonly runPlanId=signal<string|null>(null);
   readonly plans = signal<PreparedPlan[]>([]);
   readonly steps = signal<PlanStep[] | null>(null);
   readonly busy = signal(false);
