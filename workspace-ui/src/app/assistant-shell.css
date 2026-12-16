@@ -1,0 +1,185 @@
+.workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+}
+.assistant-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.assistant-toggle app-ai-mark {
+  color: var(--accent);
+  font-size: 18px;
+}
+.assistant-toggle.is-open {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.workspace-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
+}
+.workspace-stage {
+  flex: 1;
+  min-width: 0;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - 66px);
+}
+.assistant-dock {
+  width: var(--assistant-width, 400px);
+  flex-shrink: 0;
+  height: calc(100dvh - 66px);
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  animation: assistant-appear 160ms ease-out;
+  z-index: 8;
+  min-width: 0;
+}
+.assistant-resizer {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+  touch-action: none;
+}
+.assistant-resizer:hover,
+.assistant-resizer:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+.assistant-resizer:focus-visible {
+  box-shadow: inset 2px 0 var(--accent);
+}
+.assistant-backdrop {
+  display: none;
+}
+.assistant-entry {
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 24px;
+  border-radius: 10px;
+  color: var(--text);
+  cursor: pointer;
+}
+.assistant-entry strong {
+  display: block;
+  font-size: 14px;
+}
+.assistant-entry span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 10px;
+}
+.assistant-entry:hover {
+  border-color: var(--accent);
+}
+@container (max-width:760px) {
+  .overview-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quick-links {
+    grid-template-columns: 1fr;
+  }
+  .workspace-badge {
+    display: none;
+  }
+  .workspace-stage main {
+    padding: 26px 22px;
+  }
+}
+@media (max-width: 1279px) {
+  .assistant-dock {
+    position: fixed;
+    inset: 0 0 0 auto;
+    height: 100dvh;
+    width: min(460px, 100vw);
+    border-left: 1px solid var(--border);
+    box-shadow: -12px 0 48px #00000030;
+    z-index: 30;
+  }
+  .assistant-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: #090e1b70;
+    backdrop-filter: blur(2px);
+    z-index: 29;
+  }
+  .workspace-actions {
+    gap: 8px;
+  }
+}
+@media (max-width: 640px) {
+  .assistant-dock {
+    width: 100%;
+    border: 0;
+  }
+  .workspace-stage {
+    min-height: calc(100dvh - 52px);
+  }
+  .assistant-toggle {
+    font-size: 11px;
+    padding: 7px 9px;
+  }
+  .workspace-actions .quiet {
+    white-space: nowrap;
+  }
+  .topbar {
+    flex-wrap: wrap;
+  }
+  .workspace-actions {
+    margin-left: auto;
+  }
+}
+@keyframes assistant-appear {
+  from {
+    opacity: 0.6;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-dock {
+    animation: none;
+  }
+}
+@media (min-width: 1280px) {
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 9;
+    height: 66px;
+  }
+  .assistant-dock {
+    top: 66px;
+  }
+}
+
+.assistant-entry app-ai-mark {
+  color: var(--accent);
+  margin-right: 6px;
+}

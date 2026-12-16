@@ -1,3 +1,4 @@
+import { AiMark } from "./ai-mark";
 import { TestPreparation } from "./test-preparation";
 import {
   Component,
@@ -69,7 +70,7 @@ interface Editor {
 }
 @Component({
   selector: "app-test-library",
-  imports: [TestPreparation],
+  imports: [AiMark, TestPreparation],
   templateUrl: "./test-library.html",
   styleUrl: "./test-library.css",
 })

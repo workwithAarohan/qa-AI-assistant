@@ -1,0 +1,185 @@
+:host {
+  display: block;
+}
+.proposal-workspace {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 24px;
+}
+.artifact-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+.artifact-heading h2 {
+  margin: 5px 0;
+  font-size: 19px;
+}
+.artifact-heading p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.eyebrow {
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+.proposal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+.proposal-tabs button {
+  flex: 1 1 220px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.proposal-tabs button.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.proposal-tabs small {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--muted);
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.proposal-editor {
+  display: grid;
+  gap: 10px;
+  max-width: 820px;
+}
+.proposal-editor input,
+.proposal-editor textarea {
+  width: 100%;
+  background: var(--canvas);
+}
+textarea {
+  resize: vertical;
+  line-height: 1.7;
+  max-height: 320px;
+}
+.editor-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 5px 0 14px;
+}
+.proposal-state {
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.priority {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: capitalize;
+}
+label {
+  font-size: 12px;
+  font-weight: 600;
+  margin-top: 7px;
+}
+label small {
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 6px;
+}
+.proposal-editor details {
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+  padding-top: 16px;
+}
+.proposal-editor summary {
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  margin-bottom: 12px;
+}
+.proposal-editor details label {
+  display: block;
+  margin: 12px 0 7px;
+}
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+  text-align: center;
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: block;
+}
+.proposal-note {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.proposal-empty {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.proposal-empty > span {
+  font-size: 34px;
+  color: var(--accent);
+}
+.proposal-empty p {
+  font-size: 12px;
+  line-height: 1.8;
+}
+.alert,
+.success {
+  padding: 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.7;
+  margin-bottom: 16px;
+}
+.alert {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+@media (max-width: 640px) {
+  .proposal-workspace {
+    padding: 18px;
+  }
+  .proposal-tabs button {
+    flex-basis: 100%;
+  }
+}

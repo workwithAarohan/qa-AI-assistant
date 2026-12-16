@@ -8,6 +8,7 @@ import {
   HttpTestingController,
 } from "@angular/common/http/testing";
 import { routes } from "./app.routes";
+import { ApplicationWorkspace } from "./application-workspace";
 import { WorkspaceCatalog } from "./workspace-catalog";
 function catalog() {
   return {
@@ -124,5 +125,57 @@ describe("Console and application routing", () => {
     expect(page.querySelector("app-administration")).toBeNull();
     expect(page.querySelector("app-project-configuration")).toBeNull();
     expect(page.querySelector('select[aria-label="Organization"]')).toBeNull();
+  });
+  it("keeps the assistant state across application views and preserves it when collapsed", async () => {
+    const harness = await RouterTestingHarness.create(
+      "/workspace/org/project/app/reviews",
+    );
+    await settle();
+    http
+      .expectOne("/api/organizations/org/projects/project/administration")
+      .flush({ canAdminister: false });
+    await settle();
+    harness.detectChanges();
+    const base = "/api/organizations/org/projects/project/applications/app";
+    for (const path of ["", "/drafts", "/reviews"])
+      http.expectOne(base + "/library" + path).flush([]);
+    http
+      .expectOne(base + "/library/capabilities")
+      .flush({ canAuthor: false, canReview: true });
+    await settle();
+    harness.detectChanges();
+    const component = harness.routeDebugElement!
+      .componentInstance as ApplicationWorkspace;
+    const open = component.openAssistant();
+    http
+      .expectOne(base + "/design-chat/capabilities")
+      .flush({ available: true, demoAvailable: true, provider: "demo" });
+    await settle();
+    http.expectOne(base + "/design-chat/sessions").flush([]);
+    await open;
+    harness.detectChanges();
+    component.assistant.composer.set("Remember my question");
+    component.closeAssistant();
+    harness.detectChanges();
+    expect(
+      harness
+        .routeNativeElement!.querySelector("#workspace-assistant-panel")
+        ?.hasAttribute("hidden"),
+    ).toBe(true);
+    await component.openAssistant();
+    expect(component.assistant.composer()).toBe("Remember my question");
+    await harness.navigateByUrl("/workspace/org/project/app/proposals");
+    await settle();
+    harness.detectChanges();
+    expect(component.assistant.composer()).toBe("Remember my question");
+    expect(
+      harness.routeNativeElement!.querySelector("app-assistant-proposals"),
+    ).not.toBeNull();
+    expect(
+      harness.routeNativeElement!.querySelector(
+        "#workspace-assistant-panel .proposal-editor",
+      ),
+    ).toBeNull();
+    component.assistant.composer.set("");
   });
 });

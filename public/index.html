@@ -8,6 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="/assets/styles/app.css?v=20260806-live-question-upgrade">
 <link rel="stylesheet" href="/assets/styles/chat-readability.css">
+<link rel="stylesheet" href="/assets/brand/aura.css">
 </head>
 <body>
 <div id="root">
@@ -68,9 +69,7 @@
       </div>
       <div class="header-actions">
         <button class="assistant-launcher" id="ask-context-btn" data-action="toggleAssistant" aria-controls="assistant-panel" aria-expanded="false" aria-label="Open AEGIS QA Assistant" title="Ask AEGIS">
-          <span class="assistant-launcher-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h8"/><path d="M8 9h5M8 13h7"/><path d="m18 2 .7 1.8L20.5 4.5l-1.8.7L18 7l-.7-1.8-1.8-.7 1.8-.7z"/></svg>
-          </span>
+          <span class="assistant-launcher-icon" aria-hidden="true"><span class="aura-mark" style="--aura-size:22px"></span></span>
           <span id="assistant-header-ready" aria-hidden="true" hidden></span>
         </button>
         <button class="btn primary icon-only" id="new-session-header" data-ui-action="open-new-session" aria-label="Create a new test design" title="New test design" hidden>
@@ -115,7 +114,7 @@
           </div>
           <div class="start-task-grid">
             <button class="start-task" data-action="openStartTask" data-args="%5B%22coverage%22%5D"><span>▤</span><strong>Run existing coverage</strong><small>Select reusable assets or start a quick run.</small></button>
-            <button class="start-task" data-action="openStartTask" data-args="%5B%22design%22%5D"><span>◇</span><strong>Design tests for a feature</strong><small>Use requirements and QA context to propose cases.</small></button>
+            <button class="start-task" data-action="openStartTask" data-args="%5B%22design%22%5D"><span><span class="aura-mark" aria-hidden="true"></span></span><strong>Design tests for a feature</strong><small>Use requirements and QA context to propose cases.</small></button>
             <button class="start-task" data-action="openStartTask" data-args="%5B%22result%22%5D"><span>◷</span><strong>Investigate a result</strong><small>Review failures, healing, and recorded evidence.</small></button>
           </div>
         </div>
@@ -290,7 +289,7 @@
 <aside id="assistant-panel" aria-label="Contextual QA assistant" aria-hidden="true">
     <div class="assistant-header">
       <div class="assistant-identity">
-        <span class="assistant-avatar" aria-hidden="true">A</span>
+        <span class="assistant-avatar" aria-hidden="true"><span class="aura-mark" style="--aura-size:22px"></span></span>
         <div>
           <div class="eyebrow" id="assistant-context-label">General assistant</div>
           <h2 id="assistant-title">AEGIS QA Assistant</h2>
@@ -315,16 +314,15 @@
         <span class="msg-ts">now</span>
       </div>
       <div class="assistant-starters" aria-label="Suggested questions">
-        <button data-action="askAegis" data-args="%5B%22Tell%20me%20about%20this%20application.%22%5D"><span>⌕</span><strong>Explore the application</strong></button>
-        <button data-action="askAegis" data-args="%5B%22Summarize%20the%20latest%20QA%20result.%22%5D"><span>◷</span><strong>Review the latest result</strong></button>
-        <button data-action="askAegis" data-args="%5B%22Help%20me%20plan%20a%20focused%20UI%20test.%22%5D"><span>＋</span><strong>Plan a test</strong></button>
+        <button data-action="askAegis" data-args="%5B%22Tell%20me%20about%20this%20application.%22%5D"><span class="aura-mark" aria-hidden="true"></span><strong>Explore the application</strong></button>
+        <button data-action="askAegis" data-args="%5B%22Summarize%20the%20latest%20QA%20result.%22%5D"><span class="aura-mark" aria-hidden="true"></span><strong>Review the latest result</strong></button>
+        <button data-action="askAegis" data-args="%5B%22Help%20me%20plan%20a%20focused%20UI%20test.%22%5D"><span class="aura-mark" aria-hidden="true"></span><strong>Plan a test</strong></button>
       </div>
     </div>
     <div id="quick-chips" class="quick-chips" style="display:none"></div>
     <div id="heal-card"></div>
     <div id="session-chat-actions" hidden>
-      <button class="session-chat-action primary icon-only" data-action="analyzeActiveFeatureSession" aria-label="Analyze context" title="Analyze attached context">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="4"/></svg>
+      <button class="session-chat-action primary icon-only" data-action="analyzeActiveFeatureSession" aria-label="Analyze context" title="Analyze attached context"><span class="aura-mark" style="--aura-size:16px" aria-hidden="true"></span>
       </button>
       <input id="session-chat-files" type="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.json" hidden>
     </div>

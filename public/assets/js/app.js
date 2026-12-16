@@ -74,9 +74,9 @@ const DEFAULT_CHAT = `<div class="msg-wrap agent">
   <span class="msg-ts">now</span>
 </div>
 <div class="assistant-starters" aria-label="Suggested questions">
-  <button data-action="askAegis" data-args="%5B%22Tell%20me%20about%20this%20application.%22%5D"><span>⌕</span><strong>Explore the application</strong></button>
-  <button data-action="askAegis" data-args="%5B%22Summarize%20the%20latest%20QA%20result.%22%5D"><span>◷</span><strong>Review the latest result</strong></button>
-  <button data-action="askAegis" data-args="%5B%22Help%20me%20plan%20a%20focused%20UI%20test.%22%5D"><span>＋</span><strong>Plan a test</strong></button>
+  <button data-action="askAegis" data-args="%5B%22Tell%20me%20about%20this%20application.%22%5D"><span class="aura-mark" aria-hidden="true"></span><strong>Explore the application</strong></button>
+  <button data-action="askAegis" data-args="%5B%22Summarize%20the%20latest%20QA%20result.%22%5D"><span class="aura-mark" aria-hidden="true"></span><strong>Review the latest result</strong></button>
+  <button data-action="askAegis" data-args="%5B%22Help%20me%20plan%20a%20focused%20UI%20test.%22%5D"><span class="aura-mark" aria-hidden="true"></span><strong>Plan a test</strong></button>
 </div>`;
 
 const WORKSPACE_META = {

@@ -1,13 +1,16 @@
-<a class="skip-link" href="#application-content">Skip to content</a>
+<a
+  [inert]="assistantOpen() && compactAssistant()"
+  class="skip-link"
+  href="#application-content"
+  >Skip to content</a
+>
 <div class="workspace-shell application-shell">
-  <aside class="sidebar">
+  <aside class="sidebar" [inert]="assistantOpen() && compactAssistant()">
     <a class="back-link" [routerLink]="ready() ? consoleLink() : ['/console']"
       >← Back to organization</a
     >
     <div class="application-identity">
-      <span class="application-mark">{{
-        applicationInitial()
-      }}</span><strong>{{
+      <span class="application-mark">{{ applicationInitial() }}</span><strong>{{
         application()?.name || "Application workspace"
       }}</strong
       ><small>{{ project()?.name || "Your QA workspace" }}</small
@@ -81,198 +84,271 @@
     <app-workspace-appearance />
   </aside>
   <div class="main-column">
-    <header class="topbar">
+    <header class="topbar" [inert]="assistantOpen() && compactAssistant()">
       <div class="breadcrumb">
         {{ organization()?.name }}<span>/</span>{{ project()?.name
         }}<span>/</span
         ><strong>{{ application()?.name || "Application" }}</strong>
       </div>
-      @if (catalog.session()) {
-        <button type="button" class="quiet" (click)="logout()">Sign out</button>
-      }
+      <div class="workspace-actions">
+        @if (ready()) {
+          <button
+            #assistantToggle
+            class="assistant-toggle"
+            type="button"
+            [class.is-open]="assistantOpen()"
+            aria-controls="workspace-assistant-panel"
+            [attr.aria-expanded]="assistantOpen()"
+            aria-keyshortcuts="Control+Shift+Period Meta+Shift+Period"
+            title="Toggle assistant (⌘/Ctrl+Shift+.)"
+            (click)="toggleAssistant()"
+          >
+            <app-ai-mark [size]="18" /> Assistant
+          </button>
+        }
+        @if (catalog.session()) {
+          <button type="button" class="quiet" (click)="logout()">
+            Sign out
+          </button>
+        }
+      </div>
     </header>
-    <main id="application-content">
-      <div class="page-heading">
-        <div>
-          <p class="eyebrow">
-            {{ application()?.name || "APPLICATION WORKSPACE" }}
-          </p>
-          @if (ready() && section() === "overview") {
-            <app-rename-resource
-              [inline]="true"
-              [canRename]="canConfigure()"
-              [resource]="application()!"
-              [endpoint]="
-                '/api/organizations/' +
-                catalog.organizationId() +
-                '/projects/' +
-                catalog.projectId() +
-                '/applications/' +
-                catalog.applicationId()
-              "
-              [permissionEndpoint]="
-                '/api/organizations/' +
-                catalog.organizationId() +
-                '/projects/' +
-                catalog.projectId()
-              "
-              kind="Application"
+    <div class="workspace-body" [class.assistant-is-open]="assistantOpen()">
+      <div
+        class="workspace-stage"
+        [inert]="assistantOpen() && compactAssistant()"
+      >
+        <main id="application-content">
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">
+                {{ application()?.name || "APPLICATION WORKSPACE" }}
+              </p>
+              @if (ready() && section() === "overview") {
+                <app-rename-resource
+                  [inline]="true"
+                  [canRename]="canConfigure()"
+                  [resource]="application()!"
+                  [endpoint]="
+                    '/api/organizations/' +
+                    catalog.organizationId() +
+                    '/projects/' +
+                    catalog.projectId() +
+                    '/applications/' +
+                    catalog.applicationId()
+                  "
+                  [permissionEndpoint]="
+                    '/api/organizations/' +
+                    catalog.organizationId() +
+                    '/projects/' +
+                    catalog.projectId()
+                  "
+                  kind="Application"
+                  [session]="catalog.session()!"
+                  (renamed)="applicationRenamed($event)"
+                  (reload)="reload()"
+                />
+              } @else {
+                <h1 tabindex="-1">{{ title() }}</h1>
+              }
+              <p class="intro">
+                {{
+                  section() === "proposals"
+                    ? "Review proposed expectations, refine the definition, and save a private draft."
+                    : section() === "overview"
+                      ? "Your application’s quality work, in one
+            focused place."
+                      : section() === "tests"
+                        ? "Design and prepare reviewed
+            tests for this application."
+                        : section() === "reviews"
+                          ? "Review submitted
+            definitions and preserve expected behavior."
+                          : "Track this
+            application’s runs and inspect their evidence."
+                }}
+              </p>
+            </div>
+            <span class="workspace-badge">APPLICATION WORKSPACE</span>
+          </div>
+          @if (catalog.signInRequired()) {
+            <section class="welcome">
+              <h2>Sign in to open this workspace</h2>
+              <p>Your application context will be restored after sign-in.</p>
+              <a class="primary" href="/login" (click)="rememberReturn()"
+                >Sign in</a
+              >
+            </section>
+          } @else if (catalog.error()) {
+            <p role="alert" class="notice error">{{ catalog.error() }}</p>
+            <button type="button" (click)="reload()">Reload workspace</button>
+          } @else if (unavailable()) {
+            <section class="empty-state">
+              <h2>Application unavailable</h2>
+              <p>
+                This application does not exist or your account no longer has
+                access.
+              </p>
+              <a routerLink="/console">Back to your organizations</a>
+            </section>
+          } @else if (!ready()) {
+            <p class="loading" role="status">Opening application workspace…</p>
+          } @else if (section() === "proposals") {
+            <app-assistant-proposals (showChat)="openAssistant()" />
+          } @else if (section() === "tests" || section() === "reviews") {
+            <app-test-library
+              [organization]="catalog.organizationId()"
+              [project]="catalog.projectId()"
+              [application]="catalog.applicationId()"
               [session]="catalog.session()!"
-              (renamed)="applicationRenamed($event)"
-              (reload)="reload()"
+              [initialView]="section() === 'reviews' ? 'reviews' : draftView()"
+              [focusedReviews]="section() === 'reviews'"
+              [initialDraft]="draftId()"
+            />
+          } @else if (section() === "runs") {
+            <app-execution-runs
+              [organization]="catalog.organizationId()"
+              [project]="catalog.projectId()"
+              [application]="catalog.applicationId()"
+              [session]="catalog.session()!"
             />
           } @else {
-            <h1>{{ title() }}</h1>
-          }
-          <p class="intro">
-            {{
-              section() === "design"
-                ? "Turn requirements into test proposals, then review and save private drafts."
-                : section() === "overview"
-                ? "Your application’s quality work, in one
-            focused place."
-                : section() === "tests"
-                  ? "Design and prepare reviewed
-            tests for this application."
-                  : section() === "reviews"
-                    ? "Review submitted
-            definitions and preserve expected behavior."
-                    : "Track this
-            application’s runs and inspect their evidence."
-            }}
-          </p>
-        </div>
-        <span class="workspace-badge">APPLICATION WORKSPACE</span>
-      </div>
-      @if (catalog.signInRequired()) {
-        <section class="welcome">
-          <h2>Sign in to open this workspace</h2>
-          <p>Your application context will be restored after sign-in.</p>
-          <a class="primary" href="/login" (click)="rememberReturn()"
-            >Sign in</a
-          >
-        </section>
-      } @else if (catalog.error()) {
-        <p role="alert" class="notice error">{{ catalog.error() }}</p>
-        <button type="button" (click)="reload()">Reload workspace</button>
-      } @else if (unavailable()) {
-        <section class="empty-state">
-          <h2>Application unavailable</h2>
-          <p>
-            This application does not exist or your account no longer has
-            access.
-          </p>
-          <a routerLink="/console">Back to your organizations</a>
-        </section>
-      } @else if (!ready()) {
-        <p class="loading" role="status">Opening application workspace…</p>
-      } @else if (section() === "design") {
-        <app-design-chat
-          [organization]="catalog.organizationId()"
-          [project]="catalog.projectId()"
-          [application]="catalog.applicationId()"
-          [session]="catalog.session()!"
-        />
-      } @else if (section() === "tests" || section() === "reviews") {
-        <app-test-library
-          [organization]="catalog.organizationId()"
-          [project]="catalog.projectId()"
-          [application]="catalog.applicationId()"
-          [session]="catalog.session()!"
-          [initialView]="section() === 'reviews' ? 'reviews' : draftView()"
-          [focusedReviews]="section() === 'reviews'"
-          [initialDraft]="draftId()"
-        />
-      } @else if (section() === "runs") {
-        <app-execution-runs
-          [organization]="catalog.organizationId()"
-          [project]="catalog.projectId()"
-          [application]="catalog.applicationId()"
-          [session]="catalog.session()!"
-        />
-      } @else {
-        @if (overviewError()) {
-          <p role="alert" class="notice error">{{ overviewError() }}</p>
-        }
-        @if (overviewBusy()) {
-          <p role="status" class="loading">Loading application summary…</p>
-        } @else {
-          <div class="overview-metrics">
-            <a [routerLink]="routeLink('tests')"
-              ><span>Published tests</span
-              ><strong>{{ publishedCount() }}</strong
-              ><small>Reviewed requirements</small></a
-            ><a [routerLink]="routeLink('tests')"
-              ><span>Prepared plans</span><strong>{{ preparedCount() }}</strong
-              ><small>Ready for execution requests</small></a
-            ><a [routerLink]="routeLink('reviews')"
-              ><span>Awaiting review</span><strong>{{ pendingCount() }}</strong
-              ><small>Visible to your account</small></a
-            ><a [routerLink]="routeLink('runs')"
-              ><span>Recent executions</span
-              ><strong>{{ recentRuns().length }}</strong
-              ><small>Latest 100 application runs</small></a
-            >
-          </div>
-          <section class="work-panel">
-            <div class="section-heading">
-              <div>
-                <h2>Recent execution evidence</h2>
-                <p class="muted">
-                  Every result belongs to an exact plan and environment version.
-                </p>
-              </div>
-              <a [routerLink]="routeLink('runs')">View executions →</a>
-            </div>
-            @for (run of recentRuns().slice(0, 5); track run.id) {
-              <div class="run-row">
-                <span
-                  class="status"
-                  [class.passed]="run.status === 'PASSED'"
-                  [class.failed]="
-                    ['FAILED', 'ERROR', 'LOST'].includes(run.status)
-                  "
-                  >{{ run.status }}</span
+            @if (overviewError()) {
+              <p role="alert" class="notice error">{{ overviewError() }}</p>
+            }
+            @if (overviewBusy()) {
+              <p role="status" class="loading">Loading application summary…</p>
+            } @else {
+              <div class="overview-metrics">
+                <a [routerLink]="routeLink('tests')"
+                  ><span>Published tests</span
+                  ><strong>{{ publishedCount() }}</strong
+                  ><small>Reviewed requirements</small></a
+                ><a [routerLink]="routeLink('tests')"
+                  ><span>Prepared plans</span
+                  ><strong>{{ preparedCount() }}</strong
+                  ><small>Ready for execution requests</small></a
+                ><a [routerLink]="routeLink('reviews')"
+                  ><span>Awaiting review</span
+                  ><strong>{{ pendingCount() }}</strong
+                  ><small>Visible to your account</small></a
+                ><a [routerLink]="routeLink('runs')"
+                  ><span>Recent executions</span
+                  ><strong>{{ recentRuns().length }}</strong
+                  ><small>Latest 100 application runs</small></a
                 >
-                <div>
-                  <strong>{{
-                    environmentName(run.environmentId)
-                  }}</strong><small
-                    >Run {{ run.id.slice(0, 8) }} · {{ run.createdAt }}</small
-                  >
-                </div>
               </div>
-            } @empty {
-              <div class="empty-state">
-                <h3>Your first run starts with a reviewed test</h3>
-                <p>
-                  Open the Test Library to design, review, and prepare a test
-                  before requesting an execution.
-                </p>
-                <a class="primary" [routerLink]="routeLink('tests')"
-                  >Open Test Library →</a
+              <section class="work-panel">
+                <div class="section-heading">
+                  <div>
+                    <h2>Recent execution evidence</h2>
+                    <p class="muted">
+                      Every result belongs to an exact plan and environment
+                      version.
+                    </p>
+                  </div>
+                  <a [routerLink]="routeLink('runs')">View executions →</a>
+                </div>
+                @for (run of recentRuns().slice(0, 5); track run.id) {
+                  <div class="run-row">
+                    <span
+                      class="status"
+                      [class.passed]="run.status === 'PASSED'"
+                      [class.failed]="
+                        ['FAILED', 'ERROR', 'LOST'].includes(run.status)
+                      "
+                      >{{ run.status }}</span
+                    >
+                    <div>
+                      <strong>{{
+                        environmentName(run.environmentId)
+                      }}</strong><small
+                        >Run {{ run.id.slice(0, 8) }} ·
+                        {{ run.createdAt }}</small
+                      >
+                    </div>
+                  </div>
+                } @empty {
+                  <div class="empty-state">
+                    <h3>Your first run starts with a reviewed test</h3>
+                    <p>
+                      Open the Test Library to design, review, and prepare a
+                      test before requesting an execution.
+                    </p>
+                    <a class="primary" [routerLink]="routeLink('tests')"
+                      >Open Test Library →</a
+                    >
+                  </div>
+                }
+              </section>
+              <div class="quick-links">
+                <button
+                  class="assistant-entry"
+                  type="button"
+                  (click)="openAssistant()"
+                >
+                  <strong
+                    ><app-ai-mark [size]="20" /> Application assistant</strong
+                  ><span>Discuss a journey and review proposed tests →</span>
+                </button>
+                <a [routerLink]="routeLink('tests')"
+                  ><strong>◫ Test Library</strong
+                  ><span>Browse tests and prepare automation →</span></a
+                ><a [routerLink]="routeLink('reviews')"
+                  ><strong>◇ Review queue</strong
+                  ><span>Inspect requirements and record decisions →</span></a
                 >
               </div>
             }
-          </section>
-          <div class="quick-links">
-            <a [routerLink]="routeLink('design')"
-              ><strong>✦ Design with AI</strong
-              ><span>Describe a scenario and review proposed tests →</span></a
-            >
-            <a [routerLink]="routeLink('tests')"
-              ><strong>◫ Test Library</strong
-              ><span>Browse tests and prepare automation →</span></a
-            ><a [routerLink]="routeLink('reviews')"
-              ><strong>◇ Review queue</strong
-              ><span>Inspect requirements and record decisions →</span></a
-            >
-          </div>
-        }
+          }
+        </main>
+        <footer>
+          AEGIS · {{ application()?.name || "Application workspace" }}
+        </footer>
+      </div>
+      @if (assistantOpen() && compactAssistant()) {
+        <div
+          class="assistant-backdrop"
+          aria-hidden="true"
+          (click)="closeAssistant()"
+        ></div>
       }
-    </main>
-    <footer>
-      AEGIS · {{ application()?.name || "Application workspace" }}
-    </footer>
+      @if (ready() && assistantMounted()) {
+        <aside
+          #assistantDock
+          id="workspace-assistant-panel"
+          class="assistant-dock"
+          [hidden]="!assistantOpen()"
+          [style.--assistant-width.px]="visibleAssistantWidth()"
+          [attr.role]="compactAssistant() ? 'dialog' : 'complementary'"
+          [attr.aria-modal]="compactAssistant() ? 'true' : null"
+          aria-labelledby="assistant-panel-title"
+        >
+          @if (!compactAssistant()) {
+            <div
+              class="assistant-resizer"
+              role="separator"
+              aria-label="Resize assistant"
+              aria-orientation="vertical"
+              tabindex="0"
+              aria-valuemin="340"
+              [attr.aria-valuemax]="maximumAssistantWidth()"
+              [attr.aria-valuenow]="visibleAssistantWidth()"
+              (pointerdown)="startResize($event)"
+              (pointermove)="resizeAssistant($event)"
+              (pointerup)="endResize()"
+              (pointercancel)="endResize()"
+              (keydown)="resizeByKey($event)"
+            ></div>
+          }
+          <app-design-chat
+            [visible]="assistantOpen()"
+            (close)="closeAssistant()"
+            (openProposals)="openProposals($event)"
+            (conversationChanged)="conversationChanged()"
+          />
+        </aside>
+      }
+    </div>
   </div>
 </div>

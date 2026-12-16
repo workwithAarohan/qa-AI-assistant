@@ -1,0 +1,153 @@
+<section class="proposal-workspace" aria-label="Assistant test proposals">
+  <header class="artifact-heading">
+    <div>
+      <p class="eyebrow"><app-ai-mark [size]="14" /> PRIVATE TEST DESIGN</p>
+      <h2>{{ assistant.active()?.title || "Test proposals" }}</h2>
+      <p>
+        Inspect and edit proposed expectations before saving a private draft.
+      </p>
+    </div>
+    <button type="button" (click)="showChat.emit()">
+      <app-ai-mark [size]="16" /> Discuss with assistant
+    </button>
+  </header>
+  @if (assistant.error()) {
+    <p class="alert" role="alert">{{ assistant.error() }}</p>
+  }
+  @if (assistant.notice()) {
+    <p class="success" role="status">{{ assistant.notice() }}</p>
+  }
+  @if (assistant.loading()) {
+    <p role="status">Loading your proposals…</p>
+  } @else {
+    @if (assistant.active()?.proposals?.length) {
+      <div class="proposal-tabs" aria-label="Choose a proposal">
+        @for (item of assistant.active()!.proposals; track item.id) {
+          <button
+            type="button"
+            [class.selected]="assistant.selected() === item.id"
+            [attr.aria-pressed]="assistant.selected() === item.id"
+            (click)="assistant.selected.set(item.id)"
+          >
+            <span>{{ item.draftId ? "✓" : "◇" }}</span>{{
+              item.savedDefinition?.title || item.definition.title
+            }}<small>{{ item.draftId ? "Saved" : "Proposal" }}</small>
+          </button>
+        }
+      </div>
+      @if (assistant.definition(); as definition) {
+        <form
+          class="proposal-editor"
+          (submit)="$event.preventDefault(); assistant.save()"
+        >
+          <div class="editor-heading">
+            <span class="proposal-state">{{
+              assistant.proposal()?.draftId
+                ? "PRIVATE DRAFT SAVED"
+                : "EDITABLE PROPOSAL"
+            }}</span><span class="priority">{{ definition.priority }}</span>
+          </div>
+          <label for="proposal-title">Test title</label
+          ><input
+            id="proposal-title"
+            name="title"
+            [ngModel]="definition.title"
+            (ngModelChange)="assistant.edit('title', $event)"
+            required
+            maxlength="200"
+            [disabled]="assistant.busy() || !!assistant.proposal()?.draftId"
+          /><label for="proposal-objective">Objective</label
+          ><textarea
+            id="proposal-objective"
+            name="objective"
+            [ngModel]="definition.objective"
+            (ngModelChange)="assistant.edit('objective', $event)"
+            required
+            maxlength="4000"
+            rows="3"
+            [disabled]="assistant.busy() || !!assistant.proposal()?.draftId"
+          ></textarea
+          ><label for="proposal-expected"
+            >Expected outcomes <small>One per line</small></label
+          ><textarea
+            id="proposal-expected"
+            name="expected"
+            [ngModel]="definition.expectedResults.join('\n')"
+            (ngModelChange)="assistant.edit('expectedResults', $event)"
+            required
+            rows="5"
+            [disabled]="assistant.busy() || !!assistant.proposal()?.draftId"
+          ></textarea>
+          <details>
+            <summary>Preconditions & organization</summary>
+            <label for="proposal-feature">Feature</label
+            ><input
+              id="proposal-feature"
+              name="feature"
+              [ngModel]="definition.featureName"
+              (ngModelChange)="assistant.edit('featureName', $event)"
+              maxlength="120"
+              required
+              [disabled]="assistant.busy() || !!assistant.proposal()?.draftId"
+            /><label for="proposal-preconditions">Preconditions</label
+            ><textarea
+              id="proposal-preconditions"
+              name="preconditions"
+              [ngModel]="definition.preconditions.join('\n')"
+              (ngModelChange)="assistant.edit('preconditions', $event)"
+              rows="4"
+              [disabled]="assistant.busy() || !!assistant.proposal()?.draftId"
+            ></textarea
+            ><label for="proposal-priority">Priority</label
+            ><select
+              id="proposal-priority"
+              name="priority"
+              [ngModel]="definition.priority"
+              (ngModelChange)="assistant.edit('priority', $event)"
+              [disabled]="assistant.busy() || !!assistant.proposal()?.draftId"
+            >
+              @for (
+                priority of ["low", "medium", "high", "critical"];
+                track priority
+              ) {
+                <option [value]="priority">{{ priority }}</option>
+              }
+            </select>
+          </details>
+          @if (assistant.proposal()?.draftId) {
+            <a
+              class="primary library-link"
+              [routerLink]="assistant.libraryLink()"
+              [queryParams]="{
+                view: 'drafts',
+                draft: assistant.proposal()!.draftId,
+              }"
+              >Open private draft →</a
+            >
+          } @else {
+            <button
+              class="primary save-proposal"
+              type="submit"
+              [disabled]="assistant.busy() || assistant.conflict()"
+            >
+              Save as private draft
+            </button>
+          }
+          <p class="proposal-note">
+            Generated expectations need your judgment. Saving preserves the
+            original proposal and records your edited definition separately.
+          </p>
+        </form>
+      }
+    } @else {
+      <div class="proposal-empty">
+        <span aria-hidden="true">▤</span>
+        <h3>Your test takes shape here</h3>
+        <p>
+          Open a proposal from the assistant to inspect expected behavior before
+          creating a draft.
+        </p>
+      </div>
+    }
+  }
+</section>

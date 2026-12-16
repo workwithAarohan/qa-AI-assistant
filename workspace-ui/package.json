@@ -6,7 +6,11 @@
     "start": "ng serve --host 127.0.0.1 --proxy-config proxy.conf.json",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test --watch=false"
+    "test": "ng test --watch=false",
+    "sync:brand": "node ../tools/sync-ai-brand.mjs",
+    "prestart": "npm run sync:brand",
+    "prebuild": "npm run sync:brand",
+    "pretest": "npm run sync:brand"
   },
   "private": true,
   "dependencies": {

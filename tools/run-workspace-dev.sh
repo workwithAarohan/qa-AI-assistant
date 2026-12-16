@@ -31,6 +31,7 @@ wait_url(){
 }
 wait_url http://127.0.0.1:8180/realms/aegis-dev/.well-known/openid-configuration
 if [[ ! -d workspace-ui/node_modules ]]; then npm --prefix workspace-ui ci --no-audit --no-fund; fi
+node tools/sync-ai-brand.mjs
 mkdir -p control-plane/.local-run
 if [[ ! -f control-plane/.local-run/control-plane.jar ]] || [[ -n "$(find control-plane/src control-plane/pom.xml -type f -newer control-plane/.local-run/control-plane.jar -print -quit)" ]]; then
   mvn -B -ntp -f control-plane/pom.xml clean package -DskipTests > control-plane/.local-run/build.log 2>&1

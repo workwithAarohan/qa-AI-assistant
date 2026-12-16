@@ -349,7 +349,7 @@ app-test-preparation {
   display: block;
   margin: 0 24px 24px;
 }
-@media (max-width: 1200px) {
+@container (max-width: 900px) {
   .library-layout.has-detail {
     grid-template-columns: minmax(0, 1fr);
   }

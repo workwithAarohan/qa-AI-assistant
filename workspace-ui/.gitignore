@@ -42,3 +42,6 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Generated from the canonical public/assets/brand source by sync:brand.
+/public/assets/brand/

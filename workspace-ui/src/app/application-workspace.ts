@@ -1,3 +1,4 @@
+import { AiMark } from "./ai-mark";
 import {
   Component,
   DestroyRef,
@@ -5,6 +6,11 @@ import {
   signal,
   OnInit,
   ViewChild,
+  HostListener,
+  ElementRef,
+  afterNextRender,
+  Injector,
+  effect,
 } from "@angular/core";
 import {
   ActivatedRoute,
@@ -22,6 +28,8 @@ import { ExecutionRuns } from "./execution-runs";
 import { RecentWorkspaces } from "./recent-workspaces";
 import { RenameResource } from "./rename-resource";
 import { DesignChat } from "./design-chat";
+import { WorkspaceAssistantState } from "./workspace-assistant-state";
+import { AssistantProposals } from "./assistant-proposals";
 interface RecentRun {
   id: string;
   status: string;
@@ -32,17 +40,252 @@ interface RecentRun {
 @Component({
   selector: "app-application-workspace",
   imports: [
+    AiMark,
     DesignChat,
+    AssistantProposals,
     RenameResource,
     RouterLink,
     WorkspaceAppearance,
     TestLibrary,
     ExecutionRuns,
   ],
+  providers: [WorkspaceAssistantState],
   templateUrl: "./application-workspace.html",
-  styleUrls: ["./workspace-shell.css", "./application-workspace.css"],
+  styleUrls: [
+    "./workspace-shell.css",
+    "./application-workspace.css",
+    "./assistant-shell.css",
+  ],
 })
 export class ApplicationWorkspace implements OnInit {
+  constructor() {
+    effect((onCleanup) => {
+      if (this.assistantOpen() && this.compactAssistant()) {
+        const previous = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        onCleanup(() => {
+          document.body.style.overflow = previous;
+        });
+      }
+    });
+  }
+
+  readonly assistant = inject(WorkspaceAssistantState);
+  readonly assistantOpen = signal(false);
+  readonly assistantMounted = signal(false);
+  readonly viewportWidth = signal(window.innerWidth);
+  readonly assistantWidth = signal(this.readAssistantWidth());
+  @ViewChild("assistantToggle") assistantToggle?: ElementRef<HTMLButtonElement>;
+  @ViewChild("assistantDock") assistantDock?: ElementRef<HTMLElement>;
+  private readonly injector = inject(Injector);
+  private resizing = false;
+  private leavingExplicitly = false;
+  private readAssistantWidth() {
+    try {
+      const value = Number(localStorage.getItem("aegis.assistant.width.v1"));
+      return Number.isFinite(value) && value >= 340 && value <= 560
+        ? value
+        : 400;
+    } catch {
+      return 400;
+    }
+  }
+  compactAssistant() {
+    return this.viewportWidth() < 1280;
+  }
+  maximumAssistantWidth() {
+    return Math.max(
+      340,
+      Math.min(
+        560,
+        this.viewportWidth() - (this.viewportWidth() > 1100 ? 248 : 214) - 560,
+      ),
+    );
+  }
+  visibleAssistantWidth() {
+    return Math.min(this.assistantWidth(), this.maximumAssistantWidth());
+  }
+  @HostListener("window:resize") onViewportResize() {
+    this.viewportWidth.set(window.innerWidth);
+    if (this.assistantOpen() && this.compactAssistant())
+      afterNextRender(() => this.designChat?.focusComposer(), {
+        injector: this.injector,
+      });
+  }
+  @HostListener("window:beforeunload", ["$event"]) onBeforeUnload(
+    event: BeforeUnloadEvent,
+  ) {
+    if (
+      this.library?.hasUnsavedWork() ||
+      this.assistant.hasUnsavedWork() ||
+      this.assistant.busy()
+    )
+      event.preventDefault();
+  }
+  @HostListener("document:keydown", ["$event"]) onAssistantKey(
+    event: KeyboardEvent,
+  ) {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.shiftKey &&
+      event.code === "Period" &&
+      this.ready()
+    ) {
+      event.preventDefault();
+      this.toggleAssistant();
+      return;
+    }
+    if (!this.assistantOpen()) return;
+    if (
+      event.key === "Escape" &&
+      (this.compactAssistant() ||
+        this.assistantDock?.nativeElement.contains(event.target as Node))
+    ) {
+      event.preventDefault();
+      this.closeAssistant();
+      return;
+    }
+    if (event.key === "Tab" && this.compactAssistant()) {
+      const nodes = Array.from(
+        this.assistantDock?.nativeElement.querySelectorAll<HTMLElement>(
+          'button:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],summary,[tabindex="0"]',
+        ) || [],
+      ).filter((x) => x.getClientRects().length > 0);
+      const first = nodes[0],
+        last = nodes[nodes.length - 1];
+      if (!first) return;
+      if (!this.assistantDock?.nativeElement.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (
+        event.shiftKey &&
+        (document.activeElement === first ||
+          !this.assistantDock?.nativeElement.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  }
+  toggleAssistant() {
+    if (this.assistantOpen()) this.closeAssistant();
+    else void this.openAssistant();
+  }
+  async openAssistant() {
+    if (!this.ready() || !this.catalog.session()) return;
+    this.assistantOpen.set(true);
+    await this.activateAssistant();
+    afterNextRender(() => this.designChat?.focusComposer(), {
+      injector: this.injector,
+    });
+  }
+  closeAssistant(returnFocus = true) {
+    this.assistantOpen.set(false);
+    afterNextRender(() => this.assistantToggle?.nativeElement.focus(), {
+      injector: this.injector,
+    });
+  }
+  private async activateAssistant() {
+    const session = this.catalog.session();
+    if (!session || !this.ready()) return;
+    this.assistantMounted.set(true);
+    const params = this.route.snapshot.queryParamMap;
+    await this.assistant.activate(
+      this.catalog.organizationId(),
+      this.catalog.projectId(),
+      this.catalog.applicationId(),
+      session,
+      this.application()?.name || "Application",
+      this.section() === "proposals" ? params.get("conversation") || "" : "",
+    );
+    const proposal = params.get("proposal");
+    if (
+      this.section() === "proposals" &&
+      proposal &&
+      this.assistant.active()?.proposals.some((x) => x.id === proposal)
+    )
+      this.assistant.selected.set(proposal);
+  }
+  async openProposals(proposal = "") {
+    if (proposal) this.assistant.selected.set(proposal);
+    await this.router.navigate(this.routeLink("proposals"), {
+      queryParams: {
+        conversation: this.assistant.active()?.id,
+        proposal: this.assistant.selected() || null,
+      },
+    });
+    if (this.compactAssistant()) {
+      this.closeAssistant(false);
+      afterNextRender(
+        () =>
+          document
+            .querySelector<HTMLElement>("#application-content h1")
+            ?.focus(),
+        { injector: this.injector },
+      );
+    }
+  }
+  conversationChanged() {
+    if (this.section() === "proposals")
+      void this.router.navigate(this.routeLink("proposals"), {
+        queryParams: {
+          conversation: this.assistant.active()?.id || null,
+          proposal: this.assistant.selected() || null,
+        },
+        replaceUrl: true,
+      });
+  }
+  startResize(event: PointerEvent) {
+    if (this.compactAssistant() || event.button !== 0) return;
+    this.resizing = true;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+  resizeAssistant(event: PointerEvent) {
+    if (this.resizing)
+      this.assistantWidth.set(
+        Math.max(
+          340,
+          Math.min(
+            this.maximumAssistantWidth(),
+            window.innerWidth - event.clientX,
+          ),
+        ),
+      );
+  }
+  endResize() {
+    if (!this.resizing) return;
+    this.resizing = false;
+    this.saveAssistantWidth();
+  }
+  resizeByKey(event: KeyboardEvent) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const width =
+      event.key === "Home"
+        ? 340
+        : event.key === "End"
+          ? this.maximumAssistantWidth()
+          : this.visibleAssistantWidth() +
+            (event.key === "ArrowLeft" ? 24 : -24);
+    this.assistantWidth.set(
+      Math.max(340, Math.min(this.maximumAssistantWidth(), width)),
+    );
+    this.saveAssistantWidth();
+  }
+  private saveAssistantWidth() {
+    try {
+      localStorage.setItem(
+        "aegis.assistant.width.v1",
+        String(this.assistantWidth()),
+      );
+    } catch {}
+  }
   readonly recents = inject(RecentWorkspaces);
   readonly catalog = inject(WorkspaceCatalog);
   readonly router = inject(Router);
@@ -61,7 +304,6 @@ export class ApplicationWorkspace implements OnInit {
   readonly recentRuns = signal<RecentRun[]>([]);
   readonly navigation = [
     { id: "overview", label: "Overview", icon: "◈" },
-    { id: "design", label: "Design with AI", icon: "✦" },
     { id: "tests", label: "Test Library", icon: "◫" },
     { id: "reviews", label: "Reviews", icon: "◇" },
     { id: "runs", label: "Executions", icon: "▷" },
@@ -76,17 +318,44 @@ export class ApplicationWorkspace implements OnInit {
   draftId() {
     return this.route.snapshot.queryParamMap.get("draft") || "";
   }
-  canLeave() {
+  canLeave(nextUrl?: string) {
+    if (this.leavingExplicitly) return true;
+    let sameApplication = false;
+    if (nextUrl) {
+      try {
+        const segments =
+          this.router
+            .parseUrl(nextUrl)
+            .root.children["primary"]?.segments.map((x) => x.path) || [];
+        sameApplication =
+          segments[0] === "workspace" &&
+          segments[1] === this.catalog.organizationId() &&
+          segments[2] === this.catalog.projectId() &&
+          segments[3] === this.catalog.applicationId();
+      } catch {}
+    }
+    const leavingChat =
+      !sameApplication &&
+      (this.assistant.hasUnsavedWork() || this.assistant.busy());
     return (
-      (!this.library?.hasUnsavedWork() && !this.designChat?.hasUnsavedWork()) ||
+      (!this.library?.hasUnsavedWork() && !leavingChat) ||
       window.confirm(
-        "Leave this workspace view? Unsaved changes will be discarded.",
+        this.assistant.busy()
+          ? "Leave this application? An assistant request is in progress and may finish on the server."
+          : "Leave this workspace view? Unsaved changes will be discarded.",
       )
     );
   }
   private context = "";
   private sequence = 0;
-  applicationInitial(){return (this.application()?.name.replace(/^\[[^\]]+\]\s*/, "").trim().slice(0,1)||"A").toUpperCase();}
+  applicationInitial() {
+    return (
+      this.application()
+        ?.name.replace(/^\[[^\]]+\]\s*/, "")
+        .trim()
+        .slice(0, 1) || "A"
+    ).toUpperCase();
+  }
   application() {
     return this.catalog
       .applications()
@@ -120,9 +389,10 @@ export class ApplicationWorkspace implements OnInit {
     ];
   }
   title() {
-    return (
-      this.navigation.find((x) => x.id === this.section())?.label || "Overview"
-    );
+    return this.section() === "proposals"
+      ? "Test proposals"
+      : this.navigation.find((x) => x.id === this.section())?.label ||
+          "Overview";
   }
   environmentName(id: string) {
     return (
@@ -146,7 +416,17 @@ export class ApplicationWorkspace implements OnInit {
       project = params.get("projectId") || "",
       app = params.get("applicationId") || "";
     const section = params.get("section") || "overview";
-    if (!this.navigation.some((x) => x.id === section)) {
+    if (section === "design") {
+      await this.router.navigate(
+        ["/workspace", org, project, app, "overview"],
+        { queryParams: { assistant: "open" }, replaceUrl: true },
+      );
+      return;
+    }
+    if (
+      !this.navigation.some((x) => x.id === section) &&
+      section !== "proposals"
+    ) {
       await this.router.navigate(
         ["/workspace", org, project, app, "overview"],
         { replaceUrl: true },
@@ -156,10 +436,16 @@ export class ApplicationWorkspace implements OnInit {
     this.section.set(section);
     const key = org + "/" + project + "/" + app;
     if (key === this.context && this.ready()) {
+      if (this.route.snapshot.queryParamMap.get("assistant") === "open")
+        this.assistantOpen.set(true);
+      if (this.assistantOpen() || section === "proposals")
+        await this.activateAssistant();
       if (section === "overview") await this.overview();
       return;
     }
     this.context = key;
+    this.assistant.reset();
+    this.assistantMounted.set(false);
     const sequence = ++this.sequence;
     const current = () => sequence === this.sequence && !this.destroy.destroyed;
     this.ready.set(false);
@@ -199,6 +485,11 @@ export class ApplicationWorkspace implements OnInit {
     } catch {}
     if (!current()) return;
     this.ready.set(true);
+    if (this.route.snapshot.queryParamMap.get("assistant") === "open")
+      this.assistantOpen.set(true);
+    if (this.assistantOpen() || section === "proposals")
+      await this.activateAssistant();
+    if (!current()) return;
     await this.recents.refresh(
       this.catalog.session()!.userId,
       this.catalog.organizations(),
@@ -284,7 +575,14 @@ export class ApplicationWorkspace implements OnInit {
     void this.load();
   }
   async logout() {
+    if (!this.canLeave()) return;
+    this.leavingExplicitly = true;
     await this.catalog.logout();
+    if (this.catalog.session()) {
+      this.leavingExplicitly = false;
+      return;
+    }
+    this.assistant.reset();
     if (!this.catalog.session()) this.recents.clear();
     await this.router.navigate(["/console"]);
   }

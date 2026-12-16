@@ -1,34 +1,41 @@
 <section aria-labelledby="test-library-title" class="library-workspace">
-  @if(!focusedReviews()){
-  <div class="library-overview">
-    <div>
-      <p class="eyebrow">APPLICATION LIBRARY</p>
-      <h2 id="test-library-title">A shared foundation for quality</h2>
-      <p>Keep requirements, reviews, and preparation connected.</p>
-    </div>
-    <div class="toolbar-actions">
-      <button type="button" (click)="refresh()" [disabled]="busy()">↻ Reload library</button>
-      @if (capabilities().canAuthor) {
-        <button class="primary" type="button" (click)="newDraft()" [disabled]="busy()">
-          ＋ New private draft
+  @if (!focusedReviews()) {
+    <div class="library-overview">
+      <div>
+        <p class="eyebrow">APPLICATION LIBRARY</p>
+        <h2 id="test-library-title">A shared foundation for quality</h2>
+        <p>Keep requirements, reviews, and preparation connected.</p>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" (click)="refresh()" [disabled]="busy()">
+          ↻ Reload library
         </button>
-      }
+        @if (capabilities().canAuthor) {
+          <button
+            class="primary"
+            type="button"
+            (click)="newDraft()"
+            [disabled]="busy()"
+          >
+            ＋ New private draft
+          </button>
+        }
+      </div>
     </div>
-  </div>
-  <div class="metrics">
-    <div>
-      <span>Published tests</span><strong>{{ library().length }}</strong
-      ><small>Reviewed definitions</small>
+    <div class="metrics">
+      <div>
+        <span>Published tests</span><strong>{{ library().length }}</strong
+        ><small>Reviewed definitions</small>
+      </div>
+      <div>
+        <span>Prepared</span><strong>{{ preparedCount() }}</strong
+        ><small>Approved execution plans</small>
+      </div>
+      <div>
+        <span>Awaiting review</span><strong>{{ pendingCount() }}</strong
+        ><small>Submitted definitions</small>
+      </div>
     </div>
-    <div>
-      <span>Prepared</span><strong>{{ preparedCount() }}</strong
-      ><small>Approved execution plans</small>
-    </div>
-    <div>
-      <span>Awaiting review</span><strong>{{ pendingCount() }}</strong
-      ><small>Submitted definitions</small>
-    </div>
-  </div>
   }
   @if (error()) {
     <p role="alert" class="alert">{{ error() }}</p>
@@ -37,22 +44,22 @@
     <p role="status" class="success">{{ notice() }}</p>
   }
   @if (!editor()) {
-    @if(!focusedReviews()){
-    <nav class="library-tabs" aria-label="Library views">
-      @for (tab of tabs; track tab.id) {
-        @if (tab.id !== 'import' || capabilities().canAuthor) {
-          <button
-            type="button"
-            [attr.aria-current]="view() === tab.id ? 'page' : null"
-            (click)="view.set(tab.id)"
-          >
-            {{ tab.label }}
-          </button>
+    @if (!focusedReviews()) {
+      <nav class="library-tabs" aria-label="Library views">
+        @for (tab of tabs; track tab.id) {
+          @if (tab.id !== "import" || capabilities().canAuthor) {
+            <button
+              type="button"
+              [attr.aria-current]="view() === tab.id ? 'page' : null"
+              (click)="view.set(tab.id)"
+            >
+              {{ tab.label }}
+            </button>
+          }
         }
-      }
-    </nav>
+      </nav>
     }
-    @if (view() === 'published') {
+    @if (view() === "published") {
       <div class="filter-bar">
         <label class="search"
           ><span class="sr-only">Search tests</span
@@ -110,6 +117,13 @@
                       (click)="openCase(item.caseId)"
                       [attr.aria-expanded]="selectedCaseId() === item.caseId"
                     >
+                      @if (
+                        item.definition.sourceReference?.startsWith(
+                          "aegis:design-chat:"
+                        )
+                      ) {
+                        <app-ai-mark [size]="14" />
+                      }
                       {{ item.definition.title }}</button
                     ><small>{{ item.definition.featureName }}</small>
                   </td>
@@ -124,9 +138,15 @@
                     >
                   </td>
                   <td>
-                    <span class="status" [class.ready]="item.stepReadiness === 'prepared'">{{
-                      item.stepReadiness === 'prepared' ? 'Prepared' : 'Needs preparation'
-                    }}</span>
+                    <span
+                      class="status"
+                      [class.ready]="item.stepReadiness === 'prepared'"
+                      >{{
+                        item.stepReadiness === "prepared"
+                          ? "Prepared"
+                          : "Needs preparation"
+                      }}</span
+                    >
                   </td>
                   <td class="version">v{{ item.version }}</td>
                 </tr>
@@ -136,19 +156,27 @@
                     <div class="empty">
                       <span>◫</span>
                       <h3>
-                        {{ library().length ? 'No matching tests' : 'Build your shared library' }}
+                        {{
+                          library().length
+                            ? "No matching tests"
+                            : "Build your shared library"
+                        }}
                       </h3>
                       <p>
                         {{
                           library().length
-                            ? 'Try another search or reset your filters.'
-                            : 'Start with a private draft and submit it for review.'
+                            ? "Try another search or reset your filters."
+                            : "Start with a private draft and submit it for review."
                         }}
                       </p>
                       @if (library().length) {
                         <button
                           type="button"
-                          (click)="query.set(''); readiness.set('all'); priorityFilter.set('all')"
+                          (click)="
+                            query.set('');
+                            readiness.set('all');
+                            priorityFilter.set('all')
+                          "
                         >
                           Clear filters
                         </button>
@@ -177,11 +205,19 @@
               </button>
             </div>
             <h3>{{ item.definition.title }}</h3>
-            <p>{{ item.definition.featureName }} · Version {{ item.version }}</p>
+            <p>
+              {{ item.definition.featureName }} · Version {{ item.version }}
+            </p>
             <p>{{ item.definition.objective }}</p>
-            <span class="status" [class.ready]="item.stepReadiness === 'prepared'">{{
-              item.stepReadiness === 'prepared' ? 'Prepared' : 'Needs preparation'
-            }}</span>
+            <span
+              class="status"
+              [class.ready]="item.stepReadiness === 'prepared'"
+              >{{
+                item.stepReadiness === "prepared"
+                  ? "Prepared"
+                  : "Needs preparation"
+              }}</span
+            >
             <h4>Expected results</h4>
             <ul>
               @for (result of item.definition.expectedResults; track $index) {
@@ -198,19 +234,26 @@
             </ul>
             <h4>Required tests</h4>
             <ul>
-              @for (dependency of item.definition.dependencies; track dependency) {
+              @for (
+                dependency of item.definition.dependencies;
+                track dependency
+              ) {
                 <li>{{ dependencyName(dependency) }}</li>
               } @empty {
                 <li>No required tests.</li>
               }
             </ul>
-            <p class="evidence-note">Definition reviewed · See run history for execution evidence</p>
+            <p class="evidence-note">
+              Definition reviewed · See run history for execution evidence
+            </p>
             <div class="detail-actions">
               <button
                 class="primary"
                 type="button"
                 (click)="
-                  preparingCaseId.set(preparingCaseId() === item.caseId ? null : item.caseId)
+                  preparingCaseId.set(
+                    preparingCaseId() === item.caseId ? null : item.caseId
+                  )
                 "
                 [attr.aria-expanded]="preparingCaseId() === item.caseId"
               >
@@ -221,7 +264,11 @@
                   Propose new version
                 </button>
               }
-              <button type="button" [disabled]="busy()" (click)="history(item.caseId)">
+              <button
+                type="button"
+                [disabled]="busy()"
+                (click)="history(item.caseId)"
+              >
                 Version history
               </button>
             </div>
@@ -247,27 +294,40 @@
         <ul>
           @for (item of versions(); track item.version) {
             <li>
-              Version {{ item.version }} · {{ item.definition.title }} · {{ item.createdAt }} ·
+              Version {{ item.version }} · {{ item.definition.title }} ·
+              {{ item.createdAt }} ·
               {{ item.definitionHash }}
               <details>
                 <summary>Inspect this version</summary>
-                <p>{{ item.definition.featureName }} · {{ item.definition.priority }}</p>
+                <p>
+                  {{ item.definition.featureName }} ·
+                  {{ item.definition.priority }}
+                </p>
                 <p>{{ item.definition.objective }}</p>
                 <strong>Preconditions</strong>
                 <ul>
-                  @for (condition of item.definition.preconditions; track $index) {
+                  @for (
+                    condition of item.definition.preconditions;
+                    track $index
+                  ) {
                     <li>{{ condition }}</li>
                   }
                 </ul>
                 <strong>Expected results</strong>
                 <ul>
-                  @for (result of item.definition.expectedResults; track $index) {
+                  @for (
+                    result of item.definition.expectedResults;
+                    track $index
+                  ) {
                     <li>{{ result }}</li>
                   }
                 </ul>
                 <strong>Required tests</strong>
                 <ul>
-                  @for (dependency of item.definition.dependencies; track dependency) {
+                  @for (
+                    dependency of item.definition.dependencies;
+                    track dependency
+                  ) {
                     <li>{{ dependencyName(dependency) }} · {{ dependency }}</li>
                   }
                 </ul>
@@ -279,14 +339,14 @@
           }
         </ul>
       }
-    } @else if (view() === 'drafts' || view() === 'reviews') {
+    } @else if (view() === "drafts" || view() === "reviews") {
       <div class="view-intro">
-        <h3>{{ view() === 'reviews' ? 'Review queue' : 'Your drafts' }}</h3>
+        <h3>{{ view() === "reviews" ? "Review queue" : "Your drafts" }}</h3>
         <p>
           {{
-            view() === 'reviews'
-              ? 'Inspect submitted requirements and record an independent decision.'
-              : 'Drafts remain private until you submit them for review.'
+            view() === "reviews"
+              ? "Inspect submitted requirements and record an independent decision."
+              : "Drafts remain private until you submit them for review."
           }}
         </p>
       </div>
@@ -296,10 +356,24 @@
             class="draft-title"
             type="button"
             [attr.aria-expanded]="selectedDraftId() === draft.id"
-            (click)="selectedDraftId.set(selectedDraftId() === draft.id ? null : draft.id)"
+            (click)="
+              selectedDraftId.set(
+                selectedDraftId() === draft.id ? null : draft.id
+              )
+            "
           >
-            <span>{{ draft.definition.title }}</span
-            ><span class="status">{{ draft.submitted ? 'Awaiting review' : 'Private draft' }}</span>
+            <span>
+              @if (
+                draft.definition.sourceReference?.startsWith(
+                  "aegis:design-chat:"
+                )
+              ) {
+                <app-ai-mark [size]="14" />
+              }
+              {{ draft.definition.title }}</span
+            ><span class="status">{{
+              draft.submitted ? "Awaiting review" : "Private draft"
+            }}</span>
           </button>
           @if (selectedDraftId() === draft.id) {
             <div class="draft-content">
@@ -308,22 +382,31 @@
                 Revision {{ draft.revision }} ·
                 {{
                   draft.publishedVersion
-                    ? 'Published'
+                    ? "Published"
                     : draft.submitted
-                      ? 'Awaiting review'
-                      : 'Private draft'
+                      ? "Awaiting review"
+                      : "Private draft"
                 }}
               </p>
               <p>{{ draft.definition.objective }}</p>
               <ul>
-                @for (result of draft.definition.expectedResults; track $index) {
+                @for (
+                  result of draft.definition.expectedResults;
+                  track $index
+                ) {
                   <li>{{ result }}</li>
                 }
               </ul>
-              <p>{{ draft.definition.featureName }} · {{ draft.definition.priority }}</p>
+              <p>
+                {{ draft.definition.featureName }} ·
+                {{ draft.definition.priority }}
+              </p>
               <strong>Preconditions</strong>
               <ul>
-                @for (condition of draft.definition.preconditions; track $index) {
+                @for (
+                  condition of draft.definition.preconditions;
+                  track $index
+                ) {
                   <li>{{ condition }}</li>
                 } @empty {
                   <li>No preconditions recorded.</li>
@@ -331,7 +414,10 @@
               </ul>
               <strong>Required tests</strong>
               <ul>
-                @for (dependency of draft.definition.dependencies; track dependency) {
+                @for (
+                  dependency of draft.definition.dependencies;
+                  track dependency
+                ) {
                   <li>{{ dependencyName(dependency) }} · {{ dependency }}</li>
                 } @empty {
                   <li>No required tests.</li>
@@ -346,10 +432,16 @@
                 !draft.publishedVersion &&
                 capabilities().canAuthor
               ) {
-                <button type="button" [disabled]="busy()" (click)="edit(draft)">Edit draft</button>
+                <button type="button" [disabled]="busy()" (click)="edit(draft)">
+                  Edit draft
+                </button>
                 <button
                   type="button"
-                  [disabled]="busy() || draft.submitted || !!draft.unresolvedDependencies.length"
+                  [disabled]="
+                    busy() ||
+                    draft.submitted ||
+                    !!draft.unresolvedDependencies.length
+                  "
                   (click)="submit(draft)"
                 >
                   Submit for review
@@ -357,7 +449,10 @@
                 @if (draft.unresolvedDependencies.length) {
                   <form (submit)="resolve($event, draft)">
                     <p>Map every legacy dependency before submitting.</p>
-                    @for (dependency of draft.unresolvedDependencies; track dependency) {
+                    @for (
+                      dependency of draft.unresolvedDependencies;
+                      track dependency
+                    ) {
                       <label [for]="'mapping-' + draft.id + '-' + $index">{{
                         dependency
                       }}</label><select
@@ -374,12 +469,16 @@
                         }
                       </select>
                     }
-                    <button type="submit" [disabled]="busy()">Save dependency mapping</button>
+                    <button type="submit" [disabled]="busy()">
+                      Save dependency mapping
+                    </button>
                   </form>
                 }
               }
               @if (
-                draft.submitted && draft.authorId !== session().userId && capabilities().canReview
+                draft.submitted &&
+                draft.authorId !== session().userId &&
+                capabilities().canReview
               ) {
                 <form (submit)="review($event, draft, 'PUBLISHED', note.value)">
                   <label [for]="'review-note-' + draft.id"
@@ -391,7 +490,8 @@
                     maxlength="2000"
                     [disabled]="busy()"
                   ></textarea
-                  ><button type="submit" [disabled]="busy()">Publish definition</button
+                  ><button type="submit" [disabled]="busy()">
+                    Publish definition</button
                   ><button
                     type="button"
                     [disabled]="busy()"
@@ -408,13 +508,14 @@
         <p>No drafts visible to your account.</p>
       }
 
-      @if (view() === 'reviews' && reviews().length) {
+      @if (view() === "reviews" && reviews().length) {
         <details class="decision-history">
           <summary>Past review decisions</summary>
           <ul>
             @for (item of reviews(); track item.id) {
               <li>
-                <strong>{{ item.decision }}</strong> · Revision {{ item.revision }}
+                <strong>{{ item.decision }}</strong> · Revision
+                {{ item.revision }}
                 <p>{{ item.note }}</p>
                 <small>{{ item.createdAt }}</small>
               </li>
@@ -427,8 +528,9 @@
         @if (capabilities().canAuthor) {
           <h3>Prepare reviewed legacy import</h3>
           <p>
-            The existing app remains authoritative. Imports create private drafts only; historical
-            Verified/Ready labels and cached execution steps are not promoted.
+            The existing app remains authoritative. Imports create private
+            drafts only; historical Verified/Ready labels and cached execution
+            steps are not promoted.
           </p>
           <label for="legacy-source-app">Source application ID</label
           ><input
@@ -445,13 +547,19 @@
             (change)="selectFile($event)"
             [disabled]="busy()"
           />
-          <button type="button" [disabled]="busy()" (click)="preview(sourceApp.value)">
+          <button
+            type="button"
+            [disabled]="busy()"
+            (click)="preview(sourceApp.value)"
+          >
             Preview import
           </button>
           @if (importPreview(); as preview) {
             <p>
-              {{ preview.summary.total }} cases · {{ preview.summary.importable }} importable ·
-              {{ preview.summary.blocked }} blocked. Source SHA-256: {{ preview.sourceDigest }}
+              {{ preview.summary.total }} cases ·
+              {{ preview.summary.importable }} importable ·
+              {{ preview.summary.blocked }} blocked. Source SHA-256:
+              {{ preview.sourceDigest }}
             </p>
             @for (item of preview.cases; track $index) {
               <div>
@@ -463,9 +571,12 @@
                     (change)="selectImport($index, $event)"
                   />{{ item.definition.title || item.legacyId }}</label
                 >
-                <p>{{ item.issues.join(' ') }}</p>
+                <p>{{ item.issues.join(" ") }}</p>
                 @if (item.unresolvedDependencies.length) {
-                  <p>Requires dependency mapping: {{ item.unresolvedDependencies.join(', ') }}</p>
+                  <p>
+                    Requires dependency mapping:
+                    {{ item.unresolvedDependencies.join(", ") }}
+                  </p>
                 }
               </div>
             }
@@ -486,13 +597,17 @@
         <div class="editor-heading">
           <div>
             <p class="eyebrow">TEST DEFINITION</p>
-            <h3>{{ current.draft ? 'Edit private draft' : 'New private draft' }}</h3>
+            <h3>
+              {{ current.draft ? "Edit private draft" : "New private draft" }}
+            </h3>
           </div>
           <button type="button" [disabled]="busy()" (click)="editor.set(null)">
             ← Back to library
           </button>
         </div>
-        <form (input)="editorDirty.set(true)" (change)="editorDirty.set(true)"
+        <form
+          (input)="editorDirty.set(true)"
+          (change)="editorDirty.set(true)"
           (submit)="
             save(
               $event,
@@ -505,7 +620,8 @@
               priority.value
             )
           "
-        ><label for="case-title">Test title</label
+        >
+          <label for="case-title">Test title</label
           ><input
             id="case-title"
             #title
@@ -531,45 +647,70 @@
             [value]="current.definition.expectedResults.join('\n')"
             [disabled]="busy()"
           ></textarea>
-          <details class="editor-advanced"><summary>Setup & organization</summary><label for="case-feature">Feature name</label
-          ><input
-            id="case-feature"
-            #feature
-            required
-            maxlength="120"
-            [value]="current.definition.featureName"
-            [disabled]="busy()"
-          />
-          <label for="case-preconditions">Preconditions, one per line</label
-          ><textarea
-            id="case-preconditions"
-            #preconditions
-            [value]="current.definition.preconditions.join('\n')"
-            [disabled]="busy()"
-          ></textarea>
-          <label for="case-dependencies">Required tests</label
-          ><select id="case-dependencies" #dependencies multiple [disabled]="busy()">
-            @for (item of library(); track item.caseId) {
-              <option
-                [value]="item.caseId"
-                [selected]="current.definition.dependencies.includes(item.caseId)"
-              >
-                {{ item.definition.title }}
-              </option>
-            }
-          </select>
-          <label for="case-priority">Priority</label
-          ><select id="case-priority" #priority [disabled]="busy()">
-            @for (item of priorities; track item) {
-              <option [value]="item" [selected]="item === current.definition.priority">
-                {{ item }}
-              </option>
-            }
-          </select>
-          </details>@if (current.definition.sourceReference) {
-            <p>Source provenance: {{ current.definition.sourceReference }}</p>
+          <details class="editor-advanced">
+            <summary>Setup & organization</summary>
+            <label for="case-feature">Feature name</label
+            ><input
+              id="case-feature"
+              #feature
+              required
+              maxlength="120"
+              [value]="current.definition.featureName"
+              [disabled]="busy()"
+            />
+            <label for="case-preconditions">Preconditions, one per line</label
+            ><textarea
+              id="case-preconditions"
+              #preconditions
+              [value]="current.definition.preconditions.join('\n')"
+              [disabled]="busy()"
+            ></textarea>
+            <label for="case-dependencies">Required tests</label
+            ><select
+              id="case-dependencies"
+              #dependencies
+              multiple
+              [disabled]="busy()"
+            >
+              @for (item of library(); track item.caseId) {
+                <option
+                  [value]="item.caseId"
+                  [selected]="
+                    current.definition.dependencies.includes(item.caseId)
+                  "
+                >
+                  {{ item.definition.title }}
+                </option>
+              }
+            </select>
+            <label for="case-priority">Priority</label
+            ><select id="case-priority" #priority [disabled]="busy()">
+              @for (item of priorities; track item) {
+                <option
+                  [value]="item"
+                  [selected]="item === current.definition.priority"
+                >
+                  {{ item }}
+                </option>
+              }
+            </select>
+          </details>
+          @if (current.definition.sourceReference) {
+            <p>
+              @if (
+                current.definition.sourceReference?.startsWith(
+                  "aegis:design-chat:"
+                )
+              ) {
+                <app-ai-mark [size]="14" />
+              }
+              Source provenance: {{ current.definition.sourceReference }}
+            </p>
           }
-          <button type="submit" [disabled]="busy() || conflict() || !capabilities().canAuthor">
+          <button
+            type="submit"
+            [disabled]="busy() || conflict() || !capabilities().canAuthor"
+          >
             Save private draft
           </button>
         </form>
