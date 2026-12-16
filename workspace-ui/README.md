@@ -29,3 +29,11 @@ Design references: [Linear's consistent navigation and view controls](https://li
 
 
 Run `tools/smoke-workspace-navigation.mjs` against the local OIDC workspace with AEGIS_DEV_SSO_PASSWORD set locally to verify console/workspace separation, creation and authoring surfaces, unsaved-edit protection, deep-link return after login, unauthorized application handling, themes, and mobile layout. This check uses the existing checkout demo metadata and does not create application records.
+
+### Faster workspace navigation
+
+The console home shows up to six recent application workspaces. Successful visits are stored in this browser under the signed-in user ID. Entries are revalidated against current organization, project, and application access before display; inaccessible entries are removed. Temporary request failures hide entries without discarding their stored history. Recent workspaces also appear in the application switcher. Removing a recent entry affects only the user’s browser history.
+
+Organization and project titles in the console, and application titles on Overview, support inline renaming for administrators. Click the title to edit, press Enter or Save to submit, and Escape or Cancel to discard. Existing revision checks and CSRF protection apply. Title editing has no autosave. Motion honors the operating system’s reduced-motion setting.
+
+`node tools/smoke-recent-workspaces.mjs` (from the repository root, with the same local OIDC and Playwright environment as the navigation smoke) verifies recents, title editing cancellation, themes, mobile layout, and reduced motion without changing application records.

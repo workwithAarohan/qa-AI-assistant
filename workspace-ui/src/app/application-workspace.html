@@ -1,21 +1,264 @@
-<a class="skip-link" href="#application-content">Skip to content</a><div class="workspace-shell application-shell">
-<aside class="sidebar"><a class="back-link" [routerLink]="ready()?consoleLink():['/console']">← Back to organization</a><div class="application-identity"><span class="application-mark">{{application()?.name?.slice(0,1) || 'A'}}</span><strong>{{application()?.name || 'Application workspace'}}</strong><small>{{project()?.name || 'Your QA workspace'}}</small><span class="identity-tag">APPLICATION WORKSPACE</span></div>
-<nav aria-label="Application navigation">@for(item of navigation;track item.id){<a [routerLink]="routeLink(item.id)" [class.active]="section()===item.id" [attr.aria-current]="section()===item.id?'page':null"><span aria-hidden="true">{{item.icon}}</span>{{item.label}}</a>}</nav>
-@if(ready() && catalog.applications().length>1){<details class="application-switcher"><summary>Switch application</summary><ul>@for(app of catalog.applications();track app.id){<li><a [routerLink]="routeLink('overview',app.id)" [attr.aria-current]="app.id===catalog.applicationId()?'page':null">{{app.name}}</a></li>}</ul></details>}
-<div class="sidebar-note"><strong>Focused on {{application()?.name || 'your application'}}</strong><p>Tests, decisions, and execution evidence stay in this application’s context.</p>@if(canConfigure()){<a [routerLink]="consoleLink()" [queryParams]="{section:'configuration',application:catalog.applicationId()}">Manage in organization console ↗</a>}</div><app-workspace-appearance /></aside>
-<div class="main-column"><header class="topbar"><div class="breadcrumb">{{organization()?.name}}<span>/</span>{{project()?.name}}<span>/</span><strong>{{application()?.name || 'Application'}}</strong></div>@if(catalog.session()){<button type="button" class="quiet" (click)="logout()">Sign out</button>}</header>
-<main id="application-content"><div class="page-heading"><div><p class="eyebrow">{{application()?.name || 'APPLICATION WORKSPACE'}}</p><h1>{{title()}}</h1><p class="intro">{{section()==='overview'?'Your application’s quality work, in one focused place.':section()==='tests'?'Design and prepare reviewed tests for this application.':section()==='reviews'?'Review submitted definitions and preserve expected behavior.':'Track this application’s runs and inspect their evidence.'}}</p></div><span class="workspace-badge">APPLICATION WORKSPACE</span></div>
-@if(catalog.signInRequired()){<section class="welcome"><h2>Sign in to open this workspace</h2><p>Your application context will be restored after sign-in.</p><a class="primary" href="/login" (click)="rememberReturn()">Sign in</a></section>}
-@else if(catalog.error()){<p role="alert" class="notice error">{{catalog.error()}}</p><button type="button" (click)="reload()">Reload workspace</button>}
-@else if(unavailable()){<section class="empty-state"><h2>Application unavailable</h2><p>This application does not exist or your account no longer has access.</p><a routerLink="/console">Back to your organizations</a></section>}
-@else if(!ready()){<p class="loading" role="status">Opening application workspace…</p>}
-@else if(section()==='tests' || section()==='reviews'){<app-test-library [organization]="catalog.organizationId()" [project]="catalog.projectId()" [application]="catalog.applicationId()" [session]="catalog.session()!" [initialView]="section()==='reviews'?'reviews':'published'" [focusedReviews]="section()==='reviews'" />}
-@else if(section()==='runs'){<app-execution-runs [organization]="catalog.organizationId()" [project]="catalog.projectId()" [application]="catalog.applicationId()" [session]="catalog.session()!" />}
-@else{
-@if(overviewError()){<p role="alert" class="notice error">{{overviewError()}}</p>}
-@if(overviewBusy()){<p role="status" class="loading">Loading application summary…</p>}
-@else{<div class="overview-metrics"><a [routerLink]="routeLink('tests')"><span>Published tests</span><strong>{{publishedCount()}}</strong><small>Reviewed requirements</small></a><a [routerLink]="routeLink('tests')"><span>Prepared plans</span><strong>{{preparedCount()}}</strong><small>Ready for execution requests</small></a><a [routerLink]="routeLink('reviews')"><span>Awaiting review</span><strong>{{pendingCount()}}</strong><small>Visible to your account</small></a><a [routerLink]="routeLink('runs')"><span>Recent executions</span><strong>{{recentRuns().length}}</strong><small>Latest 100 application runs</small></a></div>
-<section class="work-panel"><div class="section-heading"><div><h2>Recent execution evidence</h2><p class="muted">Every result belongs to an exact plan and environment version.</p></div><a [routerLink]="routeLink('runs')">View executions →</a></div>@for(run of recentRuns().slice(0,5);track run.id){<div class="run-row"><span class="status" [class.passed]="run.status==='PASSED'" [class.failed]="['FAILED','ERROR','LOST'].includes(run.status)">{{run.status}}</span><div><strong>{{environmentName(run.environmentId)}}</strong><small>Run {{run.id.slice(0,8)}} · {{run.createdAt}}</small></div></div>}@empty{<div class="empty-state"><h3>Your first run starts with a reviewed test</h3><p>Open the Test Library to design, review, and prepare a test before requesting an execution.</p><a class="primary" [routerLink]="routeLink('tests')">Open Test Library →</a></div>}</section>
-<div class="quick-links"><a [routerLink]="routeLink('tests')"><strong>◫ Test Library</strong><span>Browse tests and prepare automation →</span></a><a [routerLink]="routeLink('reviews')"><strong>◇ Review queue</strong><span>Inspect requirements and record decisions →</span></a></div>}
-}
-</main><footer>AEGIS · {{application()?.name || 'Application workspace'}}</footer></div></div>
+<a class="skip-link" href="#application-content">Skip to content</a>
+<div class="workspace-shell application-shell">
+  <aside class="sidebar">
+    <a class="back-link" [routerLink]="ready() ? consoleLink() : ['/console']"
+      >← Back to organization</a
+    >
+    <div class="application-identity">
+      <span class="application-mark">{{
+        application()?.name?.slice(0, 1) || "A"
+      }}</span><strong>{{
+        application()?.name || "Application workspace"
+      }}</strong
+      ><small>{{ project()?.name || "Your QA workspace" }}</small
+      ><span class="identity-tag">APPLICATION WORKSPACE</span>
+    </div>
+    <nav aria-label="Application navigation">
+      @for (item of navigation; track item.id) {
+        <a
+          [routerLink]="routeLink(item.id)"
+          [class.active]="section() === item.id"
+          [attr.aria-current]="section() === item.id ? 'page' : null"
+          ><span aria-hidden="true">{{ item.icon }}</span
+          >{{ item.label }}</a
+        >
+      }
+    </nav>
+    @if (ready() && catalog.applications().length > 1) {
+      <details class="application-switcher">
+        <summary>Switch application</summary>
+        <ul>
+          @for (app of catalog.applications(); track app.id) {
+            <li>
+              <a
+                [routerLink]="routeLink('overview', app.id)"
+                [attr.aria-current]="
+                  app.id === catalog.applicationId() ? 'page' : null
+                "
+                >{{ app.name }}</a
+              >
+            </li>
+          }
+        </ul>
+      </details>
+    }
+    @if (ready() && recents.items().length > 1) {
+      <details class="application-switcher">
+        <summary>Recent workspaces</summary>
+        <ul>
+          @for (item of recents.items(); track item.applicationId) {
+            <li>
+              <a [routerLink]="recents.link(item)"
+                >{{ item.applicationName
+                }}<small
+                  >{{ item.organizationName }} / {{ item.projectName }}</small
+                ></a
+              >
+            </li>
+          }
+        </ul>
+      </details>
+    }
+    <div class="sidebar-note">
+      <strong
+        >Focused on {{ application()?.name || "your application" }}</strong
+      >
+      <p>
+        Tests, decisions, and execution evidence stay in this application’s
+        context.
+      </p>
+      @if (canConfigure()) {
+        <a
+          [routerLink]="consoleLink()"
+          [queryParams]="{
+            section: 'configuration',
+            application: catalog.applicationId(),
+          }"
+          >Manage in organization console ↗</a
+        >
+      }
+    </div>
+    <app-workspace-appearance />
+  </aside>
+  <div class="main-column">
+    <header class="topbar">
+      <div class="breadcrumb">
+        {{ organization()?.name }}<span>/</span>{{ project()?.name
+        }}<span>/</span
+        ><strong>{{ application()?.name || "Application" }}</strong>
+      </div>
+      @if (catalog.session()) {
+        <button type="button" class="quiet" (click)="logout()">Sign out</button>
+      }
+    </header>
+    <main id="application-content">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">
+            {{ application()?.name || "APPLICATION WORKSPACE" }}
+          </p>
+          @if (ready() && section() === "overview") {
+            <app-rename-resource
+              [inline]="true"
+              [canRename]="canConfigure()"
+              [resource]="application()!"
+              [endpoint]="
+                '/api/organizations/' +
+                catalog.organizationId() +
+                '/projects/' +
+                catalog.projectId() +
+                '/applications/' +
+                catalog.applicationId()
+              "
+              [permissionEndpoint]="
+                '/api/organizations/' +
+                catalog.organizationId() +
+                '/projects/' +
+                catalog.projectId()
+              "
+              kind="Application"
+              [session]="catalog.session()!"
+              (renamed)="applicationRenamed($event)"
+              (reload)="reload()"
+            />
+          } @else {
+            <h1>{{ title() }}</h1>
+          }
+          <p class="intro">
+            {{
+              section() === "overview"
+                ? "Your application’s quality work, in one
+            focused place."
+                : section() === "tests"
+                  ? "Design and prepare reviewed
+            tests for this application."
+                  : section() === "reviews"
+                    ? "Review submitted
+            definitions and preserve expected behavior."
+                    : "Track this
+            application’s runs and inspect their evidence."
+            }}
+          </p>
+        </div>
+        <span class="workspace-badge">APPLICATION WORKSPACE</span>
+      </div>
+      @if (catalog.signInRequired()) {
+        <section class="welcome">
+          <h2>Sign in to open this workspace</h2>
+          <p>Your application context will be restored after sign-in.</p>
+          <a class="primary" href="/login" (click)="rememberReturn()"
+            >Sign in</a
+          >
+        </section>
+      } @else if (catalog.error()) {
+        <p role="alert" class="notice error">{{ catalog.error() }}</p>
+        <button type="button" (click)="reload()">Reload workspace</button>
+      } @else if (unavailable()) {
+        <section class="empty-state">
+          <h2>Application unavailable</h2>
+          <p>
+            This application does not exist or your account no longer has
+            access.
+          </p>
+          <a routerLink="/console">Back to your organizations</a>
+        </section>
+      } @else if (!ready()) {
+        <p class="loading" role="status">Opening application workspace…</p>
+      } @else if (section() === "tests" || section() === "reviews") {
+        <app-test-library
+          [organization]="catalog.organizationId()"
+          [project]="catalog.projectId()"
+          [application]="catalog.applicationId()"
+          [session]="catalog.session()!"
+          [initialView]="section() === 'reviews' ? 'reviews' : 'published'"
+          [focusedReviews]="section() === 'reviews'"
+        />
+      } @else if (section() === "runs") {
+        <app-execution-runs
+          [organization]="catalog.organizationId()"
+          [project]="catalog.projectId()"
+          [application]="catalog.applicationId()"
+          [session]="catalog.session()!"
+        />
+      } @else {
+        @if (overviewError()) {
+          <p role="alert" class="notice error">{{ overviewError() }}</p>
+        }
+        @if (overviewBusy()) {
+          <p role="status" class="loading">Loading application summary…</p>
+        } @else {
+          <div class="overview-metrics">
+            <a [routerLink]="routeLink('tests')"
+              ><span>Published tests</span
+              ><strong>{{ publishedCount() }}</strong
+              ><small>Reviewed requirements</small></a
+            ><a [routerLink]="routeLink('tests')"
+              ><span>Prepared plans</span><strong>{{ preparedCount() }}</strong
+              ><small>Ready for execution requests</small></a
+            ><a [routerLink]="routeLink('reviews')"
+              ><span>Awaiting review</span><strong>{{ pendingCount() }}</strong
+              ><small>Visible to your account</small></a
+            ><a [routerLink]="routeLink('runs')"
+              ><span>Recent executions</span
+              ><strong>{{ recentRuns().length }}</strong
+              ><small>Latest 100 application runs</small></a
+            >
+          </div>
+          <section class="work-panel">
+            <div class="section-heading">
+              <div>
+                <h2>Recent execution evidence</h2>
+                <p class="muted">
+                  Every result belongs to an exact plan and environment version.
+                </p>
+              </div>
+              <a [routerLink]="routeLink('runs')">View executions →</a>
+            </div>
+            @for (run of recentRuns().slice(0, 5); track run.id) {
+              <div class="run-row">
+                <span
+                  class="status"
+                  [class.passed]="run.status === 'PASSED'"
+                  [class.failed]="
+                    ['FAILED', 'ERROR', 'LOST'].includes(run.status)
+                  "
+                  >{{ run.status }}</span
+                >
+                <div>
+                  <strong>{{
+                    environmentName(run.environmentId)
+                  }}</strong><small
+                    >Run {{ run.id.slice(0, 8) }} · {{ run.createdAt }}</small
+                  >
+                </div>
+              </div>
+            } @empty {
+              <div class="empty-state">
+                <h3>Your first run starts with a reviewed test</h3>
+                <p>
+                  Open the Test Library to design, review, and prepare a test
+                  before requesting an execution.
+                </p>
+                <a class="primary" [routerLink]="routeLink('tests')"
+                  >Open Test Library →</a
+                >
+              </div>
+            }
+          </section>
+          <div class="quick-links">
+            <a [routerLink]="routeLink('tests')"
+              ><strong>◫ Test Library</strong
+              ><span>Browse tests and prepare automation →</span></a
+            ><a [routerLink]="routeLink('reviews')"
+              ><strong>◇ Review queue</strong
+              ><span>Inspect requirements and record decisions →</span></a
+            >
+          </div>
+        }
+      }
+    </main>
+    <footer>
+      AEGIS · {{ application()?.name || "Application workspace" }}
+    </footer>
+  </div>
+</div>
