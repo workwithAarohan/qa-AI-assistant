@@ -1,4 +1,5 @@
 <section aria-labelledby="test-library-title" class="library-workspace">
+  @if(!focusedReviews()){
   <div class="library-overview">
     <div>
       <p class="eyebrow">APPLICATION LIBRARY</p>
@@ -28,6 +29,7 @@
       ><small>Submitted definitions</small>
     </div>
   </div>
+  }
   @if (error()) {
     <p role="alert" class="alert">{{ error() }}</p>
   }
@@ -35,6 +37,7 @@
     <p role="status" class="success">{{ notice() }}</p>
   }
   @if (!editor()) {
+    @if(!focusedReviews()){
     <nav class="library-tabs" aria-label="Library views">
       @for (tab of tabs; track tab.id) {
         @if (tab.id !== 'import' || capabilities().canAuthor) {
@@ -48,6 +51,7 @@
         }
       }
     </nav>
+    }
     @if (view() === 'published') {
       <div class="filter-bar">
         <label class="search"
@@ -488,7 +492,7 @@
             ← Back to library
           </button>
         </div>
-        <form
+        <form (input)="editorDirty.set(true)" (change)="editorDirty.set(true)"
           (submit)="
             save(
               $event,
@@ -501,17 +505,7 @@
               priority.value
             )
           "
-        >
-          <label for="case-feature">Feature name</label
-          ><input
-            id="case-feature"
-            #feature
-            required
-            maxlength="120"
-            [value]="current.definition.featureName"
-            [disabled]="busy()"
-          />
-          <label for="case-title">Test title</label
+        ><label for="case-title">Test title</label
           ><input
             id="case-title"
             #title
@@ -529,19 +523,28 @@
             [value]="current.definition.objective"
             [disabled]="busy()"
           ></textarea>
-          <label for="case-preconditions">Preconditions, one per line</label
-          ><textarea
-            id="case-preconditions"
-            #preconditions
-            [value]="current.definition.preconditions.join('\n')"
-            [disabled]="busy()"
-          ></textarea>
           <label for="case-expected">Expected results, one per line</label
           ><textarea
             id="case-expected"
             #expected
             required
             [value]="current.definition.expectedResults.join('\n')"
+            [disabled]="busy()"
+          ></textarea>
+          <details class="editor-advanced"><summary>Setup & organization</summary><label for="case-feature">Feature name</label
+          ><input
+            id="case-feature"
+            #feature
+            required
+            maxlength="120"
+            [value]="current.definition.featureName"
+            [disabled]="busy()"
+          />
+          <label for="case-preconditions">Preconditions, one per line</label
+          ><textarea
+            id="case-preconditions"
+            #preconditions
+            [value]="current.definition.preconditions.join('\n')"
             [disabled]="busy()"
           ></textarea>
           <label for="case-dependencies">Required tests</label
@@ -563,7 +566,7 @@
               </option>
             }
           </select>
-          @if (current.definition.sourceReference) {
+          </details>@if (current.definition.sourceReference) {
             <p>Source provenance: {{ current.definition.sourceReference }}</p>
           }
           <button type="submit" [disabled]="busy() || conflict() || !capabilities().canAuthor">

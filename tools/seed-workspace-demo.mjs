@@ -8,7 +8,7 @@ const base='http://localhost:4200';
 const org='00000000-0000-0000-0000-000000000011',project='00000000-0000-0000-0000-000000000021',app='00000000-0000-0000-0000-000000000041';
 const root=`/api/organizations/${org}/projects/${project}/applications/${app}/library`;
 const browser=await chromium.launch({headless:true,...(process.env.AEGIS_CHROMIUM_PATH?{executablePath:process.env.AEGIS_CHROMIUM_PATH}:{})});
-async function login(name){const context=await browser.newContext();const page=await context.newPage();await page.goto(base+'/oauth2/authorization/aegis');await page.locator('#username').fill(name);await page.locator('#password').fill(password);await page.locator('#kc-login').click();await page.getByRole('heading',{name:'Applications and environments',exact:true}).waitFor();return page;}
+async function login(name){const context=await browser.newContext();const page=await context.newPage();await page.goto(base+'/oauth2/authorization/aegis');await page.locator('#username').fill(name);await page.locator('#password').fill(password);await page.locator('#kc-login').click();await page.getByRole('button',{name:'Sign out',exact:true}).waitFor();return page;}
 async function get(page,path){const r=await page.request.get(base+path);assert.equal(r.ok(),true,`GET ${path}: ${r.status()}`);return r.json();}
 async function post(page,path,data){const session=await get(page,'/api/session');const r=await page.request.post(base+path,{data,headers:{[session.csrfHeaderName]:session.csrfToken}});assert.equal(r.ok(),true,`POST ${path}: ${r.status()} ${await r.text()}`);return r.json();}
 const samples=[

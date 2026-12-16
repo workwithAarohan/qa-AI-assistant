@@ -1,6 +1,6 @@
 import { MembershipManagement } from './membership-management';
 import { AccessManagement } from './access-management';
-import { Component, input, output, signal, inject, OnInit } from '@angular/core';
+import { Component, input, output, signal, inject, OnInit, OnChanges, SimpleChanges } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { Session, NamedResource } from './catalog-api';
@@ -11,10 +11,10 @@ interface AuditEvent { id: string; action: string; actorId: string; occurredAt: 
   imports: [AccessManagement, MembershipManagement],
   template: `
     <section aria-labelledby="admin-title">
-      <p class="eyebrow">Organization settings</p><h2 id="admin-title">Manage your organization</h2><p>Manage people, organize teams, and control project access.</p>
+      <p class="eyebrow" [hidden]="embedded()">Organization settings</p><h2 id="admin-title" [class.sr-only]="embedded()">Manage your organization</h2><p>Manage people, organize teams, and control project access.</p>
       @if (error()) { <p role="alert">{{error()}}</p> }
       @if (allowed()) {
-        <nav class="settings-nav" aria-label="Organization settings">@for(item of sections;track item.id){<button type="button" [attr.aria-current]="activeSection()===item.id?'page':null" (click)="activeSection.set(item.id)">{{item.label}}</button>}</nav>
+        @if(!embedded()){<nav class="settings-nav" aria-label="Organization settings">@for(item of sections;track item.id){<button type="button" [attr.aria-current]="activeSection()===item.id?'page':null" (click)="activeSection.set(item.id)">{{item.label}}</button>}</nav>}
         @if(activeSection()==='projects'){
         <h3>Projects</h3><p>Create a dedicated space for related applications and testing work.</p>
         <details class="create-panel" #projectCreate><summary>＋ New project</summary>
@@ -38,7 +38,9 @@ interface AuditEvent { id: string; action: string; actorId: string; occurredAt: 
     </section>`,
   styleUrl:'./settings-surface.css',
 })
-export class Administration implements OnInit {
+export class Administration implements OnInit, OnChanges {
+  readonly initialSection=input('people');readonly embedded=input(false);
+  ngOnChanges(changes:SimpleChanges){if(changes['initialSection'])this.activeSection.set(this.initialSection());}
   readonly activeSection=signal('people');
   readonly sections=[{id:'people',label:'People'},{id:'teams',label:'Teams & access'},{id:'projects',label:'Projects'},{id:'activity',label:'Activity'}];
   readonly organization = input.required<string>();

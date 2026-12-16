@@ -1,5 +1,5 @@
 import { TestPreparation } from './test-preparation';
-import { Component, DestroyRef, inject, input, signal, OnInit } from '@angular/core';
+import { Component, DestroyRef, inject, input, signal, OnInit, OnChanges, SimpleChanges, ViewChild } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -60,7 +60,12 @@ interface Editor {
   templateUrl: './test-library.html',
   styleUrl: './test-library.css',
 })
-export class TestLibrary implements OnInit {
+export class TestLibrary implements OnInit, OnChanges {
+  readonly editorDirty=signal(false);
+  @ViewChild(TestPreparation) preparationEditor?:TestPreparation;
+  hasUnsavedWork(){return (!!this.editor() && this.editorDirty()) || !!this.preparationEditor?.steps();}
+  readonly initialView=input('published');readonly focusedReviews=input(false);
+  ngOnChanges(changes:SimpleChanges){if(changes['initialView']){this.view.set(this.initialView());this.editor.set(null);this.selectedDraftId.set(null);}}
   readonly organization = input.required<string>();
   readonly project = input.required<string>();
   readonly application = input.required<string>();
@@ -221,12 +226,13 @@ export class TestLibrary implements OnInit {
     }
   }
   newDraft() {
+    this.editorDirty.set(false);
     this.editor.set({
       draft: null,
       targetCaseId: null,
       baseVersion: 0,
       definition: {
-        featureName: '',
+        featureName: 'General',
         title: '',
         objective: '',
         preconditions: [],
@@ -238,6 +244,7 @@ export class TestLibrary implements OnInit {
     });
   }
   amend(item: Published) {
+    this.editorDirty.set(false);
     this.editor.set({
       draft: null,
       targetCaseId: item.caseId,
@@ -246,6 +253,7 @@ export class TestLibrary implements OnInit {
     });
   }
   edit(draft: Draft) {
+    this.editorDirty.set(false);
     this.editor.set({
       draft,
       targetCaseId: draft.targetCaseId,

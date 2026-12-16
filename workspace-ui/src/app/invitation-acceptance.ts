@@ -2,7 +2,8 @@ import { Component, DestroyRef, inject, signal, OnInit } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-export const PENDING_INVITATION='aegis.pending-invitation';
+import {PENDING_INVITATION} from './invitation-token';
+export {PENDING_INVITATION} from './invitation-token';
 @Component({
   selector:'app-invitation-acceptance',
   template:`<main><h1>Join your organization</h1>

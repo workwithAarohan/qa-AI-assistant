@@ -1,0 +1,18 @@
+import {TestBed} from '@angular/core/testing';
+import {signal} from '@angular/core';
+import {provideRouter} from '@angular/router';
+import {RouterTestingHarness} from '@angular/router/testing';
+import {provideHttpClient} from '@angular/common/http';
+import {provideHttpClientTesting,HttpTestingController} from '@angular/common/http/testing';
+import {routes} from './app.routes';
+import {WorkspaceCatalog} from './workspace-catalog';
+function catalog(){return {session:signal({userId:'user',subject:'user',csrfHeaderName:'X-CSRF-TOKEN',csrfToken:'token'}),organizations:signal([{id:'org',name:'Acme'}]),projects:signal([{id:'project',name:'Payments'}]),applications:signal([{id:'app',name:'Checkout'}]),environments:signal([]),organizationId:signal(''),projectId:signal(''),applicationId:signal(''),error:signal(''),loading:signal(false),signInRequired:signal(false),initialize:async()=>{},selectOrganization:async function(id:string){this.organizationId.set(id);},selectProject:async function(id:string){this.projectId.set(id);},selectApplication:async function(id:string){this.applicationId.set(id);}};}
+describe('Console and application routing',()=>{
+ let state:ReturnType<typeof catalog>;let http:HttpTestingController;
+ beforeEach(()=>{state=catalog();TestBed.configureTestingModule({providers:[provideRouter(routes),provideHttpClient(),provideHttpClientTesting(),{provide:WorkspaceCatalog,useValue:state}]});http=TestBed.inject(HttpTestingController);});
+ afterEach(()=>http.verify());
+ async function settle(){await new Promise(resolve=>setTimeout(resolve,0));}
+ it('lists application entry points in the console without a test editor',async()=>{const harness=await RouterTestingHarness.create('/console/organizations/org/projects/project');await settle();http.expectOne('/api/organizations/org/administration').flush({canAdminister:false});await settle();http.expectOne('/api/organizations/org/projects/project/administration').flush({canAdminister:false});await settle();harness.detectChanges();const page=harness.routeNativeElement!;expect(page.querySelector('a[href="/workspace/org/project/app/overview"]')).not.toBeNull();expect(page.querySelector('app-test-library')).toBeNull();expect(page.querySelector('dialog[open]')).toBeNull();});
+ it('rejects an inaccessible application before rendering QA content',async()=>{const harness=await RouterTestingHarness.create('/workspace/org/project/forbidden/tests');await settle();harness.detectChanges();expect(harness.routeNativeElement!.textContent).toContain('Application unavailable');expect(harness.routeNativeElement!.querySelector('app-test-library')).toBeNull();expect(harness.routeNativeElement!.querySelector('app-project-configuration')).toBeNull();});
+ it('opens a dedicated review route without configuration or global scope selectors',async()=>{const harness=await RouterTestingHarness.create('/workspace/org/project/app/reviews');await settle();http.expectOne('/api/organizations/org/projects/project/administration').flush({canAdminister:false});await settle();harness.detectChanges();const base='/api/organizations/org/projects/project/applications/app/library';http.expectOne(base).flush([]);http.expectOne(base+'/drafts').flush([]);http.expectOne(base+'/reviews').flush([]);http.expectOne(base+'/capabilities').flush({canAuthor:false,canReview:true});await settle();harness.detectChanges();const page=harness.routeNativeElement!;expect(page.querySelector('[aria-label="Application navigation"]')).not.toBeNull();expect(page.textContent).toContain('Review queue');expect(page.querySelector('app-administration')).toBeNull();expect(page.querySelector('app-project-configuration')).toBeNull();expect(page.querySelector('select[aria-label="Organization"]')).toBeNull();});
+});

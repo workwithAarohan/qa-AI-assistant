@@ -21,7 +21,7 @@ interface Run {
 @Component({
   selector: 'app-execution-runs',
   template: ` <section aria-label="Execution runs">
-    <h4>Run this approved plan</h4>
+    <h4>{{planId()?'Run this approved plan':'Application execution history'}}</h4>
     <p>
       Each run records its exact plan and environment configuration. Results are reported by the
       environment’s runner.
@@ -32,6 +32,7 @@ interface Run {
     @if (notice()) {
       <p role="status">{{ notice() }}</p>
     }
+    @if(planId()){
     <form (submit)="request($event, target.value)">
       <label for="run-environment">Execution environment</label
       ><select id="run-environment" #target required [disabled]="busy()">
@@ -45,6 +46,7 @@ interface Run {
     </form>
     @if (!hasAccess()) {
       <p>An Executor project role and an environment execution grant are required.</p>
+    }
     }
     <button type="button" [disabled]="busy()" (click)="refresh()">Refresh runs</button>
     @for (run of runs(); track run.id) {
@@ -73,7 +75,7 @@ interface Run {
         }
       </article>
     } @empty {
-      <p>No runs for this plan in the latest 100 application executions.</p>
+      <p>No matching runs in the latest 100 application executions.</p>
     }
   </section>`,
   styles: `
@@ -146,7 +148,7 @@ export class ExecutionRuns implements OnInit {
   readonly organization = input.required<string>();
   readonly project = input.required<string>();
   readonly application = input.required<string>();
-  readonly planId = input.required<string>();
+  readonly planId = input<string|null>(null);
   readonly session = input.required<Session>();
   readonly runs = signal<Run[]>([]);
   readonly targets = signal<Target[]>([]);
@@ -194,7 +196,7 @@ export class ExecutionRuns implements OnInit {
         this.read(this.http.get<Run[]>(this.base() + '/runs')),
         this.read(this.http.get<Target[]>(this.base() + '/execution-environments')),
       ]);
-      this.runs.set(runs.filter((run) => run.planId === this.planId()));
+      this.runs.set(runs.filter((run) => !this.planId() || run.planId === this.planId()));
       this.targets.set(targets);
       if (this.runs().some((run) => ['QUEUED', 'RUNNING'].includes(run.status)))
         this.timer = setTimeout(() => {
@@ -208,7 +210,7 @@ export class ExecutionRuns implements OnInit {
   }
   async request(event: Event, environmentId: string) {
     event.preventDefault();
-    if (this.busy() || !this.targets().some((item) => item.id === environmentId && item.canExecute))
+    if (this.busy() || !this.planId() || !this.targets().some((item) => item.id === environmentId && item.canExecute))
       return;
     await this.mutate(
       this.http.post(

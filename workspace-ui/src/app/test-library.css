@@ -414,3 +414,4 @@ app-test-preparation {
     margin: 0 12px 12px;
   }
 }
+.editor-advanced{border:1px solid var(--border);border-radius:8px;padding:14px;margin:12px 0}.editor-advanced summary{font-size:12px;font-weight:600;color:var(--muted)}.editor-advanced[open]{display:flex;flex-direction:column;gap:9px}.editor-advanced label{display:block;margin-top:12px}.editor-advanced input,.editor-advanced textarea,.editor-advanced select{display:block;width:100%;margin:8px 0}

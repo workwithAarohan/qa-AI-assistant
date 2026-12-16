@@ -20,11 +20,15 @@ try {
     await page.getByLabel('Username').fill(username);
     await page.getByLabel('Password').fill(password);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('heading', { name: 'Applications and environments' }).waitFor();
-    await page.getByLabel('Organization', { exact: true }).selectOption({ label: organization });
-    await page.getByLabel('Project', { exact: true }).selectOption({ label: project });
-    await page.getByLabel('Application', { exact: true }).selectOption({ label: application });
-    await page.getByRole('heading', { name: environment, exact: true }).waitFor();
+    await page.getByRole('button', {name:'Sign out',exact:true}).waitFor();
+    async function resources(path){const response=await page.request.get(baseURL+path);assert.equal(response.ok(),true);return response.json();}
+    const org=(await resources('/api/organizations')).find(item=>item.name===organization);assert.ok(org);
+    const selectedProject=(await resources(`/api/organizations/${org.id}/projects`)).find(item=>item.name===project);assert.ok(selectedProject);
+    const selectedApplication=(await resources(`/api/organizations/${org.id}/projects/${selectedProject.id}/applications`)).find(item=>item.name===application);assert.ok(selectedApplication);
+    await page.goto(`${baseURL}/workspace/${org.id}/${selectedProject.id}/${selectedApplication.id}/tests`);
+    await page.getByRole('navigation',{name:'Application navigation'}).waitFor();
+    const targets=await resources(`/api/organizations/${org.id}/projects/${selectedProject.id}/applications/${selectedApplication.id}/environments`);
+    assert.ok(targets.some(item=>item.name===environment));
     assert.equal(await page.locator('body').innerText().then(text => text.includes('Restricted App')), false);
     if (username === 'bob') {
       const response = await page.request.get(`${baseURL}/api/organizations/00000000-0000-0000-0000-000000000011/projects`);

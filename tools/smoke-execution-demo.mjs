@@ -6,8 +6,8 @@ const base='http://localhost:4200';
 const browser=await chromium.launch({headless:true,...(process.env.AEGIS_CHROMIUM_PATH?{executablePath:process.env.AEGIS_CHROMIUM_PATH}:{})});
 try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(45000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
- await page.goto(base+'/oauth2/authorization/aegis');await page.locator('#username').fill('bob');await page.locator('#password').fill(process.env.AEGIS_DEV_SSO_PASSWORD);await page.locator('#kc-login').click();await page.locator('h1').filter({hasText:'Test Library'}).waitFor();
- await page.getByLabel('Organization',{exact:true}).selectOption({label:'Acme'});await page.getByLabel('Project',{exact:true}).selectOption({label:'Payments'});await page.getByLabel('Application',{exact:true}).selectOption({label:demo.applicationName});
+ await page.goto(base+'/oauth2/authorization/aegis');await page.locator('#username').fill('bob');await page.locator('#password').fill(process.env.AEGIS_DEV_SSO_PASSWORD);await page.locator('#kc-login').click();await page.getByRole('button',{name:'Sign out',exact:true}).waitFor();
+ await page.goto(base+`/workspace/00000000-0000-0000-0000-000000000011/00000000-0000-0000-0000-000000000021/${demo.applicationId}/tests`);
  await page.getByRole('button',{name:'Sandbox card payment displays confirmation',exact:true}).click();await page.getByRole('button',{name:'Preparation & plans',exact:true}).click();await page.getByRole('button',{name:'Run & history',exact:true}).click();
  const panel=page.getByRole('region',{name:'Execution runs'});
  await panel.getByLabel('Execution environment',{exact:true}).selectOption({label:'Healthy checkout'});await panel.getByRole('button',{name:'Queue run',exact:true}).click();await panel.locator('article strong').filter({hasText:/^PASSED$/}).first().waitFor();

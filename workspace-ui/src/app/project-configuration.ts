@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, input, output, signal, OnInit } from '@angular/core';
+import { Component, DestroyRef, inject, input, output, signal, OnInit, OnChanges, SimpleChanges } from '@angular/core';
 import { HttpClient,HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom,Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -12,7 +12,9 @@ interface Grant {id:string;user_id:string|null;team_id:string|null;permission:st
   templateUrl:'./project-configuration.html',
   styleUrl:'./settings-surface.css',
 })
-export class ProjectConfiguration implements OnInit {
+export class ProjectConfiguration implements OnInit, OnChanges {
+  readonly initialApplication=input('');
+  ngOnChanges(changes:SimpleChanges){if(changes['initialApplication'] && this.allowed() && !this.busy() && this.applications().some(item=>item.id===this.initialApplication()))void this.selectApplication(this.initialApplication());}
   readonly organization=input.required<string>();readonly project=input.required<string>();readonly session=input.required<Session>();readonly changed=output<void>();
   readonly view=signal<'applications'|'runners'>('applications');readonly environmentEditor=signal(false);
   newEnvironment(){if(this.busy())return;void this.selectEnvironment('');this.environmentEditor.set(true);}
@@ -39,6 +41,7 @@ export class ProjectConfiguration implements OnInit {
       this.allowed.set(capability.canAdminister);
       if(capability.canAdminister){const [apps,pools,subjects]=await Promise.all([this.read(this.http.get<NamedResource[]>(this.base()+'/applications')),this.read(this.http.get<Pool[]>(this.base()+'/runner-pools')),this.read(this.http.get<{members:NamedResource[];teams:NamedResource[]}>(this.base()+'/environment-subjects'))]);this.applications.set(apps);this.pools.set(pools);this.subjects.set(subjects);}
     }catch(error){this.fail(error);}finally{this.busy.set(false);}
+    if(this.initialApplication() && this.applications().some(item=>item.id===this.initialApplication()))await this.selectApplication(this.initialApplication());
   }
   async selectApplication(id:string){
     if(this.busy())return;this.environmentEditor.set(false);this.applicationId.set(id);this.environmentId.set('');this.settings.set(null);this.grants.set([]);this.environments.set([]);this.error.set('');this.conflict.set(false);

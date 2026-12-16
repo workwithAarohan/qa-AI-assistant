@@ -33,7 +33,7 @@ async function login(username) {
   await page.locator("#username").fill(username);
   await page.locator("#password").fill(process.env.AEGIS_DEV_SSO_PASSWORD);
   await page.locator("#kc-login").click();
-  await page.locator("h1").filter({ hasText: "Test Library" }).waitFor();
+  await page.getByRole('button',{name:'Sign out',exact:true}).waitFor();
   return page;
 }
 async function get(page, path) {
