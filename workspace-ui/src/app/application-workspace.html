@@ -6,7 +6,7 @@
     >
     <div class="application-identity">
       <span class="application-mark">{{
-        application()?.name?.slice(0, 1) || "A"
+        applicationInitial()
       }}</span><strong>{{
         application()?.name || "Application workspace"
       }}</strong
@@ -126,7 +126,9 @@
           }
           <p class="intro">
             {{
-              section() === "overview"
+              section() === "design"
+                ? "Turn requirements into test proposals, then review and save private drafts."
+                : section() === "overview"
                 ? "Your application’s quality work, in one
             focused place."
                 : section() === "tests"
@@ -164,14 +166,22 @@
         </section>
       } @else if (!ready()) {
         <p class="loading" role="status">Opening application workspace…</p>
+      } @else if (section() === "design") {
+        <app-design-chat
+          [organization]="catalog.organizationId()"
+          [project]="catalog.projectId()"
+          [application]="catalog.applicationId()"
+          [session]="catalog.session()!"
+        />
       } @else if (section() === "tests" || section() === "reviews") {
         <app-test-library
           [organization]="catalog.organizationId()"
           [project]="catalog.projectId()"
           [application]="catalog.applicationId()"
           [session]="catalog.session()!"
-          [initialView]="section() === 'reviews' ? 'reviews' : 'published'"
+          [initialView]="section() === 'reviews' ? 'reviews' : draftView()"
           [focusedReviews]="section() === 'reviews'"
+          [initialDraft]="draftId()"
         />
       } @else if (section() === "runs") {
         <app-execution-runs
@@ -246,6 +256,10 @@
             }
           </section>
           <div class="quick-links">
+            <a [routerLink]="routeLink('design')"
+              ><strong>✦ Design with AI</strong
+              ><span>Describe a scenario and review proposed tests →</span></a
+            >
             <a [routerLink]="routeLink('tests')"
               ><strong>◫ Test Library</strong
               ><span>Browse tests and prepare automation →</span></a

@@ -1,10 +1,23 @@
-import { TestPreparation } from './test-preparation';
-import { Component, DestroyRef, inject, input, signal, OnInit, OnChanges, SimpleChanges, ViewChild } from '@angular/core';
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { firstValueFrom, Observable } from 'rxjs';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Session } from './catalog-api';
-import { prepareLegacyLibrary, ImportPreview } from '../../../shared/library-migration.js';
+import { TestPreparation } from "./test-preparation";
+import {
+  Component,
+  DestroyRef,
+  inject,
+  input,
+  signal,
+  OnInit,
+  OnChanges,
+  SimpleChanges,
+  ViewChild,
+} from "@angular/core";
+import { HttpClient, HttpErrorResponse } from "@angular/common/http";
+import { firstValueFrom, Observable } from "rxjs";
+import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
+import { Session } from "./catalog-api";
+import {
+  prepareLegacyLibrary,
+  ImportPreview,
+} from "../../../shared/library-migration.js";
 export interface Definition {
   featureName: string;
   title: string;
@@ -55,17 +68,30 @@ interface Editor {
   baseVersion: number;
 }
 @Component({
-  selector: 'app-test-library',
+  selector: "app-test-library",
   imports: [TestPreparation],
-  templateUrl: './test-library.html',
-  styleUrl: './test-library.css',
+  templateUrl: "./test-library.html",
+  styleUrl: "./test-library.css",
 })
 export class TestLibrary implements OnInit, OnChanges {
-  readonly editorDirty=signal(false);
-  @ViewChild(TestPreparation) preparationEditor?:TestPreparation;
-  hasUnsavedWork(){return (!!this.editor() && this.editorDirty()) || !!this.preparationEditor?.steps();}
-  readonly initialView=input('published');readonly focusedReviews=input(false);
-  ngOnChanges(changes:SimpleChanges){if(changes['initialView']){this.view.set(this.initialView());this.editor.set(null);this.selectedDraftId.set(null);}}
+  readonly editorDirty = signal(false);
+  @ViewChild(TestPreparation) preparationEditor?: TestPreparation;
+  hasUnsavedWork() {
+    return (
+      (!!this.editor() && this.editorDirty()) ||
+      !!this.preparationEditor?.steps()
+    );
+  }
+  readonly initialDraft = input("");
+  readonly initialView = input("published");
+  readonly focusedReviews = input(false);
+  ngOnChanges(changes: SimpleChanges) {
+    if (changes["initialView"]) {
+      this.view.set(this.initialView());
+      this.editor.set(null);
+      this.selectedDraftId.set(null);
+    }
+  }
   readonly organization = input.required<string>();
   readonly project = input.required<string>();
   readonly application = input.required<string>();
@@ -75,27 +101,31 @@ export class TestLibrary implements OnInit, OnChanges {
       const items = await this.read(this.http.get<Published[]>(this.base()));
       this.library.set(items);
     } catch {
-      this.error.set('Plan saved. Reload the library to refresh preparation status.');
+      this.error.set(
+        "Plan saved. Reload the library to refresh preparation status.",
+      );
     }
   }
-  readonly view = signal('published');
-  readonly query = signal('');
-  readonly readiness = signal('all');
-  readonly priorityFilter = signal('all');
+  readonly view = signal("published");
+  readonly query = signal("");
+  readonly readiness = signal("all");
+  readonly priorityFilter = signal("all");
   readonly selectedCaseId = signal<string | null>(null);
   readonly selectedDraftId = signal<string | null>(null);
   readonly tabs = [
-    { id: 'published', label: 'Published tests' },
-    { id: 'drafts', label: 'My drafts' },
-    { id: 'reviews', label: 'Reviews' },
-    { id: 'import', label: 'Import library' },
+    { id: "published", label: "Published tests" },
+    { id: "drafts", label: "My drafts" },
+    { id: "reviews", label: "Reviews" },
+    { id: "import", label: "Import library" },
   ];
   filteredLibrary() {
     const q = this.query().trim().toLowerCase();
     return this.library().filter(
       (item) =>
-        (this.readiness() === 'all' || item.stepReadiness === this.readiness()) &&
-        (this.priorityFilter() === 'all' || item.definition.priority === this.priorityFilter()) &&
+        (this.readiness() === "all" ||
+          item.stepReadiness === this.readiness()) &&
+        (this.priorityFilter() === "all" ||
+          item.definition.priority === this.priorityFilter()) &&
         `${item.definition.title} ${item.definition.featureName} ${item.definition.objective}`
           .toLowerCase()
           .includes(q),
@@ -110,16 +140,21 @@ export class TestLibrary implements OnInit, OnChanges {
     this.versions.set([]);
   }
   preparedCount() {
-    return this.library().filter((item) => item.stepReadiness === 'prepared').length;
+    return this.library().filter((item) => item.stepReadiness === "prepared")
+      .length;
   }
   pendingCount() {
-    return this.drafts().filter((item) => item.submitted && !item.publishedVersion).length;
+    return this.drafts().filter(
+      (item) => item.submitted && !item.publishedVersion,
+    ).length;
   }
   visibleDrafts() {
     return this.drafts().filter(
       (item) =>
         !item.publishedVersion &&
-        (this.view() === 'reviews' ? item.submitted : item.authorId === this.session().userId),
+        (this.view() === "reviews"
+          ? item.submitted
+          : item.authorId === this.session().userId),
     );
   }
   readonly preparingCaseId = signal<string | null>(null);
@@ -129,13 +164,13 @@ export class TestLibrary implements OnInit, OnChanges {
   readonly versions = signal<Published[]>([]);
   readonly capabilities = signal({ canAuthor: false, canReview: false });
   readonly editor = signal<Editor | null>(null);
-  readonly error = signal('');
-  readonly notice = signal('');
+  readonly error = signal("");
+  readonly notice = signal("");
   readonly busy = signal(false);
   readonly conflict = signal(false);
   readonly importPreview = signal<ImportPreview | null>(null);
   readonly selectedImports = signal(new Set<number>());
-  readonly priorities = ['low', 'medium', 'high', 'critical'];
+  readonly priorities = ["low", "medium", "high", "critical"];
   private file: File | null = null;
   private readonly http = inject(HttpClient);
   private readonly destroy = inject(DestroyRef);
@@ -150,7 +185,9 @@ export class TestLibrary implements OnInit, OnChanges {
     return { [session.csrfHeaderName]: session.csrfToken };
   }
   dependencyName(id: string) {
-    return this.library().find((item) => item.caseId === id)?.definition.title || id;
+    return (
+      this.library().find((item) => item.caseId === id)?.definition.title || id
+    );
   }
   ngOnInit() {
     void this.refresh();
@@ -158,10 +195,12 @@ export class TestLibrary implements OnInit, OnChanges {
   private async load() {
     const [library, drafts, reviews, capabilities] = await Promise.all([
       this.read(this.http.get<Published[]>(this.base())),
-      this.read(this.http.get<Draft[]>(this.base() + '/drafts')),
-      this.read(this.http.get<Review[]>(this.base() + '/reviews')),
+      this.read(this.http.get<Draft[]>(this.base() + "/drafts")),
+      this.read(this.http.get<Review[]>(this.base() + "/reviews")),
       this.read(
-        this.http.get<{ canAuthor: boolean; canReview: boolean }>(this.base() + '/capabilities'),
+        this.http.get<{ canAuthor: boolean; canReview: boolean }>(
+          this.base() + "/capabilities",
+        ),
       ),
     ]);
     this.library.set(library);
@@ -172,12 +211,22 @@ export class TestLibrary implements OnInit, OnChanges {
   async refresh() {
     if (this.busy()) return;
     this.busy.set(true);
-    this.error.set('');
+    this.error.set("");
     try {
       await this.load();
       this.editor.set(null);
       this.versions.set([]);
       this.conflict.set(false);
+      const selected = this.drafts().find(
+        (item) =>
+          item.id === this.initialDraft() &&
+          item.authorId === this.session().userId,
+      );
+      if (selected) {
+        this.view.set("drafts");
+        this.selectedDraftId.set(selected.id);
+        this.edit(selected);
+      }
     } catch (error) {
       this.fail(error);
     } finally {
@@ -188,8 +237,13 @@ export class TestLibrary implements OnInit, OnChanges {
     if (this.destroy.destroyed) return;
     if (error instanceof HttpErrorResponse && error.status === 409) {
       this.conflict.set(true);
-      this.error.set('Definition or review changed. Reload the library before retrying.');
-    } else if (error instanceof HttpErrorResponse && [401, 403, 404].includes(error.status)) {
+      this.error.set(
+        "Definition or review changed. Reload the library before retrying.",
+      );
+    } else if (
+      error instanceof HttpErrorResponse &&
+      [401, 403, 404].includes(error.status)
+    ) {
       this.library.set([]);
       this.drafts.set([]);
       this.reviews.set([]);
@@ -197,27 +251,29 @@ export class TestLibrary implements OnInit, OnChanges {
       this.editor.set(null);
       this.capabilities.set({ canAuthor: false, canReview: false });
       this.importPreview.set(null);
-      this.error.set('Your access changed or this resource is unavailable. Reload the workspace.');
+      this.error.set(
+        "Your access changed or this resource is unavailable. Reload the workspace.",
+      );
     } else
       this.error.set(
-        'The operation could not be completed. Check required fields, dependency mappings and the current review state.',
+        "The operation could not be completed. Check required fields, dependency mappings and the current review state.",
       );
   }
   private async mutate<T>(request: Observable<T>, after?: (result: T) => void) {
     if (this.busy() || this.conflict()) return;
     this.busy.set(true);
-    this.error.set('');
-    this.notice.set('');
+    this.error.set("");
+    this.notice.set("");
     try {
       const result = await this.read(request);
       if (this.destroy.destroyed) return;
       after?.(result);
-      this.notice.set('Change saved and audited.');
+      this.notice.set("Change saved and audited.");
       try {
         await this.load();
       } catch (error) {
         this.fail(error);
-        this.notice.set('Change saved; library refresh failed.');
+        this.notice.set("Change saved; library refresh failed.");
       }
     } catch (error) {
       this.fail(error);
@@ -232,13 +288,13 @@ export class TestLibrary implements OnInit, OnChanges {
       targetCaseId: null,
       baseVersion: 0,
       definition: {
-        featureName: 'General',
-        title: '',
-        objective: '',
+        featureName: "General",
+        title: "",
+        objective: "",
         preconditions: [],
         expectedResults: [],
         dependencies: [],
-        priority: 'medium',
+        priority: "medium",
         sourceReference: null,
       },
     });
@@ -276,7 +332,7 @@ export class TestLibrary implements OnInit, OnChanges {
     if (!current || !this.capabilities().canAuthor) return;
     const lines = (value: string) =>
       value
-        .split('\n')
+        .split("\n")
         .map((item) => item.trim())
         .filter(Boolean);
     const definition = {
@@ -285,7 +341,9 @@ export class TestLibrary implements OnInit, OnChanges {
       objective,
       preconditions: lines(preconditions),
       expectedResults: lines(expectedResults),
-      dependencies: Array.from(dependencies.selectedOptions).map((option) => option.value),
+      dependencies: Array.from(dependencies.selectedOptions).map(
+        (option) => option.value,
+      ),
       priority,
       sourceReference: current.definition.sourceReference,
     };
@@ -296,16 +354,22 @@ export class TestLibrary implements OnInit, OnChanges {
       revision: current.draft?.revision,
     };
     const request = current.draft
-      ? this.http.put<Draft>(this.base() + '/drafts/' + current.draft.id, body, {
+      ? this.http.put<Draft>(
+          this.base() + "/drafts/" + current.draft.id,
+          body,
+          {
+            headers: this.headers(),
+          },
+        )
+      : this.http.post<Draft>(this.base() + "/drafts", body, {
           headers: this.headers(),
-        })
-      : this.http.post<Draft>(this.base() + '/drafts', body, { headers: this.headers() });
+        });
     return this.mutate(request, (result) => this.edit(result));
   }
   submit(draft: Draft) {
     return this.mutate(
       this.http.post<Draft>(
-        this.base() + '/drafts/' + draft.id + '/submit',
+        this.base() + "/drafts/" + draft.id + "/submit",
         { revision: draft.revision },
         { headers: this.headers() },
       ),
@@ -319,17 +383,22 @@ export class TestLibrary implements OnInit, OnChanges {
     return this.decide(draft, decision, note);
   }
   requestChanges(draft: Draft, note: string) {
-    return this.decide(draft, 'CHANGES_REQUESTED', note);
+    return this.decide(draft, "CHANGES_REQUESTED", note);
   }
   private decide(draft: Draft, decision: string, note: string) {
     if (!note.trim()) {
-      this.error.set('Add a review note.');
+      this.error.set("Add a review note.");
       return;
     }
     return this.mutate(
       this.http.post(
-        this.base() + '/drafts/' + draft.id + '/review',
-        { revision: draft.revision, definitionHash: draft.definitionHash, decision, note },
+        this.base() + "/drafts/" + draft.id + "/review",
+        {
+          revision: draft.revision,
+          definitionHash: draft.definitionHash,
+          decision,
+          note,
+        },
         { headers: this.headers() },
       ),
     );
@@ -342,7 +411,7 @@ export class TestLibrary implements OnInit, OnChanges {
     );
     return this.mutate(
       this.http.post<Draft>(
-        this.base() + '/drafts/' + draft.id + '/resolve-dependencies',
+        this.base() + "/drafts/" + draft.id + "/resolve-dependencies",
         { revision: draft.revision, mapping },
         { headers: this.headers() },
       ),
@@ -356,7 +425,11 @@ export class TestLibrary implements OnInit, OnChanges {
     this.busy.set(true);
     try {
       this.versions.set(
-        await this.read(this.http.get<Published[]>(this.base() + '/cases/' + id + '/versions')),
+        await this.read(
+          this.http.get<Published[]>(
+            this.base() + "/cases/" + id + "/versions",
+          ),
+        ),
       );
     } catch (error) {
       this.fail(error);
@@ -372,25 +445,34 @@ export class TestLibrary implements OnInit, OnChanges {
   async preview(sourceAppId: string) {
     if (this.busy()) return;
     if (!this.file || this.file.size > 5 * 1024 * 1024) {
-      this.error.set('Choose a legacy library JSON file up to 5 MiB.');
+      this.error.set("Choose a legacy library JSON file up to 5 MiB.");
       return;
     }
     this.busy.set(true);
-    this.error.set('');
+    this.error.set("");
     try {
       const bytes = await this.file.arrayBuffer();
-      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
-        .map((value) => value.toString(16).padStart(2, '0'))
-        .join('');
-      const result = prepareLegacyLibrary(JSON.parse(new TextDecoder().decode(bytes)), {
-        sourceAppId,
-        sourceDigest: digest,
-      });
+      const digest = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+      )
+        .map((value) => value.toString(16).padStart(2, "0"))
+        .join("");
+      const result = prepareLegacyLibrary(
+        JSON.parse(new TextDecoder().decode(bytes)),
+        {
+          sourceAppId,
+          sourceDigest: digest,
+        },
+      );
       if (this.destroy.destroyed) return;
       this.importPreview.set(result);
       this.selectedImports.set(new Set());
     } catch (error) {
-      this.error.set(error instanceof Error ? error.message : 'Preview could not be prepared.');
+      this.error.set(
+        error instanceof Error
+          ? error.message
+          : "Preview could not be prepared.",
+      );
     } finally {
       this.busy.set(false);
     }
@@ -410,18 +492,21 @@ export class TestLibrary implements OnInit, OnChanges {
       .map((index) => preview.cases[index])
       .filter((item) => item?.importable);
     if (!selected.length || selected.length > 100) {
-      this.error.set('Select 1 to 100 importable cases.');
+      this.error.set("Select 1 to 100 importable cases.");
       return;
     }
     this.busy.set(true);
-    this.error.set('');
+    this.error.set("");
     let prepared = 0;
     try {
       for (const item of selected) {
         await this.read(
           this.http.post<Draft>(
-            this.base() + '/drafts',
-            { definition: item.definition, unresolvedDependencies: item.unresolvedDependencies },
+            this.base() + "/drafts",
+            {
+              definition: item.definition,
+              unresolvedDependencies: item.unresolvedDependencies,
+            },
             { headers: this.headers() },
           ),
         );

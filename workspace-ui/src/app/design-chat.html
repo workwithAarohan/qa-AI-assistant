@@ -1,0 +1,299 @@
+<section class="design-studio" aria-label="Chat-assisted test design">
+  <header class="studio-toolbar">
+    <div>
+      <span class="private-badge">◈ Private to you</span
+      ><span class="mode-badge">{{
+        active()?.provider === "demo" ||
+        (!active() && capabilities().provider === "demo")
+          ? "DEMO · No model calls"
+          : "AI-assisted design"
+      }}</span>
+    </div>
+    <div class="session-actions">
+      <label class="sr-only" for="design-session">Conversation</label
+      ><select
+        id="design-session"
+        [ngModel]="active()?.id || ''"
+        (ngModelChange)="open($event)"
+        [disabled]="busy() || loading()"
+      >
+        <option value="" disabled>Select conversation</option>
+        @for (item of sessions(); track item.id) {
+          <option [value]="item.id">{{ item.title }}</option>
+        }</select
+      ><button
+        type="button"
+        (click)="newConversation()"
+        [disabled]="busy() || loading() || !capabilities().available"
+      >
+        ＋ New chat
+      </button>
+    </div>
+  </header>
+  @if (error()) {
+    <div class="alert" role="alert">
+      {{ error() }}
+      @if (conflict()) {
+        <button type="button" (click)="load()">Reload conversation</button>
+      }
+    </div>
+  }
+  @if (notice()) {
+    <p class="success" role="status">{{ notice() }}</p>
+  }
+  @if (loading()) {
+    <div class="loading" role="status">Opening your private design studio…</div>
+  } @else {
+    <div class="studio-columns">
+      <section class="conversation-panel" aria-label="Design conversation">
+        <div class="conversation-heading">
+          <span class="assistant-mark" aria-hidden="true">✦</span>
+          <div>
+            <h2>{{ active()?.title || "What should we test?" }}</h2>
+            <p>Describe behavior. Refine coverage. Review the proposal.</p>
+          </div>
+        </div>
+        <div
+          #messageList
+          class="messages"
+          aria-live="polite"
+          aria-relevant="additions"
+        >
+          @for (message of active()?.messages || []; track message.id) {
+            <article
+              class="message"
+              [class.from-user]="message.role === 'user'"
+            >
+              <span class="message-author">{{
+                message.role === "user"
+                  ? "You"
+                  : message.provider === "demo"
+                    ? "AEGIS · demo response"
+                    : "AEGIS assistant"
+              }}</span>
+              <p>{{ message.content }}</p>
+            </article>
+          } @empty {
+            <div class="conversation-empty">
+              <h3>Start with an outcome</h3>
+              <p>
+                Paste a story or acceptance criteria, or describe a user
+                journey. AEGIS helps turn it into reviewable test cases.
+              </p>
+              @if (capabilities().demoAvailable) {
+                <button
+                  class="example-button"
+                  type="button"
+                  (click)="newConversation(true)"
+                  [disabled]="busy()"
+                >
+                  Explore the checkout example →
+                </button>
+              }
+              @if (!capabilities().available) {
+                <p>
+                  A live design provider needs to be configured by your
+                  administrator. You can still author tests in the Test Library.
+                </p>
+              }
+            </div>
+          }
+        </div>
+        @if (busy()) {
+          <p class="working" role="status">
+            <span aria-hidden="true"></span>Working on your request…
+          </p>
+        }
+        <div class="composer-area">
+          <div class="prompt-chips">
+            @for (prompt of starters; track prompt) {
+              <button
+                type="button"
+                (click)="composer.set(prompt)"
+                [disabled]="busy()"
+              >
+                {{ prompt }}
+              </button>
+            }
+          </div>
+          <form (submit)="send($event)">
+            <label class="sr-only" for="design-message"
+              >Describe your test scenario</label
+            ><textarea
+              id="design-message"
+              name="message"
+              [ngModel]="composer()"
+              (ngModelChange)="composer.set($event)"
+              placeholder="Describe a scenario or paste acceptance criteria…"
+              rows="3"
+              maxlength="6000"
+              [disabled]="busy() || !capabilities().available || conflict()"
+            ></textarea>
+            <div class="composer-footer">
+              <small>{{
+                active()?.provider === "demo" ||
+                capabilities().provider === "demo"
+                  ? "Local demo uses seeded checkout responses."
+                  : "Only this conversation and the application name are sent to the configured provider."
+              }}</small
+              ><button
+                class="primary"
+                type="submit"
+                [disabled]="
+                  busy() ||
+                  !composer().trim() ||
+                  !capabilities().available ||
+                  conflict()
+                "
+              >
+                Send ↑
+              </button>
+            </div>
+          </form>
+          <p class="composer-note">
+            Proposals stay here until you save them. Review is required before
+            publication.
+          </p>
+        </div>
+      </section>
+      <aside class="proposal-panel" aria-label="Test proposal preview">
+        <div class="proposal-heading">
+          <div>
+            <p class="eyebrow">TEST PROPOSALS</p>
+            <h2>
+              Review before saving
+              <span>{{ active()?.proposals?.length || 0 }}</span>
+            </h2>
+          </div>
+        </div>
+        @if (active()?.proposals?.length) {
+          <div class="proposal-tabs" aria-label="Choose a proposal">
+            @for (item of active()!.proposals; track item.id) {
+              <button
+                type="button"
+                [class.selected]="selected() === item.id"
+                [attr.aria-pressed]="selected() === item.id"
+                (click)="selected.set(item.id)"
+              >
+                <span>{{ item.draftId ? "✓" : "◇" }}</span
+                >{{ item.savedDefinition?.title || item.definition.title
+                }}<small>{{ item.draftId ? "Saved" : "Proposal" }}</small>
+              </button>
+            }
+          </div>
+          @if (definition(); as definition) {
+            <form
+              class="proposal-editor"
+              (submit)="$event.preventDefault(); save()"
+            >
+              <div class="editor-heading">
+                <span class="proposal-state">{{
+                  proposal()?.draftId
+                    ? "PRIVATE DRAFT SAVED"
+                    : "EDITABLE PROPOSAL"
+                }}</span
+                ><span class="priority">{{ definition.priority }}</span>
+              </div>
+              <label for="proposal-title">Test title</label
+              ><input
+                id="proposal-title"
+                name="title"
+                [ngModel]="definition.title"
+                (ngModelChange)="edit('title', $event)"
+                required
+                maxlength="200"
+                [disabled]="busy() || !!proposal()?.draftId"
+              /><label for="proposal-objective">Objective</label
+              ><textarea
+                id="proposal-objective"
+                name="objective"
+                [ngModel]="definition.objective"
+                (ngModelChange)="edit('objective', $event)"
+                required
+                maxlength="4000"
+                rows="3"
+                [disabled]="busy() || !!proposal()?.draftId"
+              ></textarea
+              ><label for="proposal-expected"
+                >Expected outcomes <small>One per line</small></label
+              ><textarea
+                id="proposal-expected"
+                name="expected"
+                [ngModel]="definition.expectedResults.join('\n')"
+                (ngModelChange)="edit('expectedResults', $event)"
+                required
+                rows="5"
+                [disabled]="busy() || !!proposal()?.draftId"
+              ></textarea>
+              <details>
+                <summary>Preconditions & organization</summary>
+                <label for="proposal-feature">Feature</label
+                ><input
+                  id="proposal-feature"
+                  name="feature"
+                  [ngModel]="definition.featureName"
+                  (ngModelChange)="edit('featureName', $event)"
+                  maxlength="120"
+                  required
+                  [disabled]="busy() || !!proposal()?.draftId"
+                /><label for="proposal-preconditions">Preconditions</label
+                ><textarea
+                  id="proposal-preconditions"
+                  name="preconditions"
+                  [ngModel]="definition.preconditions.join('\n')"
+                  (ngModelChange)="edit('preconditions', $event)"
+                  rows="4"
+                  [disabled]="busy() || !!proposal()?.draftId"
+                ></textarea
+                ><label for="proposal-priority">Priority</label
+                ><select
+                  id="proposal-priority"
+                  name="priority"
+                  [ngModel]="definition.priority"
+                  (ngModelChange)="edit('priority', $event)"
+                  [disabled]="busy() || !!proposal()?.draftId"
+                >
+                  @for (
+                    priority of ["low", "medium", "high", "critical"];
+                    track priority
+                  ) {
+                    <option [value]="priority">{{ priority }}</option>
+                  }
+                </select>
+              </details>
+              @if (proposal()?.draftId) {
+                <a
+                  class="primary library-link"
+                  [routerLink]="libraryLink()"
+                  [queryParams]="{ view: 'drafts', draft: proposal()!.draftId }"
+                  >Open private draft →</a
+                >
+              } @else {
+                <button
+                  class="primary save-proposal"
+                  type="submit"
+                  [disabled]="busy() || conflict()"
+                >
+                  Save as private draft
+                </button>
+              }
+              <p class="proposal-note">
+                Generated expectations need your judgment. Saving preserves the
+                original proposal and records your edited definition separately.
+              </p>
+            </form>
+          }
+        } @else {
+          <div class="proposal-empty">
+            <span aria-hidden="true">▤</span>
+            <h3>Your test takes shape here</h3>
+            <p>
+              Proposals appear beside the conversation so you can inspect
+              expected behavior before creating a draft.
+            </p>
+          </div>
+        }
+      </aside>
+    </div>
+  }
+</section>

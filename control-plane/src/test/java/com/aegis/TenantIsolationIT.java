@@ -661,4 +661,50 @@ class TenantIsolationIT {
         assertThat(executions.claim(fixture.credential().token())).isNull();assertThat(executions.runs(CHARLIE,id(11),id(21),id(41)).getFirst().status()).isEqualTo("ERROR");
         assertThat(jdbc.sql("SELECT id FROM execution_runs").query(UUID.class).list()).isEmpty();
     }
+
+    @Autowired com.aegis.library.DesignChatService designChat;
+    @Test void designConversationsArePrivateAcrossUsersAndApplications() throws Exception {
+        libraryRoles();var chat=designChat.create(ALICE,id(11),id(21),id(41),"Checkout sample",true);
+        assertThat(chat.proposals()).hasSize(3);assertThat(chat.provider()).isEqualTo("demo");
+        assertThat(designChat.list(CHARLIE,id(11),id(21),id(41))).isEmpty();
+        assertThatThrownBy(()->designChat.get(CHARLIE,id(11),id(21),id(41),chat.id())).isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        assertThatThrownBy(()->designChat.get(ALICE,id(11),id(21),id(42),chat.id())).isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        assertThatThrownBy(()->designChat.get(BOB,id(11),id(21),id(41),chat.id())).isInstanceOf(com.aegis.tenancy.ResourceNotFoundException.class);
+        tenants.organization(CHARLIE,id(11),scope->{assertThat(jdbc.sql("SELECT count(*) FROM design_chat_sessions").query(Long.class).single()).isZero();return null;});
+        assertThat(designChat.create(ALICE,id(11),id(21),id(41),"Same example",true).id()).isEqualTo(chat.id());
+        assertThat(library.drafts(ALICE,id(11),id(21),id(41))).isEmpty();
+    }
+    @Test void assistantSavesOnlyExplicitPrivateDraftWithOriginalProvenance() throws Exception {
+        libraryRoles();var chat=designChat.create(ALICE,id(11),id(21),id(41),"Sample",true);var proposal=chat.proposals().getFirst();
+        var input=new com.aegis.library.LibraryService.Definition("Checkout","Human edited title",proposal.definition().objective(),proposal.definition().preconditions(),proposal.definition().expectedResults(),java.util.List.of(),"critical",null);
+        var saved=designChat.save(ALICE,id(11),id(21),id(41),chat.id(),proposal.id(),chat.revision(),input);
+        assertThat(saved.proposals().getFirst().definition().title()).isEqualTo(proposal.definition().title());
+        assertThat(saved.proposals().getFirst().savedDefinition().title()).isEqualTo("Human edited title");
+        var draft=library.drafts(ALICE,id(11),id(21),id(41)).getFirst();
+        assertThat(draft.definition().sourceReference()).isEqualTo("aegis:design-chat:"+chat.id()+":"+proposal.id());
+        assertThat(draft.submitted()).isFalse();assertThat(library.library(ALICE,id(11),id(21),id(41))).isEmpty();
+        designChat.save(ALICE,id(11),id(21),id(41),chat.id(),proposal.id(),chat.revision(),input);
+        assertThat(library.drafts(ALICE,id(11),id(21),id(41))).hasSize(1);
+        assertThat(library.drafts(CHARLIE,id(11),id(21),id(41))).isEmpty();
+    }
+    @Test void assistantRejectsStaleChangesAndRequiresAuthorPermissionAndCsrf() throws Exception {
+        libraryRoles();var chat=designChat.create(ALICE,id(11),id(21),id(41),"Design",false);
+        var sent=designChat.send(ALICE,id(11),id(21),id(41),chat.id(),chat.revision(),"Cover checkout and declined payments");
+        assertThat(sent.messages()).hasSize(2);assertThat(sent.revision()).isEqualTo(2);
+        assertThatThrownBy(()->designChat.send(ALICE,id(11),id(21),id(41),chat.id(),chat.revision(),"Duplicate orders")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var proposal=sent.proposals().getFirst();
+        assertThatThrownBy(()->designChat.save(ALICE,id(11),id(21),id(41),chat.id(),proposal.id(),chat.revision(),proposal.definition())).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        String path="/api/organizations/"+id(11)+"/projects/"+id(21)+"/applications/"+id(41)+"/design-chat/sessions";
+        mvc.perform(post(path).with(user("alice")).contentType("application/json").content("{\"title\":\"No CSRF\"}")).andExpect(status().isForbidden());
+        try(var connection=admin();var statement=connection.createStatement()){statement.executeUpdate("DELETE FROM project_role_bindings WHERE user_id='"+id(1)+"' AND role='AUTHOR'");}
+        assertThatThrownBy(()->designChat.list(ALICE,id(11),id(21),id(41))).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+    @Test void assistantDraftAndConversationLinkRollbackTogether() throws Exception {
+        libraryRoles();var chat=designChat.create(ALICE,id(11),id(21),id(41),"Atomic sample",true);var proposal=chat.proposals().getFirst();
+        try(var connection=admin();var statement=connection.createStatement()){statement.execute("ALTER TABLE audit_events ADD CONSTRAINT reject_chat_update CHECK(action <> 'design_chat_sessions.update') NOT VALID");}
+        try{assertThatThrownBy(()->designChat.save(ALICE,id(11),id(21),id(41),chat.id(),proposal.id(),chat.revision(),proposal.definition())).isInstanceOf(org.springframework.dao.DataAccessException.class);}
+        finally{try(var connection=admin();var statement=connection.createStatement()){statement.execute("ALTER TABLE audit_events DROP CONSTRAINT reject_chat_update");}}
+        assertThat(library.drafts(ALICE,id(11),id(21),id(41))).isEmpty();
+        assertThat(designChat.get(ALICE,id(11),id(21),id(41),chat.id()).proposals().getFirst().draftId()).isNull();
+    }
 }

@@ -21,6 +21,7 @@ import { TestLibrary } from "./test-library";
 import { ExecutionRuns } from "./execution-runs";
 import { RecentWorkspaces } from "./recent-workspaces";
 import { RenameResource } from "./rename-resource";
+import { DesignChat } from "./design-chat";
 interface RecentRun {
   id: string;
   status: string;
@@ -31,6 +32,7 @@ interface RecentRun {
 @Component({
   selector: "app-application-workspace",
   imports: [
+    DesignChat,
     RenameResource,
     RouterLink,
     WorkspaceAppearance,
@@ -59,21 +61,32 @@ export class ApplicationWorkspace implements OnInit {
   readonly recentRuns = signal<RecentRun[]>([]);
   readonly navigation = [
     { id: "overview", label: "Overview", icon: "◈" },
+    { id: "design", label: "Design with AI", icon: "✦" },
     { id: "tests", label: "Test Library", icon: "◫" },
     { id: "reviews", label: "Reviews", icon: "◇" },
     { id: "runs", label: "Executions", icon: "▷" },
   ];
   @ViewChild(TestLibrary) library?: TestLibrary;
+  @ViewChild(DesignChat) designChat?: DesignChat;
+  draftView() {
+    return this.route.snapshot.queryParamMap.get("view") === "drafts"
+      ? "drafts"
+      : "published";
+  }
+  draftId() {
+    return this.route.snapshot.queryParamMap.get("draft") || "";
+  }
   canLeave() {
     return (
-      !this.library?.hasUnsavedWork() ||
+      (!this.library?.hasUnsavedWork() && !this.designChat?.hasUnsavedWork()) ||
       window.confirm(
-        "Leave this workspace view? Unsaved test changes will be discarded.",
+        "Leave this workspace view? Unsaved changes will be discarded.",
       )
     );
   }
   private context = "";
   private sequence = 0;
+  applicationInitial(){return (this.application()?.name.replace(/^\[[^\]]+\]\s*/, "").trim().slice(0,1)||"A").toUpperCase();}
   application() {
     return this.catalog
       .applications()

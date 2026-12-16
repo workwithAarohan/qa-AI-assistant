@@ -32,3 +32,14 @@ management:
   endpoint:
     health:
       show-details: never
+
+aegis:
+  ai:
+    mode: ${AEGIS_AI_MODE:disabled}
+    api-key: ${AEGIS_GEMINI_API_KEY:}
+    model: ${AEGIS_AI_MODEL:}
+
+# Private request/response bodies must not be emitted when development root logging is DEBUG.
+logging:
+  level:
+    org.springframework.web.servlet.mvc.method.annotation: INFO

@@ -39,7 +39,7 @@ public class LibraryService {
         if(values==null)values=List.of();if(values.size()>100||required&&values.isEmpty())throw bad("Supply 1 to 100 expected results");
         return values.stream().map(value->text(value,4000,"Definition line")).toList();
     }
-    private Definition normalize(Definition value){
+    Definition normalize(Definition value){
         if(value==null)throw bad("Definition required");
         List<UUID> dependencies=value.dependencies()==null?List.of():value.dependencies();
         if(dependencies.size()>100||dependencies.stream().anyMatch(Objects::isNull))throw bad("Invalid dependencies");
@@ -76,7 +76,11 @@ public class LibraryService {
     private void visit(UUID id,Map<UUID,List<UUID>> graph,Set<UUID> path,Set<UUID> done){if(done.contains(id))return;if(!path.add(id))throw bad("Circular dependencies are not allowed");for(UUID child:graph.getOrDefault(id,List.of()))visit(child,graph,path,done);path.remove(id);done.add(id);}
     public Draft create(AuthenticatedIdentity identity,UUID org,UUID project,UUID app,Definition input,UUID target,Long base,List<String> unresolved){
         Definition definition=normalize(input);List<String> pending=lines(unresolved,false).stream().distinct().toList();
-        return scope(identity,org,project,app,Permission.TEST_AUTHOR,actor->{
+        return scope(identity,org,project,app,Permission.TEST_AUTHOR,actor->createScoped(actor,org,project,app,definition,target,base,pending));
+    }
+    // Called only within an authorized tenant transaction, including atomic chat-to-draft saves.
+    Draft createScoped(TenantScope actor,UUID org,UUID project,UUID app,Definition definition,UUID target,Long base,List<String> pending){
+
             long version=target==null?0:current(org,project,app,target,false);if(target!=null&&(base==null||version!=base))throw conflict();
             dependencies(org,project,app,definition,target);
             if(target==null && definition.sourceReference()!=null){
@@ -85,7 +89,6 @@ public class LibraryService {
             }
             return fields(scoped("INSERT INTO library_drafts(organization_id,project_id,application_id,id,author_id,target_case_id,base_version,feature_name,title,objective,preconditions,expected_results,dependencies,priority,source_reference,definition_hash,unresolved_dependencies) VALUES(:org,:project,:app,:id,:author,:target,:base,:feature,:title,:objective,:preconditions,:expected,:dependencies,:priority,:source,:hash,:pending) RETURNING *",org,project,app),definition)
                 .param("id",UUID.randomUUID()).param("author",actor.userId()).param("target",target,java.sql.Types.OTHER).param("base",version).param("pending",pending.toArray(String[]::new),java.sql.Types.ARRAY).query(draftMapper).single();
-        });
     }
     private void editable(Draft draft,TenantScope actor,long revision){if(!draft.authorId().equals(actor.userId()))throw new AccessDeniedException("Only the author can edit this draft");if(draft.revision()!=revision||draft.publishedVersion()!=null)throw conflict();}
     private Draft update(UUID org,UUID project,UUID app,Draft draft,Definition definition,List<String> pending){return fields(scoped("UPDATE library_drafts SET feature_name=:feature,title=:title,objective=:objective,preconditions=:preconditions,expected_results=:expected,dependencies=:dependencies,priority=:priority,definition_hash=:hash,source_reference=:source,unresolved_dependencies=:pending,submitted=false,revision=revision+1,updated_at=now() WHERE "+SCOPE+" AND id=:id RETURNING *",org,project,app),definition).param("pending",pending.toArray(String[]::new),java.sql.Types.ARRAY).param("id",draft.id()).query(draftMapper).single();}
