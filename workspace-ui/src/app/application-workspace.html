@@ -164,6 +164,8 @@
                         : section() === "reviews"
                           ? "Review submitted
             definitions and preserve expected behavior."
+                          : section() === "knowledge"
+                            ? "Manage the approved context that grounds this application’s assistant."
                           : "Track this
             application’s runs and inspect their evidence."
                 }}
@@ -204,6 +206,13 @@
               [initialView]="section() === 'reviews' ? 'reviews' : draftView()"
               [focusedReviews]="section() === 'reviews'"
               [initialDraft]="draftId()"
+            />
+          } @else if (section() === "knowledge") {
+            <app-knowledge
+              [session]="catalog.session()!"
+              [organization]="catalog.organizationId()"
+              [project]="catalog.projectId()"
+              [application]="catalog.applicationId()"
             />
           } @else if (section() === "runs") {
             <app-execution-runs

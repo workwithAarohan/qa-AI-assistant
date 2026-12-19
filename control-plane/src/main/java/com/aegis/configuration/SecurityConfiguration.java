@@ -10,6 +10,7 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Configuration
@@ -39,7 +40,14 @@ public class SecurityConfiguration {
             .logout(logout -> logout.logoutSuccessHandler((request, response, authentication) -> response.setStatus(204)).invalidateHttpSession(true).deleteCookies("JSESSIONID"));
         // Keep default CSRF protection. /api/session exposes its masked token to the SPA.
         if (local) http.formLogin(form -> form.defaultSuccessUrl("/", true));
-        else http.oauth2Login(login -> login.defaultSuccessUrl("/", true));
+        else http.exceptionHandling(errors -> errors.defaultAuthenticationEntryPointFor(
+                new LoginUrlAuthenticationEntryPoint("/oauth2/authorization/aegis"), request -> !api.matches(request)))
+            .oauth2Login(login -> login
+            // AEGIS has one provider: start its flow without the generated provider chooser.
+            .loginPage("/oauth2/authorization/aegis")
+            .defaultSuccessUrl("/", true)
+            // Retrying the authorization endpoint on callback failure would create a redirect loop.
+            .failureHandler((request, response, error) -> response.sendError(401, "Sign-in failed. Return to AEGIS and try again.")));
         return http.build();
     }
 

@@ -1,6 +1,7 @@
 {
   "realm": "aegis-dev",
   "enabled": true,
+  "loginTheme": "aegis",
   "sslRequired": "none",
   "registrationAllowed": false,
   "clients": [

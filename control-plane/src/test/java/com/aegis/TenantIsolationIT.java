@@ -438,6 +438,20 @@ class TenantIsolationIT {
             .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
     }
     @Autowired com.aegis.library.LibraryService library;
+    @Autowired com.aegis.library.KnowledgeService knowledge;
+    @Test void knowledgeRequiresIndependentApprovalAndExcludesDraftArchivedAndForeignScopes(){
+        libraryRoles();
+        var d=knowledge.create(ALICE,id(11),id(21),id(41),new com.aegis.library.KnowledgeService.CreateInput("Payment guide","GUIDE","Declined payments preserve the cart.","fixture"));
+        var query=new com.aegis.library.KnowledgeService.RetrieveInput("declined payments");
+        assertThat(knowledge.retrieve(ALICE,id(11),id(21),id(41),query)).isEmpty();
+        knowledge.transition(ALICE,id(11),id(21),id(41),d.id(),"submit");
+        knowledge.transition(CHARLIE,id(11),id(21),id(41),d.id(),"approve");
+        assertThat(knowledge.retrieve(ALICE,id(11),id(21),id(41),query)).hasSize(1);
+        assertThatThrownBy(()->knowledge.versions(BOB,id(11),id(21),id(41),d.id())).isInstanceOf(RuntimeException.class);
+        knowledge.transition(CHARLIE,id(11),id(21),id(41),d.id(),"archive");
+        assertThat(knowledge.retrieve(ALICE,id(11),id(21),id(41),query)).isEmpty();
+        assertThat(knowledge.versions(ALICE,id(11),id(21),id(41),d.id())).hasSize(1);
+    }
     private final AuthenticatedIdentity CHARLIE=new AuthenticatedIdentity("local","charlie");
     private void libraryRoles(){
         access.grant(CHARLIE,id(11),id(21),id(1),null,"AUTHOR");

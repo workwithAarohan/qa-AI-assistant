@@ -38,6 +38,7 @@ aegis:
     mode: ${AEGIS_AI_MODE:disabled}
     api-key: ${AEGIS_GEMINI_API_KEY:}
     model: ${AEGIS_AI_MODEL:}
+    base-url: ${AEGIS_AI_BASE_URL:http://localhost:11434}
 
 # Private request/response bodies must not be emitted when development root logging is DEBUG.
 logging:

@@ -1,0 +1,69 @@
+<section class="knowledge-page">
+  <div class="knowledge-toolbar">
+    <div>
+      <p class="eyebrow">APPLICATION CONTEXT</p>
+      <h2>Knowledge used by Aura</h2>
+      <p class="muted">Approved requirements and guides ground answers, plans, and test proposals for this application.</p>
+    </div>
+    @if (capabilities().canAuthor) { <button class="primary" type="button" (click)="openCreate()">+ Add document</button> }
+  </div>
+  <div class="knowledge-cards" aria-label="Knowledge summary">
+    <button type="button" [class.selected]="filter() === 'ALL'" (click)="filter.set('ALL')"><strong>{{ documents().length }}</strong><span>All documents</span></button>
+    <button type="button" [class.selected]="filter() === 'APPROVED'" (click)="filter.set('APPROVED')"><strong>{{ count('APPROVED') }}</strong><span>Approved</span></button>
+    <button type="button" [class.selected]="filter() === 'IN_REVIEW'" (click)="filter.set('IN_REVIEW')"><strong>{{ count('IN_REVIEW') }}</strong><span>In review</span></button>
+    <button type="button" [class.selected]="filter() === 'DRAFT'" (click)="filter.set('DRAFT')"><strong>{{ count('DRAFT') }}</strong><span>Drafts</span></button>
+  </div>
+  @if (error()) { <p class="notice error" role="alert">{{ error() }}</p> }
+  @if (busy()) { <p class="loading" role="status">Loading application knowledge…</p> }
+  @else if (!items().length) {
+    <div class="empty-state"><h3>No documents in this view</h3><p>Approved application knowledge will appear here and become available to Aura with citations.</p></div>
+  } @else {
+    <div class="document-list">
+      @for (document of items(); track document.id) {
+        <article class="document-row">
+          <div class="document-icon" aria-hidden="true">{{ document.documentType === 'REQUIREMENT' ? 'R' : 'G' }}</div>
+          <div class="document-copy"><h3>{{ document.title }}</h3><p>{{ document.documentType }} · Version {{ document.currentVersion }} @if (document.ownerId === 'sample') { · Seeded sample }</p></div>
+          <span class="state" [class.approved]="document.state === 'APPROVED'">{{ document.state.replace('_', ' ') }}</span>
+          <button class="quiet" type="button" (click)="select(document)">Open</button>
+        </article>
+      }
+    </div>
+  }
+  @if (selected(); as document) {
+    <div class="detail-backdrop" (click)="closeDetail()">
+      <section class="detail-panel" role="dialog" aria-modal="true" aria-labelledby="knowledge-detail-title" (click)="$event.stopPropagation()">
+        <div class="detail-header"><div><p class="eyebrow">KNOWLEDGE DOCUMENT</p><h2 id="knowledge-detail-title">{{ document.title }}</h2></div><button class="quiet" type="button" (click)="closeDetail()">Close</button></div>
+        <div class="detail-meta"><span class="state" [class.approved]="document.state === 'APPROVED'">{{ document.state.replace('_', ' ') }}</span><span>{{ document.documentType }}</span><span>Version {{ document.currentVersion }}</span><span>{{ document.ownerId === 'sample' ? 'Seeded sample' : 'Application source' }}</span></div>
+        <h3>How Aura uses this</h3><p class="muted">Only approved, current versions are eligible for application guidance, test planning, and test proposals.</p>
+        <h3>Provenance</h3><p class="muted">Application-scoped · immutable version history · reviewer approval required.</p>
+        @if (versions()[0]; as current) {
+          <h3>Document content</h3><pre class="knowledge-content">{{ current.content }}</pre>
+          @if (current.sourceReference) { <p class="muted">Source: {{ current.sourceReference }}</p> }
+        }
+        @if (versions().length) { <div class="version-list"><h3>Version history</h3>@for (version of versions(); track version.id) { <div><strong>v{{ version.version }}</strong><span>{{ version.approvedAt ? 'Approved' : 'Draft' }} · {{ version.contentHash.slice(0, 10) }}</span></div> }</div> }
+        <div class="detail-actions">
+          @if (capabilities().canAuthor && document.ownerId === session.userId && (document.state === 'DRAFT' || document.state === 'APPROVED')) { <button type="button" (click)="startRevision()">Create revision</button> }
+          @if (document.state === 'IN_REVIEW' && capabilities().canReview && document.ownerId !== session.userId) { <button type="button" [disabled]="saving()" (click)="transition(document,'reject')">Request changes</button> }
+          @if (document.state === 'DRAFT' && capabilities().canAuthor && document.ownerId === session.userId) { <button class="primary" type="button" (click)="transition(document, 'submit')">Submit for review</button> }
+          @if (document.state === 'IN_REVIEW' && capabilities().canReview && document.ownerId !== session.userId) { <button class="primary" type="button" (click)="transition(document, 'approve')">Approve document</button> }
+          @if (document.state === 'APPROVED' && capabilities().canReview) { <button class="quiet" type="button" (click)="transition(document, 'archive')">Archive</button> }
+        </div>
+        @if(editing()) {
+          <label>Revised content<textarea rows="8" [value]="draftContent()" (input)="draftContent.set($any($event.target).value)"></textarea></label>
+          <label>Source reference<input [value]="draftSource()" (input)="draftSource.set($any($event.target).value)" /></label>
+          <button type="button" [disabled]="saving() || !draftContent().trim()" (click)="saveRevision()">Save new draft version</button>
+        }
+      </section>
+    </div>
+  }
+  @if (creating()) {
+    <div class="detail-backdrop" (click)="closeCreate()"><section class="detail-panel" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+      <div class="detail-header"><div><p class="eyebrow">NEW KNOWLEDGE</p><h2>Create document</h2></div><button class="quiet" type="button" (click)="closeCreate()">Cancel</button></div>
+      <label>Title<input [value]="draftTitle()" (input)="draftTitle.set($any($event.target).value)" maxlength="200" placeholder="e.g. Checkout requirements" /></label>
+      <label>Type<select [value]="draftType()" (change)="draftType.set($any($event.target).value)"><option>REQUIREMENT</option><option>GUIDE</option><option>RUNBOOK</option><option>NOTE</option></select></label>
+      <label>Content<textarea [value]="draftContent()" (input)="draftContent.set($any($event.target).value)" rows="8" placeholder="Describe the application behavior or operating guidance…"></textarea></label>
+      <label>Source reference <span class="muted">optional</span><input [value]="draftSource()" (input)="draftSource.set($any($event.target).value)" placeholder="Ticket, document, or URL" /></label>
+      <div class="detail-actions"><button class="primary" type="button" [disabled]="saving() || !draftTitle().trim() || !draftContent().trim()" (click)="saveCreate()">{{ saving() ? 'Creating…' : 'Create draft' }}</button></div>
+    </section></div>
+  }
+</section>

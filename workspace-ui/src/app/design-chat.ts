@@ -1,4 +1,5 @@
 import { AiMark } from "./ai-mark";
+import { RouterLink } from "@angular/router";
 import {
   Component,
   DestroyRef,
@@ -15,11 +16,17 @@ import { FormsModule } from "@angular/forms";
 import { WorkspaceAssistantState } from "./workspace-assistant-state";
 @Component({
   selector: "app-design-chat",
-  imports: [AiMark, FormsModule],
+  imports: [AiMark, FormsModule, RouterLink],
   templateUrl: "./design-chat.html",
   styleUrl: "./design-chat.css",
 })
 export class DesignChat {
+  citationParts(text:string) {
+    return text.split(/(\[knowledge:[0-9a-f-]{36}:v\d+\])/i).filter(Boolean).map(value=>{
+      const match=/^\[knowledge:([0-9a-f-]{36}):v(\d+)\]$/i.exec(value);
+      return {text:value,document:match?.[1],version:match?.[2]};
+    });
+  }
   readonly assistant = inject(WorkspaceAssistantState);
   readonly close = output<void>();
   readonly openProposals = output<string>();

@@ -30,6 +30,7 @@ import { RenameResource } from "./rename-resource";
 import { DesignChat } from "./design-chat";
 import { WorkspaceAssistantState } from "./workspace-assistant-state";
 import { AssistantProposals } from "./assistant-proposals";
+import { Knowledge } from "./knowledge";
 interface RecentRun {
   id: string;
   status: string;
@@ -43,6 +44,7 @@ interface RecentRun {
     AiMark,
     DesignChat,
     AssistantProposals,
+    Knowledge,
     RenameResource,
     RouterLink,
     WorkspaceAppearance,
@@ -307,6 +309,7 @@ export class ApplicationWorkspace implements OnInit {
     { id: "tests", label: "Test Library", icon: "◫" },
     { id: "reviews", label: "Reviews", icon: "◇" },
     { id: "runs", label: "Executions", icon: "▷" },
+    { id: "knowledge", label: "Knowledge", icon: "◇" },
   ];
   @ViewChild(TestLibrary) library?: TestLibrary;
   @ViewChild(DesignChat) designChat?: DesignChat;
@@ -391,6 +394,8 @@ export class ApplicationWorkspace implements OnInit {
   title() {
     return this.section() === "proposals"
       ? "Test proposals"
+      : this.section() === "knowledge"
+        ? "Application knowledge"
       : this.navigation.find((x) => x.id === this.section())?.label ||
           "Overview";
   }

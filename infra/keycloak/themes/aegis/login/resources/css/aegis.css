@@ -1,0 +1,168 @@
+/* Match the workspace palette; use system appearance unless a choice is saved. */
+:root {
+  color-scheme: light;
+  --canvas: #f6f7fb;
+  --surface: #fff;
+  --surface-subtle: #f8f9fc;
+  --text: #20263b;
+  --muted: #69748b;
+  --border: #e3e7ef;
+  --input-border: #b5bdcc;
+  --accent: #6544c7;
+  --accent-hover: #5535b5;
+  --on-accent: #fff;
+  --danger: #a32f46;
+  --shadow: #19244709;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #10131c;
+  --surface: #191e2b;
+  --surface-subtle: #151a26;
+  --text: #e9edf7;
+  --muted: #a0acc5;
+  --border: #303a50;
+  --input-border: #66738c;
+  --accent: #b59bff;
+  --accent-hover: #c6b2ff;
+  --on-accent: #1c1233;
+  --danger: #ffa2b6;
+  --shadow: #00000020;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --canvas: #10131c;
+    --surface: #191e2b;
+    --surface-subtle: #151a26;
+    --text: #e9edf7;
+    --muted: #a0acc5;
+    --border: #303a50;
+    --input-border: #66738c;
+    --accent: #b59bff;
+    --accent-hover: #c6b2ff;
+    --on-accent: #1c1233;
+    --danger: #ffa2b6;
+    --shadow: #00000020;
+  }
+}
+/* Keep Keycloak's forms, status messages and authentication controls intact. */
+.login-pf body {
+  background: var(--canvas);
+  color: var(--text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+}
+.login-pf-page { padding: 64px 20px 32px; }
+#kc-header { color: var(--text); margin-bottom: 28px; }
+#kc-header-wrapper {
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 3px;
+  line-height: 48px;
+  white-space: normal;
+}
+#kc-header-wrapper::before {
+  content: "";
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  background: url('../img/aegis.svg') center / contain no-repeat;
+}
+.login-pf-page .card-pf {
+  max-width: 460px;
+  padding: 32px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 8px 24px var(--shadow);
+}
+#kc-page-title { color: var(--text); font-size: 22px; font-weight: 600; line-height: 1.4; }
+.login-pf-page .login-pf-header { margin-bottom: 28px; }
+.login-pf-page .form-group { margin-bottom: 20px; }
+.login-pf-page .pf-c-form__label { color: var(--text); font-size: 14px; }
+.login-pf-page .pf-c-form-control {
+  min-height: 44px;
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 16px;
+}
+.login-pf-page .pf-c-input-group .pf-c-form-control { border-start-end-radius: 0; border-end-end-radius: 0; }
+.login-pf-page .pf-c-input-group { background: var(--surface); }
+.login-pf-page .pf-c-button.pf-m-control {
+  border: 1px solid var(--input-border);
+  border-radius: 0 8px 8px 0;
+  color: var(--accent);
+  background: var(--surface-subtle);
+}
+.login-pf-page .pf-c-button.pf-m-control::after { border-color: var(--input-border); border-radius: inherit; }
+.login-pf-page .pf-c-button.pf-m-primary {
+  min-height: 44px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 15px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.login-pf-page .pf-c-button.pf-m-primary:hover { background: var(--accent-hover); }
+.login-pf-page a { color: var(--accent); }
+.login-pf-page a:hover { color: var(--accent-hover); }
+.login-pf-page :is(a, button, input, select, textarea):focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.login-pf-page input { accent-color: var(--accent); }
+.login-pf-page .pf-c-form-control[aria-invalid="true"] { border-color: var(--danger); }
+.login-pf-page .pf-m-error { color: var(--danger); }
+#kc-info-wrapper { background: var(--surface-subtle); }
+.aegis-footer {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.login-pf-page .aegis-footer p { margin: 0; color: var(--muted); }
+.login-pf-page .aegis-footer p:first-child { color: var(--text); font-weight: 600; margin-bottom: 4px; }
+@media (max-width: 767px) {
+  .login-pf-page { padding: 32px 16px; }
+  #kc-header { padding: 0; margin-bottom: 24px; }
+  #kc-header-wrapper { text-align: center; }
+  .login-pf-page .card-pf { padding: 24px; margin: 0 auto; }
+  .login-pf-page .login-pf-header { padding: 0; }
+}
+
+.login-pf-page .pf-c-alert {
+  --pf-c-alert--BackgroundColor: var(--surface-subtle);
+  --pf-c-alert__title--Color: var(--text);
+  color: var(--text);
+}
+.aegis-appearance[hidden] { display: none; }
+.aegis-appearance {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.aegis-appearance label { margin: 0; font-weight: 400; }
+.aegis-appearance select {
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}

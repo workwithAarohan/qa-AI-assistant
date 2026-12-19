@@ -107,7 +107,11 @@
                 : "AEGIS assistant"
           }}</span
         >
-        <p>{{ message.content }}</p>
+        <p>@for (part of citationParts(message.content); track $index) {
+          @if (part.document) {
+            <a [routerLink]="['/workspace',assistant.organization(),assistant.project(),assistant.application(),'knowledge']" [queryParams]="{document:part.document,version:part.version}">Source · v{{ part.version }}</a>
+          } @else { {{ part.text }} }
+        }</p>
         @if (proposalsFor(message.id); as proposals) {
           @if (proposals.length) {
             <button
