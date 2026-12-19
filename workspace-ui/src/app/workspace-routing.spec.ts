@@ -10,9 +10,10 @@ import {
 import { routes } from "./app.routes";
 import { ApplicationWorkspace } from "./application-workspace";
 import { WorkspaceCatalog } from "./workspace-catalog";
+import type { Session } from "./catalog-api";
 function catalog() {
   return {
-    session: signal({
+    session: signal<Session | null>({
       userId: "user",
       subject: "user",
       csrfHeaderName: "X-CSRF-TOKEN",
@@ -57,6 +58,15 @@ describe("Console and application routing", () => {
     http = TestBed.inject(HttpTestingController);
   });
   afterEach(() => http.verify());
+  it("starts authentication directly from the console sign-in link", async () => {
+    state.session.set(null);
+    state.signInRequired.set(true);
+    const harness = await RouterTestingHarness.create("/console");
+    await settle();
+    harness.detectChanges();
+    const link = harness.routeNativeElement!.querySelector<HTMLAnchorElement>('a.primary');
+    expect(link?.getAttribute('href')).toBe('/oauth2/authorization/aegis');
+  });
   async function settle() {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
@@ -176,6 +186,14 @@ describe("Console and application routing", () => {
         "#workspace-assistant-panel .proposal-editor",
       ),
     ).toBeNull();
-    component.assistant.composer.set("");
+    state.session.set(null);
+    state.signInRequired.set(true);
+    harness.detectChanges();
+    await settle();
+    harness.detectChanges();
+    expect(component.assistant.composer()).toBe("");
+    expect(component.assistantOpen()).toBe(false);
+    expect(harness.routeNativeElement!.querySelector("#workspace-assistant-panel")).toBeNull();
+    expect(harness.routeNativeElement!.textContent).toContain("Sign in to open this workspace");
   });
 });

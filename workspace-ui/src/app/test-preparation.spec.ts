@@ -83,6 +83,14 @@ describe('Test preparation', () => {
     });
     expect(app.plans()).toEqual([]);
   });
+  it('authors Enter submission without exposing arbitrary keyboard commands', () => {
+    const { app } = setup();
+    app.steps.set([{ action: 'fill', selector: '.new-todo', value: 'Task', secretReference: '', expectedResult: null }]);
+    app.action(0, 'press');
+    expect(app.steps()?.[0]).toEqual({ action: 'press', selector: '.new-todo', value: 'Enter', secretReference: '', expectedResult: null });
+    expect(app.needsValue('press')).toBe(false);
+    expect(app.label('press')).toBe('Press Enter');
+  });
   it('submits the exact definition snapshot and CSRF token', async () => {
     const { app, http } = setup();
     app.steps.set(plan.steps);

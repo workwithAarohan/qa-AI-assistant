@@ -6,6 +6,7 @@ const actions = new Set([
   "click",
   "fill",
   "select",
+  "press",
   "assertText",
   "assertVisible",
   "assertUrl",
@@ -35,6 +36,8 @@ function validate(manifest) {
   for (const step of manifest.steps) {
     if (!actions.has(step.action) || step.secretReference)
       throw Error("Unsupported action or unresolved secret");
+    if (step.action === "press" && (step.value !== "Enter" || !step.selector))
+      throw Error("Press supports only Enter on an element");
     if (["navigate", "assertUrl"].includes(step.action)) {
       if (
         !step.value.startsWith("/") ||
@@ -127,6 +130,9 @@ export async function executePlan(
             break;
           case "select":
             await locator.selectOption(step.value);
+            break;
+          case "press":
+            await locator.press("Enter");
             break;
           case "assertVisible":
             await locator.waitFor({ state: "visible" });

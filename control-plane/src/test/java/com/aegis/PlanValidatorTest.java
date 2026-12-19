@@ -45,4 +45,13 @@ class PlanValidatorTest {
         steps.set(1,new PlanValidator.Step("fill","#password","","secret://00000000-0000-0000-0000-000000000012/password",null));
         assertThatThrownBy(()->PlanValidator.validate(steps,List.of("Visible"),org)).hasMessageContaining("secret reference");
     }
+    @Test void supportsEnterWithoutAllowingOtherKeyboardCommands(){
+        var steps=new ArrayList<>(plan(step("assertVisible",".todo-list","",1)));
+        steps.add(1,step("press",".new-todo","Enter",null));
+        assertThat(PlanValidator.validate(steps,List.of("Task list is visible"),org)).hasSize(3);
+        for(String key:List.of("", "Escape", "Control+L", "Enter;alert(1)")){
+            steps.set(1,step("press",".new-todo",key,null));
+            assertThatThrownBy(()->PlanValidator.validate(steps,List.of("Task list is visible"),org)).hasMessageContaining("only Enter");
+        }
+    }
 }

@@ -8,7 +8,7 @@ export {PENDING_INVITATION} from './invitation-token';
   selector:'app-invitation-acceptance',
   template:`<main><h1>Join your organization</h1>
     @if(error()){<p role="alert">{{error()}}</p>}
-    @if(signInRequired()){<p>Sign in with the SSO account matching the invited email.</p><a href="/login">Sign in</a>}
+    @if(signInRequired()){<p>Sign in with the SSO account matching the invited email.</p><a href="/oauth2/authorization/aegis">Sign in</a>}
     @if(email()){<p>Signed in as {{email()}}. Accept to join as a member; project access is assigned separately.</p><button type="button" (click)="accept()" [disabled]="busy()">Accept invitation</button>}
     @if(busy()){<p role="status">Checking invitation…</p>}
     <button type="button" (click)="dismiss()" [disabled]="busy()">Return to workspace</button>
@@ -43,7 +43,16 @@ export class InvitationAcceptance implements OnInit {
     try{
       await firstValueFrom(this.http.post('/api/invitations/accept',{token:this.token},{headers:{[this.session.csrfHeaderName]:this.session.csrfToken}}).pipe(takeUntilDestroyed(this.destroy)));
       sessionStorage.removeItem(PENDING_INVITATION);location.assign('/');
-    }catch{if(!this.destroy.destroyed)this.error.set('Invitation could not be accepted. It may be expired, revoked, used, or intended for another account.');}
+    }catch(error){
+      if(this.destroy.destroyed)return;
+      let expired=error instanceof HttpErrorResponse && error.status===401;
+      if(error instanceof HttpErrorResponse && error.status===403){
+        try{await firstValueFrom(this.http.get('/api/invitations/session').pipe(takeUntilDestroyed(this.destroy)));}
+        catch(check){expired=check instanceof HttpErrorResponse && check.status===401;}
+      }
+      if(expired){this.session=null;this.email.set('');this.signInRequired.set(true);}
+      else this.error.set('Invitation could not be accepted. It may be expired, revoked, used, or intended for another account.');
+    }
     finally{this.busy.set(false);}
   }
   dismiss(){sessionStorage.removeItem(PENDING_INVITATION);location.assign('/');}

@@ -73,6 +73,7 @@ export class TestPreparation implements OnInit, OnChanges {
     { id: 'click', label: 'Click element' },
     { id: 'fill', label: 'Fill field' },
     { id: 'select', label: 'Select option' },
+    { id: 'press', label: 'Press Enter' },
     { id: 'assertText', label: 'Check exact visible text' },
     { id: 'assertVisible', label: 'Check element is visible' },
     { id: 'assertUrl', label: 'Check page URL' },
@@ -200,7 +201,7 @@ export class TestPreparation implements OnInit, OnChanges {
             ? {
                 action: value,
                 selector: this.url(value) ? '' : step.selector,
-                value: '',
+                value: value === 'press' ? 'Enter' : '',
                 secretReference: '',
                 expectedResult: null,
               }

@@ -7,7 +7,7 @@ describe('Invitation acceptance',()=>{
   function setup(fragment:string){
     history.replaceState(null,'','/accept-invitation#'+fragment);
     TestBed.configureTestingModule({imports:[InvitationAcceptance],providers:[provideHttpClient(),provideHttpClientTesting()]});
-    return {app:TestBed.createComponent(InvitationAcceptance).componentInstance,http:TestBed.inject(HttpTestingController)};
+    return {app:TestBed.runInInjectionContext(()=>new InvitationAcceptance()),http:TestBed.inject(HttpTestingController)};
   }
   it('keeps the token out of requests and URL while redirecting to login',async()=>{
     const {app,http}=setup('a'.repeat(43));const load=app.ngOnInit();
@@ -25,5 +25,15 @@ describe('Invitation acceptance',()=>{
   });
   it('rejects malformed fragments without a request',async()=>{
     const {app}=setup('%zz');await app.ngOnInit();expect(app.error()).toContain('invalid');
+  });
+  it('keeps the invitation and offers sign-in again when acceptance encounters an expired session',async()=>{
+    const {app,http}=setup('a'.repeat(43));const load=app.ngOnInit();
+    http.expectOne('/api/invitations/session').flush({email:'qa@example.test',csrfHeaderName:'X-CSRF-TOKEN',csrfToken:'csrf'});await load;
+    const task=app.accept();http.expectOne('/api/invitations/accept').flush({}, {status:403,statusText:'Forbidden'});
+    await new Promise(resolve=>setTimeout(resolve,0));
+    http.expectOne('/api/invitations/session').flush({}, {status:401,statusText:'Unauthorized'});await task;
+    expect(app.signInRequired()).toBe(true);expect(app.email()).toBe('');
+    expect(sessionStorage.getItem(PENDING_INVITATION)).toBe('a'.repeat(43));
+    http.expectNone('/api/invitations/accept');
   });
 });

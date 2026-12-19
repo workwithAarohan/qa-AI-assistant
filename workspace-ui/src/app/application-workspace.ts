@@ -70,6 +70,14 @@ export class ApplicationWorkspace implements OnInit {
         });
       }
     });
+    effect(() => {
+      if (this.catalog.signInRequired()) {
+        this.ready.set(false);
+        this.assistantOpen.set(false);
+        this.assistantMounted.set(false);
+        this.assistant.reset();
+      }
+    });
   }
 
   readonly assistant = inject(WorkspaceAssistantState);

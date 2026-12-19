@@ -21,6 +21,10 @@ export class ThemeService {
     try {
       localStorage.setItem('aegis.theme', value);
     } catch {}
+    // Sent only to the workspace host; the backend passes this presentation hint to OIDC.
+    try {
+      document.cookie = `aegis_appearance=${value}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
+    } catch {}
   }
   private apply() {
     document.documentElement.dataset['theme'] =

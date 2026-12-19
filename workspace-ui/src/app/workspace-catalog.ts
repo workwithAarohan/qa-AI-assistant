@@ -116,10 +116,28 @@ export class WorkspaceCatalog {
       this.clearSession();
       this.signInRequired.set(true);
     } catch (error) {
+      // An expired session can fail CSRF before authentication is checked. Confirm with a safe GET.
+      if (error instanceof HttpErrorResponse && error.status === 403) {
+        try { await this.read(this.api.session()); }
+        catch (sessionError) {
+          if (sessionError instanceof HttpErrorResponse && sessionError.status === 401) {
+            this.expireSession();
+            return;
+          }
+        }
+      }
       this.fail(error, revision);
     } finally {
       this.loading.set(false);
     }
+  }
+
+  expireSession() {
+    ++this.revision;
+    this.clearSession();
+    this.error.set('');
+    this.loading.set(false);
+    this.signInRequired.set(true);
   }
 
   private async load<T>(request: Observable<T[]> | null, target: { set(value: T[]): void }) {

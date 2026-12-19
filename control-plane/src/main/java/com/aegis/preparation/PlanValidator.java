@@ -10,7 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 public final class PlanValidator {
     public static final int SCHEMA_VERSION=1;
     public record Step(String action,String selector,String value,String secretReference,Integer expectedResult) {}
-    private static final Set<String> ACTIONS=Set.of("navigate","click","fill","select","assertText","assertVisible","assertUrl");
+    private static final Set<String> ACTIONS=Set.of("navigate","click","fill","select","press","assertText","assertVisible","assertUrl");
     private static final Set<String> ASSERTIONS=Set.of("assertText","assertVisible","assertUrl");
     private static final Pattern QUOTED=Pattern.compile("`([^`]+)`|\"([^\"]+)\"|(?<![A-Za-z0-9])'([^'\n]+)'");
     private static final Pattern ID=Pattern.compile("#[a-zA-Z][a-zA-Z0-9_-]*");
@@ -35,6 +35,7 @@ public final class PlanValidator {
             if(url){path(value);if(!selector.isEmpty())throw bad("URL steps do not accept selectors");}
             else if(selector.isEmpty())throw bad("Choose a selector for each element action");
             if(Set.of("assertText","select").contains(action)&&value.isEmpty())throw bad("Text assertions and option selection require a value");
+            if(action.equals("press")&&!value.equals("Enter"))throw bad("Press supports only Enter");
             if(Set.of("click","assertVisible").contains(action)&&!value.isEmpty())throw bad("This action does not accept a value");
             if(!secret.isEmpty()){
                 if(!action.equals("fill")||!value.isEmpty()||!secret.matches("secret://"+organization+"/[A-Za-z0-9/_-]{1,128}"))throw bad("Only fill supports an organization-scoped secret reference, without a literal value");

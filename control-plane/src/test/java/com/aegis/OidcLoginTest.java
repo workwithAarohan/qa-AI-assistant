@@ -19,6 +19,7 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import org.springframework.test.context.web.WebAppConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import jakarta.servlet.http.Cookie;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
@@ -77,6 +78,18 @@ class OidcLoginTest {
 
     @Test void anonymousApiStillReturns401() throws Exception {
         mvc.perform(get("/api/session")).andExpect(status().isUnauthorized());
+    }
+
+    @Test void appearanceHintDoesNotChangeTheOidcCallbackOrState() throws Exception {
+        for (String mode : new String[] {"light", "dark", "system"}) {
+            var result = mvc.perform(get("/oauth2/authorization/aegis").cookie(new Cookie("aegis_appearance", mode)))
+                .andExpect(status().isFound()).andReturn();
+            assertThat(result.getResponse().getRedirectedUrl())
+                .contains("aegis_theme=" + mode, "state=", "redirect_uri=http://localhost/login/oauth2/code/aegis");
+        }
+        var invalid = mvc.perform(get("/oauth2/authorization/aegis")
+            .cookie(new Cookie("aegis_appearance", "unexpected"))).andReturn();
+        assertThat(invalid.getResponse().getRedirectedUrl()).doesNotContain("aegis_theme");
     }
 
     @Test void failedCallbackDoesNotRestartLoginInALoop() throws Exception {

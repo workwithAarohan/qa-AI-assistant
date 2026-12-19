@@ -32,6 +32,16 @@ test("executes an exact visible outcome without a model call", async () =>
     assert.equal(result.status, "PASSED");
     assert.equal(result.steps.length, 2);
   }));
+test("Enter submits a real form and other keyboard commands are rejected", async () =>
+  fixture('<form onsubmit="event.preventDefault();document.querySelector(\'#result\').innerText=document.querySelector(\'#task\').value"><input id="task"><p id="result"></p></form>', async (origin) => {
+    const plan = manifest(origin);
+    plan.steps.splice(1, 0, { action: "fill", selector: "#task", value: "Payment successful" }, { action: "press", selector: "#task", value: "Enter" });
+    const result = await executePlan(plan, { executablePath });
+    assert.equal(result.status, "PASSED");
+    assert.equal(result.steps.length, 4);
+    plan.steps[2].value = "Control+L";
+    await assert.rejects(() => executePlan(plan), /only Enter/);
+  }));
 test("hidden descendant text cannot make an assertion pass", async () =>
   fixture(
     '<p id="result">Payment failed<span hidden>Payment successful</span></p>',

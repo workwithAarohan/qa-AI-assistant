@@ -2,6 +2,7 @@ package com.aegis.configuration;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -12,6 +13,7 @@ import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.util.matcher.RequestMatcher;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 
 @Configuration
 public class SecurityConfiguration {
@@ -26,7 +28,7 @@ public class SecurityConfiguration {
     }
     @Bean
     @org.springframework.core.annotation.Order(2)
-    SecurityFilterChain security(HttpSecurity http, Environment environment) throws Exception {
+    SecurityFilterChain security(HttpSecurity http, Environment environment, ObjectProvider<ClientRegistrationRepository> clients) throws Exception {
         boolean local = environment.acceptsProfiles(Profiles.of("local"));
         boolean oidc = environment.acceptsProfiles(Profiles.of("oidc"));
         if (local == oidc) throw new IllegalStateException("Select exactly one authentication profile: local or oidc");
@@ -45,6 +47,8 @@ public class SecurityConfiguration {
             .oauth2Login(login -> login
             // AEGIS has one provider: start its flow without the generated provider chooser.
             .loginPage("/oauth2/authorization/aegis")
+            .authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(
+                new AppearanceAuthorizationRequestResolver(clients.getObject())))
             .defaultSuccessUrl("/", true)
             // Retrying the authorization endpoint on callback failure would create a redirect loop.
             .failureHandler((request, response, error) -> response.sendError(401, "Sign-in failed. Return to AEGIS and try again.")));

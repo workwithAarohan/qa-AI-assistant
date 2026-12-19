@@ -3,6 +3,7 @@ import { ThemeService } from './theme.service';
 describe('Workspace appearance', () => {
   afterEach(() => {
     localStorage.removeItem('aegis.theme');
+    document.cookie = 'aegis_appearance=; Path=/; Max-Age=0';
     delete document.documentElement.dataset['theme'];
   });
   it('applies and persists a chosen theme', () => {
@@ -10,8 +11,10 @@ describe('Workspace appearance', () => {
     service.set('dark');
     expect(document.documentElement.dataset['theme']).toBe('dark');
     expect(localStorage.getItem('aegis.theme')).toBe('dark');
+    expect(document.cookie).toContain('aegis_appearance=dark');
     service.set('light');
     expect(document.documentElement.dataset['theme']).toBe('light');
+    expect(document.cookie).toContain('aegis_appearance=light');
   });
   it('restores the saved preference and rejects invalid modes', () => {
     localStorage.setItem('aegis.theme', 'dark');
@@ -27,5 +30,6 @@ describe('Workspace appearance', () => {
     const service = TestBed.inject(ThemeService);
     service.set('dark');
     expect(document.documentElement.dataset['theme']).toBe('dark');
+    expect(document.cookie).toContain('aegis_appearance=dark');
   });
 });
